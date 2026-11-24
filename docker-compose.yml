@@ -1,0 +1,14 @@
+services:
+  mao-server:
+    build: .
+    image: mao-server:latest
+    container_name: mao-server
+    ports:
+      # Bind to host loopback only: the API has no auth.
+      - "127.0.0.1:${MAO_PORT:-8000}:8000"
+    volumes:
+      - mao-data:/data
+    restart: unless-stopped
+
+volumes:
+  mao-data:

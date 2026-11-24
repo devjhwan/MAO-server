@@ -1,0 +1,92 @@
+import sqlite3
+from contextlib import closing, contextmanager
+from pathlib import Path
+from typing import Iterator
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS tasks (
+    id                  TEXT PRIMARY KEY,
+    num                 INTEGER NOT NULL UNIQUE,
+    status              TEXT NOT NULL,
+    priority            TEXT NOT NULL DEFAULT 'MEDIUM',
+    assignee            TEXT,
+    goal                TEXT NOT NULL,
+    context             TEXT NOT NULL,
+    input_files         TEXT NOT NULL,  -- JSON array
+    constraints         TEXT NOT NULL,  -- JSON array
+    acceptance_criteria TEXT NOT NULL,  -- JSON array
+    version             INTEGER NOT NULL,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_depends (
+    task_id    TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    depends_on TEXT NOT NULL REFERENCES tasks(id),
+    position   INTEGER NOT NULL,
+    PRIMARY KEY (task_id, depends_on)
+);
+CREATE INDEX IF NOT EXISTS idx_task_depends_on ON task_depends(depends_on);
+
+-- Change history. No FK to tasks so history survives deletion.
+CREATE TABLE IF NOT EXISTS task_events (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    type    TEXT NOT NULL,
+    actor   TEXT,
+    version INTEGER NOT NULL,
+    changes TEXT NOT NULL,  -- JSON {field: [old, new]}
+    meta    TEXT,           -- JSON, e.g. {"pending": [...], "trigger": "TK-0001"}
+    at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, id);
+
+-- Monotonic id counter so deleted ids are never reused.
+CREATE TABLE IF NOT EXISTS counters (
+    name  TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+);
+"""
+
+
+class Database:
+    """Embedded SQLite file. One connection per transaction."""
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(self._connect()) as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.executescript(SCHEMA)
+            self._migrate(conn)
+            conn.execute("INSERT OR IGNORE INTO counters (name, value) VALUES ('task', 0)")
+
+    @staticmethod
+    def _migrate(conn: sqlite3.Connection) -> None:
+        """Add columns introduced after a DB file was first created."""
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
+        if "priority" not in cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN priority TEXT NOT NULL DEFAULT 'MEDIUM'")
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(
+            self.path, isolation_level=None, timeout=10, check_same_thread=False
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        return conn
+
+    @contextmanager
+    def transaction(self, write: bool = False) -> Iterator[sqlite3.Connection]:
+        # BEGIN IMMEDIATE takes the write lock up front, so read-check-write
+        # sequences (version checks, status transitions) are atomic.
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield conn
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()

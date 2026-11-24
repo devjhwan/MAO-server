@@ -1,0 +1,47 @@
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+from app import config, service
+from app.api import tasks
+from app.db import Database
+from app.errors import ApiError
+
+_LOC_PREFIXES = {"body", "query", "path"}
+
+
+def create_app(db_path: str | Path | None = None) -> FastAPI:
+    app = FastAPI(title="MAO Server", version="0.1.0")
+    app.state.db = Database(db_path or config.DB_PATH)
+    with app.state.db.transaction(write=True) as conn:
+        service.reconcile(conn)
+    app.include_router(tasks.router)
+
+    @app.get("/health")
+    def health():
+        return {"status": "ok"}
+
+    @app.exception_handler(ApiError)
+    async def _api_error(_: Request, exc: ApiError):
+        return JSONResponse(status_code=exc.status_code, content=exc.to_body())
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(_: Request, exc: RequestValidationError):
+        details = []
+        for e in exc.errors():
+            loc = [str(x) for x in e["loc"]]
+            if loc and loc[0] in _LOC_PREFIXES:
+                loc = loc[1:]
+            msg = str(e["msg"]).removeprefix("Value error, ")
+            details.append({"field": ".".join(loc) or None, "type": e["type"], "message": msg})
+        summary = "; ".join(
+            f"{d['field']}: {d['message']}" if d["field"] else d["message"] for d in details
+        )
+        return JSONResponse(
+            status_code=422,
+            content={"error": {"code": "VALIDATION_ERROR", "message": summary, "details": details}},
+        )
+
+    return app

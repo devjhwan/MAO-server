@@ -1,0 +1,639 @@
+"""Task board domain logic.
+
+Invariant maintained here: a task that is not DONE is waiting on dependencies
+if and only if at least one of its `depends` is not DONE. Two statuses express
+that, and clients never set either directly:
+
+- WAITING: the task has not been started (it was TODO).
+- PAUSED:  the task had been started (it was IN_PROGRESS); assignee is kept.
+
+Both return to TODO once every dependency is DONE (a PAUSED task keeps its
+assignee, and claim-next hands it back to that worker first). The rule is
+re-applied whenever a task's dependencies change or a dependency enters/leaves
+DONE. A DONE task is never touched (reopening a dependency does not invalidate
+finished work).
+"""
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any
+
+from app import config
+from app.errors import ApiError
+from app.models import ClaimRequest, Priority, Status, StatusChange, TaskCreate, TaskPatch
+
+WAITING, TODO, IN_PROGRESS, PAUSED, DONE = (
+    Status.WAITING, Status.TODO, Status.IN_PROGRESS, Status.PAUSED, Status.DONE,
+)
+AUTOMATIC = (WAITING, PAUSED)
+STARTED = (IN_PROGRESS, PAUSED)  # statuses that require an assignee
+
+# Manual transitions. Entering WAITING/PAUSED is automatic only; a `to: TODO`
+# lands in WAITING instead when dependencies are unfinished.
+ALLOWED_TRANSITIONS = {
+    (TODO, IN_PROGRESS),   # start
+    (IN_PROGRESS, DONE),   # complete
+    (IN_PROGRESS, TODO),   # release (clears assignee)
+    (PAUSED, TODO),        # release a paused task (clears assignee, -> WAITING)
+    (DONE, TODO),          # reopen (assignee kept)
+}
+
+JSON_FIELDS = ("input_files", "constraints", "acceptance_criteria")
+TASK_FIELDS = (
+    "status", "priority", "assignee", "goal", "context", "input_files",
+    "constraints", "depends", "acceptance_criteria",
+)
+
+PRIORITIES = list(Priority)
+PRIORITY_RANK = {p.value: i for i, p in enumerate(PRIORITIES)}  # CRITICAL=0 ... LOW=3
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _placeholders(n: int) -> str:
+    return ",".join("?" * n)
+
+
+# ---------- read ----------
+
+def _effective_priorities(conn: sqlite3.Connection) -> dict[str, tuple[int, str | None]]:
+    """task id -> (effective priority rank, id of the task it was inherited from or None).
+
+    A task not DONE inherits the highest priority of any unfinished task that
+    waits on it, transitively. The graph is acyclic (enforced on write).
+    """
+    info = {
+        r["id"]: (r["status"], PRIORITY_RANK[r["priority"]])
+        for r in conn.execute("SELECT id, status, priority FROM tasks")
+    }
+    waiters: dict[str, list[str]] = {}
+    for tid, dep in conn.execute(
+        "SELECT td.task_id, td.depends_on FROM task_depends td "
+        "JOIN tasks t ON t.id = td.task_id ORDER BY t.num"
+    ):
+        waiters.setdefault(dep, []).append(tid)
+
+    memo: dict[str, tuple[int, str]] = {}
+
+    def best(tid: str) -> tuple[int, str]:
+        # Iterative post-order DFS over the waiter graph to avoid recursion limits.
+        stack = [(tid, False)]
+        while stack:
+            cur, expanded = stack.pop()
+            if cur in memo:
+                continue
+            live = [w for w in waiters.get(cur, []) if info[w][0] != DONE.value]
+            if not expanded:
+                stack.append((cur, True))
+                stack.extend((w, False) for w in live if w not in memo)
+                continue
+            rank, src = info[cur][1], cur
+            for w in live:
+                w_rank, w_src = memo[w]
+                if w_rank < rank:
+                    rank, src = w_rank, w_src
+            memo[cur] = (rank, src)
+        return memo[tid]
+
+    result: dict[str, tuple[int, str | None]] = {}
+    for tid, (status, own) in info.items():
+        if status == DONE.value:
+            result[tid] = (own, None)
+        else:
+            rank, src = best(tid)
+            result[tid] = (rank, None if src == tid else src)
+    return result
+
+
+def _hydrate(
+    conn: sqlite3.Connection, rows: list[sqlite3.Row], with_effective: bool = True
+) -> list[dict[str, Any]]:
+    """Rows -> task dicts. Effective priority needs a whole-graph pass, so
+    internal callers that only mutate state skip it (with_effective=False)."""
+    if not rows:
+        return []
+    effective = _effective_priorities(conn) if with_effective else {}
+    ids = [r["id"] for r in rows]
+    ph = _placeholders(len(ids))
+    depends: dict[str, list[str]] = {i: [] for i in ids}
+    dependents: dict[str, list[str]] = {i: [] for i in ids}
+    for tid, dep in conn.execute(
+        f"SELECT task_id, depends_on FROM task_depends WHERE task_id IN ({ph}) "
+        "ORDER BY task_id, position",
+        ids,
+    ):
+        depends[tid].append(dep)
+    for tid, dep in conn.execute(
+        f"SELECT td.task_id, td.depends_on FROM task_depends td "
+        f"JOIN tasks t ON t.id = td.task_id WHERE td.depends_on IN ({ph}) ORDER BY t.num",
+        ids,
+    ):
+        dependents[dep].append(tid)
+
+    tasks = []
+    for row in rows:
+        task = dict(row)
+        task.pop("num")
+        for f in JSON_FIELDS:
+            task[f] = json.loads(task[f])
+        task["depends"] = depends[task["id"]]
+        task["dependents"] = dependents[task["id"]]
+        if with_effective:
+            rank, src = effective[task["id"]]
+            task["effective_priority"] = PRIORITIES[rank].value
+            task["effective_priority_from"] = src
+        tasks.append(task)
+    return tasks
+
+
+def _load(conn: sqlite3.Connection, task_id: str) -> dict[str, Any]:
+    """Task for internal state changes (no effective priority)."""
+    row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if row is None:
+        raise ApiError(404, "TASK_NOT_FOUND", f"task {task_id} not found")
+    return _hydrate(conn, [row], with_effective=False)[0]
+
+
+def get_task(conn: sqlite3.Connection, task_id: str) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if row is None:
+        raise ApiError(404, "TASK_NOT_FOUND", f"task {task_id} not found")
+    return _hydrate(conn, [row])[0]
+
+
+def list_tasks(
+    conn: sqlite3.Connection,
+    status: Status | None = None,
+    assignee: str | None = None,
+    priority: Priority | None = None,
+) -> list[dict[str, Any]]:
+    clauses, params = [], []
+    if status is not None:
+        clauses.append("status = ?")
+        params.append(status.value)
+    if priority is not None:
+        clauses.append("priority = ?")
+        params.append(priority.value)
+    if assignee is not None:
+        clauses.append("assignee = ?")
+        params.append(assignee)
+    sql = "SELECT * FROM tasks"
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY num"
+    return _hydrate(conn, conn.execute(sql, params).fetchall())
+
+
+def board(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
+    """Columns by status; within a column, highest effective priority first, then oldest."""
+    columns: dict[str, list[dict[str, Any]]] = {s.value: [] for s in Status}
+    for task in sorted(list_tasks(conn), key=lambda t: PRIORITY_RANK[t["effective_priority"]]):
+        columns[task["status"]].append(task)
+    return columns
+
+
+def _event_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    ev = dict(row)
+    ev["changes"] = json.loads(ev["changes"])
+    ev["meta"] = json.loads(ev["meta"]) if ev["meta"] else None
+    return ev
+
+
+def task_history(conn: sqlite3.Connection, task_id: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM task_events WHERE task_id = ? ORDER BY id", (task_id,)
+    ).fetchall()
+    if not rows:
+        _load(conn, task_id)  # 404 if the task never existed
+    return [_event_to_dict(r) for r in rows]
+
+
+def list_events(
+    conn: sqlite3.Connection, after: int = 0, task_id: str | None = None, limit: int = 100
+) -> list[dict[str, Any]]:
+    sql, params = "SELECT * FROM task_events WHERE id > ?", [after]
+    if task_id is not None:
+        sql += " AND task_id = ?"
+        params.append(task_id)
+    sql += " ORDER BY id LIMIT ?"
+    params.append(limit)
+    return [_event_to_dict(r) for r in conn.execute(sql, params)]
+
+
+# ---------- helpers ----------
+
+def _check_version(task: dict[str, Any], expected: int | None) -> None:
+    if expected is not None and expected != task["version"]:
+        raise ApiError(
+            409,
+            "VERSION_CONFLICT",
+            f"expected version {expected}, current version is {task['version']}",
+            current_version=task["version"],
+        )
+
+
+def _pending_deps(conn: sqlite3.Connection, depends: list[str]) -> list[str]:
+    if not depends:
+        return []
+    return [
+        r[0]
+        for r in conn.execute(
+            f"SELECT id FROM tasks WHERE id IN ({_placeholders(len(depends))}) "
+            "AND status != ? ORDER BY num",
+            [*depends, DONE.value],
+        )
+    ]
+
+
+def _validate_depends(conn: sqlite3.Connection, task_id: str | None, depends: list[str]) -> None:
+    if task_id is not None and task_id in depends:
+        raise ApiError(422, "INVALID_DEPENDS", "a task cannot depend on itself", field="depends")
+
+    if depends:
+        found = {
+            r[0]
+            for r in conn.execute(
+                f"SELECT id FROM tasks WHERE id IN ({_placeholders(len(depends))})", depends
+            )
+        }
+        missing = [d for d in depends if d not in found]
+        if missing:
+            raise ApiError(
+                422,
+                "UNKNOWN_DEPENDENCY",
+                f"unknown tasks: {', '.join(missing)}",
+                field="depends",
+                missing=missing,
+            )
+
+    if task_id is None:
+        return  # a brand-new task has no dependents, so it cannot close a cycle
+
+    graph: dict[str, list[str]] = {}
+    for src, dst in conn.execute(
+        "SELECT task_id, depends_on FROM task_depends WHERE task_id != ?", (task_id,)
+    ):
+        graph.setdefault(src, []).append(dst)
+
+    stack, seen = list(depends), set()
+    while stack:
+        cur = stack.pop()
+        if cur == task_id:
+            raise ApiError(
+                409, "DEPENDENCY_CYCLE", "depends would create a dependency cycle", field="depends"
+            )
+        if cur not in seen:
+            seen.add(cur)
+            stack.extend(graph.get(cur, []))
+
+
+def _validate_dependents(
+    conn: sqlite3.Connection, depends: list[str], dependents: list[str]
+) -> None:
+    """Check `dependents` for a task being created with the given `depends`."""
+    if not dependents:
+        return
+
+    found = {
+        r["id"]: r["status"]
+        for r in conn.execute(
+            f"SELECT id, status FROM tasks WHERE id IN ({_placeholders(len(dependents))})",
+            dependents,
+        )
+    }
+    missing = [d for d in dependents if d not in found]
+    if missing:
+        raise ApiError(
+            422, "UNKNOWN_DEPENDENT", f"unknown tasks: {', '.join(missing)}",
+            field="dependents", missing=missing,
+        )
+
+    # The new task sits between `depends` (upstream) and `dependents` (downstream).
+    # A cycle forms if any dependent is already upstream of the new task.
+    graph: dict[str, list[str]] = {}
+    for src, dst in conn.execute("SELECT task_id, depends_on FROM task_depends"):
+        graph.setdefault(src, []).append(dst)
+    upstream, stack = set(), list(depends)
+    while stack:
+        cur = stack.pop()
+        if cur not in upstream:
+            upstream.add(cur)
+            stack.extend(graph.get(cur, []))
+    looped = [d for d in dependents if d in upstream]
+    if looped:
+        raise ApiError(
+            409, "DEPENDENCY_CYCLE",
+            f"dependents would create a dependency cycle: {', '.join(looped)}",
+            field="dependents",
+        )
+
+    done = [d for d in dependents if found[d] == DONE.value]
+    if done:
+        raise ApiError(
+            409, "DEPENDENT_DONE",
+            f"cannot add a dependency to DONE tasks: {', '.join(done)}; reopen them first",
+            field="dependents", done=done,
+        )
+
+    full = [
+        tid
+        for tid, n in conn.execute(
+            f"SELECT task_id, COUNT(*) FROM task_depends WHERE task_id IN "
+            f"({_placeholders(len(dependents))}) GROUP BY task_id",
+            dependents,
+        )
+        if n >= config.LIST_MAX_ITEMS
+    ]
+    if full:
+        raise ApiError(
+            422, "TOO_MANY_DEPENDS",
+            f"tasks already have {config.LIST_MAX_ITEMS} depends: {', '.join(full)}",
+            field="dependents",
+        )
+
+
+def _write_depends(conn: sqlite3.Connection, task_id: str, depends: list[str]) -> None:
+    conn.execute("DELETE FROM task_depends WHERE task_id = ?", (task_id,))
+    conn.executemany(
+        "INSERT INTO task_depends (task_id, depends_on, position) VALUES (?, ?, ?)",
+        [(task_id, dep, i) for i, dep in enumerate(depends)],
+    )
+
+
+def _record(
+    conn: sqlite3.Connection,
+    task_id: str,
+    type_: str,
+    actor: str | None,
+    version: int,
+    changes: dict[str, list[Any]],
+    meta: dict[str, Any] | None = None,
+) -> None:
+    conn.execute(
+        "INSERT INTO task_events (task_id, type, actor, version, changes, meta, at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            task_id,
+            type_,
+            actor,
+            version,
+            json.dumps(changes, ensure_ascii=False),
+            json.dumps(meta, ensure_ascii=False) if meta else None,
+            _now(),
+        ),
+    )
+
+
+def _update(
+    conn: sqlite3.Connection,
+    task: dict[str, Any],
+    new_values: dict[str, Any],
+    *,
+    event: str,
+    actor: str | None,
+    meta: dict[str, Any] | None = None,
+) -> dict[str, list[Any]]:
+    """Apply changed fields, bump version, record one event. No-op if nothing changed."""
+    changes = {k: [task[k], v] for k, v in new_values.items() if task[k] != v}
+    if not changes:
+        return {}
+
+    cols: dict[str, Any] = {}
+    for field, (_, value) in changes.items():
+        if field == "depends":
+            _write_depends(conn, task["id"], value)
+        elif field in JSON_FIELDS:
+            cols[field] = json.dumps(value, ensure_ascii=False)
+        else:
+            cols[field] = value
+
+    # Column names come from model field names, never from raw user input.
+    sets = [f"{c} = ?" for c in cols] + ["version = version + 1", "updated_at = ?"]
+    conn.execute(
+        f"UPDATE tasks SET {', '.join(sets)} WHERE id = ?",
+        [*cols.values(), _now(), task["id"]],
+    )
+    _record(conn, task["id"], event, actor, task["version"] + 1, changes, meta)
+    return changes
+
+
+def _sync_waiting(conn: sqlite3.Connection, task_id: str, actor: str | None, trigger: str) -> None:
+    task = _load(conn, task_id)
+    status = Status(task["status"])
+    if status is DONE:
+        return
+    pending = _pending_deps(conn, task["depends"])
+    if pending:
+        target = PAUSED if status in STARTED else WAITING
+        if status is not target:
+            _update(
+                conn, task, {"status": target.value},
+                event=target.value.lower(), actor=actor,
+                meta={"trigger": trigger, "pending": pending},
+            )
+    elif status in AUTOMATIC:
+        _update(
+            conn, task, {"status": TODO.value},
+            event="ready", actor=actor, meta={"trigger": trigger},
+        )
+
+
+def _sync_dependents(conn: sqlite3.Connection, task_id: str, actor: str | None) -> None:
+    for (dependent,) in conn.execute(
+        "SELECT task_id FROM task_depends WHERE depends_on = ?", (task_id,)
+    ).fetchall():
+        _sync_waiting(conn, dependent, actor, trigger=task_id)
+
+
+def _migrate_blocked(conn: sqlite3.Connection) -> None:
+    """Map the retired BLOCKED status: PAUSED if it was entered from IN_PROGRESS, else WAITING."""
+    for (task_id,) in conn.execute("SELECT id FROM tasks WHERE status = 'BLOCKED'").fetchall():
+        row = conn.execute(
+            "SELECT changes FROM task_events WHERE task_id = ? "
+            "AND json_extract(changes, '$.status[1]') = 'BLOCKED' ORDER BY id DESC LIMIT 1",
+            (task_id,),
+        ).fetchone()
+        was = json.loads(row[0])["status"][0] if row else None
+        new = PAUSED if was == IN_PROGRESS.value else WAITING
+        conn.execute("UPDATE tasks SET status = ? WHERE id = ?", (new.value, task_id))
+
+
+def reconcile(conn: sqlite3.Connection) -> None:
+    """Migrate legacy data and re-establish the waiting invariant (run at startup)."""
+    _migrate_blocked(conn)
+    for (task_id,) in conn.execute(
+        "SELECT id FROM tasks WHERE status != ? ORDER BY num", (DONE.value,)
+    ).fetchall():
+        _sync_waiting(conn, task_id, "system", trigger="startup")
+
+
+# ---------- write ----------
+
+def create_task(conn: sqlite3.Connection, body: TaskCreate, actor: str | None) -> dict[str, Any]:
+    _validate_depends(conn, None, body.depends)
+    _validate_dependents(conn, body.depends, body.dependents)
+    pending = _pending_deps(conn, body.depends)
+    status = WAITING if pending else TODO
+
+    num = conn.execute(
+        "UPDATE counters SET value = value + 1 WHERE name = 'task' RETURNING value"
+    ).fetchone()[0]
+    task_id = f"TK-{num:04d}"
+    ts = _now()
+    conn.execute(
+        """INSERT INTO tasks (id, num, status, priority, assignee, goal, context, input_files,
+                              constraints, acceptance_criteria, version, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)""",
+        (
+            task_id,
+            num,
+            status.value,
+            body.priority.value,
+            body.assignee,
+            body.goal,
+            body.context,
+            json.dumps(body.input_files, ensure_ascii=False),
+            json.dumps(body.constraints, ensure_ascii=False),
+            json.dumps(body.acceptance_criteria, ensure_ascii=False),
+            ts,
+            ts,
+        ),
+    )
+    _write_depends(conn, task_id, body.depends)
+    task = _load(conn, task_id)
+    changes = {f: [None, task[f]] for f in TASK_FIELDS}
+    if body.dependents:
+        changes["dependents"] = [None, body.dependents]
+    _record(
+        conn, task_id, "created", actor, 1, changes,
+        {"pending": pending} if pending else None,
+    )
+
+    # Hook the new task in as a dependency of the requested tasks. They are
+    # not DONE (validated), so each becomes WAITING or PAUSED.
+    for dependent_id in body.dependents:
+        dependent = _load(conn, dependent_id)
+        _update(
+            conn, dependent, {"depends": [*dependent["depends"], task_id]},
+            event="updated", actor=actor, meta={"trigger": task_id},
+        )
+        _sync_waiting(conn, dependent_id, actor, trigger=task_id)
+    return get_task(conn, task_id)
+
+
+def update_task(
+    conn: sqlite3.Connection, task_id: str, patch: TaskPatch, actor: str | None
+) -> dict[str, Any]:
+    task = _load(conn, task_id)
+    _check_version(task, patch.expected_version)
+
+    values = {}
+    for f in patch.model_fields_set - {"expected_version"}:
+        v = getattr(patch, f)
+        values[f] = v.value if isinstance(v, Enum) else v
+
+    if "depends" in values:
+        _validate_depends(conn, task_id, values["depends"])
+
+    changes = _update(conn, task, values, event="updated", actor=actor)
+    if "depends" in changes:
+        _sync_waiting(conn, task_id, actor, trigger="depends_updated")
+    return get_task(conn, task_id)
+
+
+def change_status(
+    conn: sqlite3.Connection, task_id: str, req: StatusChange, actor: str | None
+) -> dict[str, Any]:
+    task = _load(conn, task_id)
+    _check_version(task, req.expected_version)
+
+    src, dst = Status(task["status"]), req.to
+    if dst in AUTOMATIC:
+        raise ApiError(
+            409, "INVALID_TRANSITION", f"{dst.value} is set automatically from dependency state"
+        )
+    pending = _pending_deps(conn, task["depends"])
+    if src is WAITING or (src is PAUSED and dst is not TODO):
+        raise ApiError(
+            409, "DEPENDENCIES_NOT_DONE",
+            f"task is {src.value}; dependencies not done: {', '.join(pending)}",
+            pending=pending,
+        )
+    if (src, dst) not in ALLOWED_TRANSITIONS:
+        raise ApiError(
+            409, "INVALID_TRANSITION", f"cannot change status from {src.value} to {dst.value}"
+        )
+
+    # Assignee is never cleared; a release returns the task to its worker's queue.
+    assignee = req.assignee or task["assignee"]
+
+    meta = None
+    final = dst
+    if dst is IN_PROGRESS:
+        if not assignee:  # only possible for legacy rows created without an assignee
+            raise ApiError(
+                409, "ASSIGNEE_REQUIRED", "an assignee is required to start a task", field="assignee"
+            )
+        if pending:  # unreachable while the waiting invariant holds; kept as a guard
+            raise ApiError(
+                409, "DEPENDENCIES_NOT_DONE",
+                f"dependencies not done: {', '.join(pending)}", pending=pending,
+            )
+    elif dst is TODO and pending:
+        final, meta = WAITING, {"pending": pending}
+
+    _update(
+        conn, task, {"status": final.value, "assignee": assignee},
+        event="status_changed", actor=actor, meta=meta,
+    )
+    if (src is DONE) != (final is DONE):
+        _sync_dependents(conn, task_id, actor)
+    return get_task(conn, task_id)
+
+
+def claim_next(
+    conn: sqlite3.Connection, req: ClaimRequest, actor: str | None
+) -> dict[str, Any] | None:
+    """Atomically pick the next TODO task assigned to `req.assignee` and start it.
+
+    Only the worker's own tasks are candidates. Order: highest effective
+    priority, then oldest. Must run inside a write (BEGIN IMMEDIATE) transaction.
+    """
+    rows = conn.execute(
+        "SELECT * FROM tasks WHERE status = ? AND assignee = ? ORDER BY num",
+        (TODO.value, req.assignee),
+    ).fetchall()
+    if not rows:
+        return None
+    effective = _effective_priorities(conn)
+    row = min(rows, key=lambda r: (effective[r["id"]][0], r["num"]))
+    task = _hydrate(conn, [row], with_effective=False)[0]
+    _update(
+        conn, task, {"status": IN_PROGRESS.value, "assignee": req.assignee},
+        event="claimed", actor=actor or req.assignee,
+    )
+    return get_task(conn, task["id"])
+
+
+def delete_task(
+    conn: sqlite3.Connection, task_id: str, expected_version: int | None, actor: str | None
+) -> None:
+    task = _load(conn, task_id)
+    _check_version(task, expected_version)
+
+    if task["dependents"]:
+        raise ApiError(
+            409,
+            "TASK_HAS_DEPENDENTS",
+            f"task is a dependency of: {', '.join(task['dependents'])}",
+            dependents=task["dependents"],
+        )
+    conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+    _record(
+        conn, task_id, "deleted", actor, task["version"],
+        {f: [task[f], None] for f in TASK_FIELDS},
+    )
