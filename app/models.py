@@ -1,3 +1,4 @@
+import re
 from enum import Enum
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Annotated, Any, Callable
@@ -74,7 +75,31 @@ def _unique(items: list[str]) -> list[str]:
     return items
 
 
+_URI_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+
+
+def _artifact_refs(items: list[str]) -> list[str]:
+    for p in items:
+        if not (
+            _URI_RE.match(p)
+            or PureWindowsPath(p).is_absolute()
+            or PurePosixPath(p).is_absolute()
+        ):
+            raise ValueError(f"not an absolute path or URI: {p!r}")
+    return items
+
+
 TaskId = Annotated[str, Field(pattern=r"^TK-\d{4,}$")]
+# Where results live: absolute paths or URIs (https://, file://, s3://, ...).
+Artifacts = Annotated[
+    list[Annotated[str, AfterValidator(_max_bytes(config.ARTIFACT_MAX_BYTES))]],
+    Field(max_length=config.ARTIFACTS_MAX_ITEMS),
+    AfterValidator(_artifact_refs),
+    AfterValidator(_unique),
+]
+LeaseSeconds = Annotated[
+    int, Field(ge=config.LEASE_MIN_SECONDS, le=config.LEASE_MAX_SECONDS)
+]
 Goal = Annotated[
     str,
     AfterValidator(_not_blank),
@@ -134,7 +159,7 @@ class TaskCreate(_Strict):
 
 _NON_NULLABLE = (
     "goal", "context", "assignee", "priority",
-    "input_files", "constraints", "depends", "acceptance_criteria",
+    "input_files", "constraints", "depends", "acceptance_criteria", "artifacts",
 )
 
 
@@ -147,6 +172,7 @@ class TaskPatch(_Strict):
     constraints: Constraints | None = None
     depends: Depends | None = None
     acceptance_criteria: AcceptanceCriteria | None = None
+    artifacts: Artifacts | None = None
     expected_version: int | None = None
 
     @model_validator(mode="after")
@@ -161,10 +187,25 @@ class StatusChange(_Strict):
     to: Status
     assignee: Assignee | None = None  # optional reassignment; omitted/null keeps the current one
     expected_version: int | None = None
+    lease_id: str | None = None  # if given, must match the current lease (fencing)
+    lease_seconds: LeaseSeconds | None = None  # lease length when entering IN_PROGRESS
+    artifacts: Artifacts | None = None  # e.g. sent together with to=DONE
 
 
 class ClaimRequest(_Strict):
     assignee: Assignee
+    lease_seconds: LeaseSeconds | None = None
+
+
+class HeartbeatRequest(_Strict):
+    lease_id: str
+    lease_seconds: LeaseSeconds | None = None
+
+
+class Lease(BaseModel):
+    task_id: str
+    lease_id: str
+    lease_expires_at: str
 
 
 class Task(BaseModel):
@@ -183,6 +224,10 @@ class Task(BaseModel):
     depends: list[str]
     dependents: list[str]  # read-only: tasks whose `depends` include this task
     acceptance_criteria: list[str]
+    artifacts: list[str]
+    lease_id: str | None  # set while IN_PROGRESS
+    lease_expires_at: str | None
+    lease_expired_count: int  # times this task was reclaimed after a missed heartbeat
     version: int
     created_at: str
     updated_at: str
@@ -199,7 +244,7 @@ class Board(BaseModel):
 class Event(BaseModel):
     id: int
     task_id: str
-    type: str  # created | updated | status_changed | claimed | waiting | paused | ready | deleted
+    type: str  # created | updated | status_changed | claimed | waiting | paused | ready | lease_expired | deleted
     actor: str | None
     version: int  # task version after this event (last version for `deleted`)
     changes: dict[str, list[Any]]  # field -> [old, new]

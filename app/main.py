@@ -1,3 +1,6 @@
+import asyncio
+import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -10,10 +13,38 @@ from app.db import Database
 from app.errors import ApiError
 
 _LOC_PREFIXES = {"body", "query", "path"}
+log = logging.getLogger("mao")
+
+
+def _sweep(db: Database) -> None:
+    try:
+        with db.transaction(write=True) as conn:
+            service.expire_leases(conn)
+    except Exception:
+        log.exception("lease sweep failed")
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    """Background lease sweeper so expired tasks show up as TODO even without writes."""
+    stop = asyncio.Event()
+
+    async def sweeper() -> None:
+        while True:
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=config.LEASE_SWEEP_SECONDS)
+                return
+            except asyncio.TimeoutError:
+                await asyncio.to_thread(_sweep, app.state.db)
+
+    task = asyncio.create_task(sweeper())
+    yield
+    stop.set()
+    await task
 
 
 def create_app(db_path: str | Path | None = None) -> FastAPI:
-    app = FastAPI(title="MAO Server", version="0.1.0")
+    app = FastAPI(title="MAO Server", version="0.1.0", lifespan=_lifespan)
     app.state.db = Database(db_path or config.DB_PATH)
     with app.state.db.transaction(write=True) as conn:
         service.reconcile(conn)

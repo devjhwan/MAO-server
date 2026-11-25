@@ -44,6 +44,9 @@ docker compose down -v           # 데이터(볼륨)까지 삭제
 | `depends` | 이 태스크가 기다리는 태스크 ID (존재해야 함, 자기참조·순환 금지) |
 | `dependents` | 이 태스크를 depends로 가진 태스크 (서버가 계산). **생성 시에만 입력 가능**, PATCH 불가 |
 | `acceptance_criteria` | 합계 ≤500B |
+| `artifacts` | 결과물 위치 리스트. 절대경로 또는 URI(`https://`, `file://`, `s3://` 등), 항목당 ≤1024B, 최대 50개. PATCH 또는 상태 변경 시 함께 저장 |
+| `lease_id`, `lease_expires_at` | **읽기 전용**. IN_PROGRESS 동안의 작업 임대 (아래 참고) |
+| `lease_expired_count` | **읽기 전용**. heartbeat 누락으로 회수된 횟수 |
 | `version` | 변경마다 +1, 낙관적 잠금용 |
 | `created_at`, `updated_at` | UTC ISO-8601 |
 
@@ -131,9 +134,27 @@ WAITING·PAUSED로 직접 바꾸려 하면 `INVALID_TRANSITION`, 이 상태에�
 - assignee는 개별 에이전트 이름이어도 되고 역할(`coder`, `reviewer` 등)이어도 된다. 역할로 쓰면 같은 역할의 인스턴스 여럿이 한 대기열을 나눠 가진다.
 - 동시 호출: SQLite 쓰기 잠금(`BEGIN IMMEDIATE`)으로 직렬화되어 같은 태스크를 두 인스턴스가 받을 수 없다 (`tests/test_concurrency.py`)
 
+### 작업 임대 (lease / heartbeat)
+
+IN_PROGRESS가 되면(claim-next 또는 `to: IN_PROGRESS`) 서버가 `lease_id`와 만료 시각을 준다. 기본 600초, `lease_seconds`로 10~86400초 지정.
+
+```
+POST /tasks/claim-next        {"assignee": "coder", "lease_seconds": 300}   → lease_id 포함 태스크
+POST /tasks/{id}/heartbeat    {"lease_id": "...", "lease_seconds": 300}     → 만료 연장
+POST /tasks/{id}/status       {"to": "DONE", "lease_id": "...", "artifacts": ["C:/out/report.md"]}
+```
+
+- 만료되면 서버가 TODO로 돌리고(assignee 유지, `lease_expired_count` +1, `lease_expired` 이벤트) 같은 역할의 다른 인스턴스가 가져갈 수 있다.
+- 만료 검사: 모든 쓰기 요청 직전 + 백그라운드 주기(`MAO_LEASE_SWEEP_SECONDS`, 기본 5초). 쓰기 요청이 에러로 실패해도(예: 늦은 heartbeat의 `LEASE_LOST`) 만료 처리는 반영된다.
+- `lease_id`는 펜싱 토큰이다. 회수된 뒤 늦게 돌아온 인스턴스가 heartbeat나 상태 변경에 옛 `lease_id`를 보내면 `409 LEASE_LOST` → 작업을 중단해야 한다.
+- 상태 변경에서 `lease_id`는 선택이다(사람·오케스트레이터는 생략 가능). 에이전트는 항상 보내는 것을 권장한다.
+- heartbeat는 version을 올리지 않고 이력도 남기지 않는다.
+- IN_PROGRESS를 벗어나면(DONE·TODO·PAUSED) lease는 사라진다.
+
 ### 이력 이벤트
 
-`created`, `updated`, `status_changed`, `claimed`, `waiting`, `paused`, `ready`(WAITING·PAUSED → TODO), `deleted`.
+`created`, `updated`, `status_changed`, `claimed`, `waiting`, `paused`, `ready`(WAITING·PAUSED → TODO), `lease_expired`, `deleted`.
+lease 정보는 `changes`가 아니라 `meta`(`lease_id`, `lease_expires_at`)에 기록된다.
 `changes`는 `{필드: [이전, 이후]}`이고, `meta`에는 대기 원인(`trigger`: 계기가 된 태스크 등, `pending`: 미완료 의존성)이 담긴다.
 
 ### 에러 형식
@@ -149,3 +170,7 @@ WAITING·PAUSED로 직접 바꾸려 하면 `INVALID_TRANSITION`, 이 상태에�
 - [x] depends 일관성 정책 (WAITING / PAUSED 상태)
 - [x] priority와 실효 priority(우선순위 역전 방지)
 - [x] assignee 필수화
+- [x] 작업 임대(lease/heartbeat), 결과물 위치(artifacts) (`tests/test_lease.py`)
+- [ ] 역할(worker) 등록과 assignee 검증
+- [ ] MCP 서버 래핑, claim-next long-poll/SSE
+- [ ] 웹 보드 UI

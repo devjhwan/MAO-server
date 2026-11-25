@@ -15,6 +15,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     input_files         TEXT NOT NULL,  -- JSON array
     constraints         TEXT NOT NULL,  -- JSON array
     acceptance_criteria TEXT NOT NULL,  -- JSON array
+    artifacts           TEXT NOT NULL DEFAULT '[]',  -- JSON array of result locations
+    lease_id            TEXT,
+    lease_expires_at    TEXT,
+    lease_expired_count INTEGER NOT NULL DEFAULT 0,
     version             INTEGER NOT NULL,
     created_at          TEXT NOT NULL,
     updated_at          TEXT NOT NULL
@@ -65,8 +69,19 @@ class Database:
     def _migrate(conn: sqlite3.Connection) -> None:
         """Add columns introduced after a DB file was first created."""
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
-        if "priority" not in cols:
-            conn.execute("ALTER TABLE tasks ADD COLUMN priority TEXT NOT NULL DEFAULT 'MEDIUM'")
+        added = {
+            "priority": "TEXT NOT NULL DEFAULT 'MEDIUM'",
+            "artifacts": "TEXT NOT NULL DEFAULT '[]'",
+            "lease_id": "TEXT",
+            "lease_expires_at": "TEXT",
+            "lease_expired_count": "INTEGER NOT NULL DEFAULT 0",
+        }
+        for name, ddl in added.items():
+            if name not in cols:
+                conn.execute(f"ALTER TABLE tasks ADD COLUMN {name} {ddl}")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tasks_lease ON tasks(status, lease_expires_at)"
+        )
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(

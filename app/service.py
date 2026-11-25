@@ -16,13 +16,16 @@ finished work).
 
 import json
 import sqlite3
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any
 
 from app import config
 from app.errors import ApiError
-from app.models import ClaimRequest, Priority, Status, StatusChange, TaskCreate, TaskPatch
+from app.models import (
+    ClaimRequest, HeartbeatRequest, Priority, Status, StatusChange, TaskCreate, TaskPatch,
+)
 
 WAITING, TODO, IN_PROGRESS, PAUSED, DONE = (
     Status.WAITING, Status.TODO, Status.IN_PROGRESS, Status.PAUSED, Status.DONE,
@@ -40,18 +43,31 @@ ALLOWED_TRANSITIONS = {
     (DONE, TODO),          # reopen (assignee kept)
 }
 
-JSON_FIELDS = ("input_files", "constraints", "acceptance_criteria")
+JSON_FIELDS = ("input_files", "constraints", "acceptance_criteria", "artifacts")
 TASK_FIELDS = (
     "status", "priority", "assignee", "goal", "context", "input_files",
-    "constraints", "depends", "acceptance_criteria",
+    "constraints", "depends", "acceptance_criteria", "artifacts",
 )
 
 PRIORITIES = list(Priority)
 PRIORITY_RANK = {p.value: i for i, p in enumerate(PRIORITIES)}  # CRITICAL=0 ... LOW=3
 
 
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)  # single clock source; tests may patch it
+
+
+def _fmt(dt: datetime) -> str:
+    return dt.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return _fmt(_utcnow())
+
+
+def _new_lease(seconds: int | None) -> dict[str, str]:
+    expires = _utcnow() + timedelta(seconds=seconds or config.LEASE_DEFAULT_SECONDS)
+    return {"lease_id": uuid.uuid4().hex, "lease_expires_at": _fmt(expires)}
 
 
 def _placeholders(n: int) -> str:
@@ -397,7 +413,13 @@ def _update(
     actor: str | None,
     meta: dict[str, Any] | None = None,
 ) -> dict[str, list[Any]]:
-    """Apply changed fields, bump version, record one event. No-op if nothing changed."""
+    """Apply changed fields, bump version, record one event. No-op if nothing changed.
+
+    Leaving IN_PROGRESS always drops the lease. Lease fields are kept out of the
+    event's `changes`; a newly granted lease is noted in `meta` instead.
+    """
+    if "status" in new_values and new_values["status"] != IN_PROGRESS.value:
+        new_values = {**new_values, "lease_id": None, "lease_expires_at": None}
     changes = {k: [task[k], v] for k, v in new_values.items() if task[k] != v}
     if not changes:
         return {}
@@ -417,8 +439,45 @@ def _update(
         f"UPDATE tasks SET {', '.join(sets)} WHERE id = ?",
         [*cols.values(), _now(), task["id"]],
     )
-    _record(conn, task["id"], event, actor, task["version"] + 1, changes, meta)
+    recorded = {k: v for k, v in changes.items() if k not in ("lease_id", "lease_expires_at")}
+    if changes.get("lease_id", [None, None])[1]:
+        meta = {
+            **(meta or {}),
+            "lease_id": new_values["lease_id"],
+            "lease_expires_at": new_values["lease_expires_at"],
+        }
+    _record(conn, task["id"], event, actor, task["version"] + 1, recorded, meta)
     return changes
+
+
+def expire_leases(conn: sqlite3.Connection) -> int:
+    """Return IN_PROGRESS tasks whose lease ran out to TODO (same assignee's queue)."""
+    rows = conn.execute(
+        "SELECT * FROM tasks WHERE status = ? AND lease_expires_at <= ? ORDER BY num",
+        (IN_PROGRESS.value, _now()),
+    ).fetchall()
+    for task in _hydrate(conn, rows, with_effective=False):
+        _update(
+            conn, task,
+            {"status": TODO.value, "lease_expired_count": task["lease_expired_count"] + 1},
+            event="lease_expired", actor="system",
+            meta={"lease_id": task["lease_id"], "expired_at": task["lease_expires_at"]},
+        )
+    return len(rows)
+
+
+def heartbeat(conn: sqlite3.Connection, task_id: str, req: HeartbeatRequest) -> dict[str, str]:
+    """Extend the lease. No version bump or event, so heartbeats don't flood history."""
+    task = _load(conn, task_id)
+    if task["status"] != IN_PROGRESS.value or task["lease_id"] != req.lease_id:
+        raise ApiError(
+            409, "LEASE_LOST",
+            "lease is no longer held; stop working on this task",
+            status=task["status"],
+        )
+    expires = _new_lease(req.lease_seconds)["lease_expires_at"]
+    conn.execute("UPDATE tasks SET lease_expires_at = ? WHERE id = ?", (expires, task_id))
+    return {"task_id": task_id, "lease_id": req.lease_id, "lease_expires_at": expires}
 
 
 def _sync_waiting(conn: sqlite3.Connection, task_id: str, actor: str | None, trigger: str) -> None:
@@ -465,6 +524,15 @@ def _migrate_blocked(conn: sqlite3.Connection) -> None:
 def reconcile(conn: sqlite3.Connection) -> None:
     """Migrate legacy data and re-establish the waiting invariant (run at startup)."""
     _migrate_blocked(conn)
+    # IN_PROGRESS rows from before leases existed get a fresh lease.
+    for (task_id,) in conn.execute(
+        "SELECT id FROM tasks WHERE status = ? AND lease_id IS NULL", (IN_PROGRESS.value,)
+    ).fetchall():
+        lease = _new_lease(None)
+        conn.execute(
+            "UPDATE tasks SET lease_id = ?, lease_expires_at = ? WHERE id = ?",
+            (lease["lease_id"], lease["lease_expires_at"], task_id),
+        )
     for (task_id,) in conn.execute(
         "SELECT id FROM tasks WHERE status != ? ORDER BY num", (DONE.value,)
     ).fetchall():
@@ -550,6 +618,12 @@ def change_status(
 ) -> dict[str, Any]:
     task = _load(conn, task_id)
     _check_version(task, req.expected_version)
+    if req.lease_id is not None and req.lease_id != task["lease_id"]:
+        raise ApiError(
+            409, "LEASE_LOST",
+            "lease is no longer held; stop working on this task",
+            status=task["status"],
+        )
 
     src, dst = Status(task["status"]), req.to
     if dst in AUTOMATIC:
@@ -586,10 +660,12 @@ def change_status(
     elif dst is TODO and pending:
         final, meta = WAITING, {"pending": pending}
 
-    _update(
-        conn, task, {"status": final.value, "assignee": assignee},
-        event="status_changed", actor=actor, meta=meta,
-    )
+    values: dict[str, Any] = {"status": final.value, "assignee": assignee}
+    if final is IN_PROGRESS:
+        values.update(_new_lease(req.lease_seconds))
+    if req.artifacts is not None:
+        values["artifacts"] = req.artifacts
+    _update(conn, task, values, event="status_changed", actor=actor, meta=meta)
     if (src is DONE) != (final is DONE):
         _sync_dependents(conn, task_id, actor)
     return get_task(conn, task_id)
@@ -613,7 +689,8 @@ def claim_next(
     row = min(rows, key=lambda r: (effective[r["id"]][0], r["num"]))
     task = _hydrate(conn, [row], with_effective=False)[0]
     _update(
-        conn, task, {"status": IN_PROGRESS.value, "assignee": req.assignee},
+        conn, task,
+        {"status": IN_PROGRESS.value, "assignee": req.assignee, **_new_lease(req.lease_seconds)},
         event="claimed", actor=actor or req.assignee,
     )
     return get_task(conn, task["id"])
