@@ -17,7 +17,8 @@ Review stage: a task with a `reviewer` goes IN_PROGRESS -> REVIEW when completed
 (instead of DONE). The reviewer role claims it via claim-next (it gets a lease
 but stays REVIEW), then approves (-> DONE) or rejects (-> TODO with
 `review_notes`). Like DONE, REVIEW is never touched by the waiting rule (the work
-is finished), but it is not DONE for anyone that depends on it.
+is finished), but it is not DONE for anyone that depends on it. A TODO task that
+already has artifacts can be resubmitted (TODO -> REVIEW) without a worker run.
 """
 
 import json
@@ -51,6 +52,7 @@ ALLOWED_TRANSITIONS = {
     (REVIEW, DONE),        # approve
     (REVIEW, TODO),        # reject: back to the assignee with review_notes
     (REVIEW, REVIEW),      # release a claimed review (drops the lease, stays queued)
+    (TODO, REVIEW),        # resubmit existing work for review (needs reviewer + artifacts)
 }
 # `to: DONE` from IN_PROGRESS lands in REVIEW when the task has a reviewer.
 
@@ -675,6 +677,15 @@ def change_status(
             409, "INVALID_TRANSITION", f"cannot change status from {src.value} to {dst.value}"
         )
 
+    # Resubmit: send already-done work back to review without a worker run, e.g.
+    # after an escalation where the user sided with the work (then approve it).
+    resubmitting = src is TODO and dst is REVIEW
+    if resubmitting:
+        if not task["reviewer"]:
+            raise ApiError(409, "NO_REVIEWER", "task has no reviewer to resubmit to", field="reviewer")
+        if not task["artifacts"]:
+            raise ApiError(409, "NOTHING_TO_REVIEW", "task has no artifacts to review", field="artifacts")
+
     rejecting = src is REVIEW and dst is TODO
     if rejecting and req.review_notes is None:
         raise ApiError(
@@ -719,8 +730,10 @@ def change_status(
         escalate = limit > 0 and rejections % limit == 0
         if escalate:
             meta = {**(meta or {}), "escalated": True, "rejections": rejections}
-    elif src is REVIEW and final is DONE:
-        values["review_notes"] = ""
+    elif (src is REVIEW and final is DONE) or resubmitting:
+        values["review_notes"] = ""  # resubmit overrides the last rejection (history keeps it)
+    if resubmitting:
+        meta = {"resubmitted": True, "reviewer": task["reviewer"]}
     if req.artifacts is not None:
         values["artifacts"] = req.artifacts
     _update(conn, task, values, event="status_changed", actor=actor, meta=meta)

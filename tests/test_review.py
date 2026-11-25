@@ -434,3 +434,62 @@ def test_escalation_context_truncated_to_limit(client, monkeypatch):
     assert len(ctx.encode("utf-8")) <= config.CONTEXT_MAX_BYTES
     assert ctx.endswith("...")
     assert "�" not in ctx  # never cut inside a character
+
+
+# ---------- resubmit (TODO -> REVIEW) ----------
+
+def test_resubmit_after_escalation_then_approve_without_worker(client):
+    make(client, reviewer="reviewer")
+    for _ in range(3):
+        cycle_reject(client, notes="rename to minus")
+    status(client, "TK-0002", "IN_PROGRESS")
+    status(client, "TK-0002", "DONE")
+    assert get(client, "TK-0001")["status"] == "TODO"
+
+    r = status(client, "TK-0001", "REVIEW")
+    assert r.status_code == 200, r.text
+    t = r.json()
+    assert t["status"] == "REVIEW"
+    assert t["review_notes"] == ""  # stale rejection cleared
+    assert t["review_rejected_count"] == 3
+    assert t["artifacts"] == ["/out/branch"]
+    assert t["lease_id"] is None  # queued for a reviewer
+    ev = history(client, "TK-0001")[-1]
+    assert ev["meta"] == {"resubmitted": True, "reviewer": "reviewer"}
+    assert ev["changes"]["review_notes"] == ["rename to minus", ""]
+
+    assert status(client, "TK-0001", "DONE").json()["status"] == "DONE"
+
+
+def test_resubmitted_task_is_claimable_by_reviewer(client):
+    make(client, reviewer="reviewer")
+    cycle_reject(client)
+    status(client, "TK-0001", "REVIEW")
+    t = claim(client, "reviewer").json()
+    assert t["id"] == "TK-0001" and t["status"] == "REVIEW" and t["lease_id"]
+    assert claim(client, "coder").status_code == 204
+
+
+def test_resubmit_needs_reviewer_and_artifacts(client):
+    make(client)  # no reviewer
+    r = status(client, "TK-0001", "REVIEW")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "NO_REVIEWER"
+    make(client, reviewer="reviewer")  # never worked on: no artifacts
+    r = status(client, "TK-0002", "REVIEW")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "NOTHING_TO_REVIEW"
+    assert get(client, "TK-0002")["status"] == "TODO"
+
+
+def test_resubmit_only_from_todo(client):
+    make(client, reviewer="reviewer")
+    to_review(client)
+    status(client, "TK-0001", "DONE")
+    r = status(client, "TK-0001", "REVIEW")  # DONE -> REVIEW is not a resubmit
+    assert r.status_code == 409 and r.json()["error"]["code"] == "INVALID_TRANSITION"
+
+
+def test_resubmit_rejects_review_notes(client):
+    make(client, reviewer="reviewer")
+    cycle_reject(client)
+    r = status(client, "TK-0001", "REVIEW", review_notes="x")
+    assert r.status_code == 422 and r.json()["error"]["code"] == "REVIEW_NOTES_NOT_ALLOWED"

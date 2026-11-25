@@ -195,7 +195,8 @@ def _register_orchestrator(server: Any, core: OrchestratorCore) -> None:
         review_notes: str | None = None,
     ) -> str:
         """Change status manually: reopen (DONE->TODO), release (IN_PROGRESS/PAUSED->TODO),
-        complete, start, approve (REVIEW->DONE), reject (REVIEW->TODO, needs review_notes).
+        complete, start, approve (REVIEW->DONE), reject (REVIEW->TODO, needs review_notes),
+        resubmit existing work for review (TODO->REVIEW, needs reviewer + artifacts).
         assignee: reassign at the same time. WAITING/PAUSED are automatic."""
         return await _run(core.change_status, task_id, to, assignee, expected_version, review_notes)
 

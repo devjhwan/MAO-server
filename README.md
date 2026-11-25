@@ -119,8 +119,9 @@ CRITICAL 태스크가 LOW 선행 작업을 기다리면, 그 선행 작업은 CR
 - `REVIEW → DONE`: 승인. `review_notes`를 비움
 - `REVIEW → TODO`: 반려. `review_notes` **필수**(없으면 `422 REVIEW_NOTES_REQUIRED`), 같은 assignee에게 돌아감. 미완료 의존성이 있으면 WAITING
 - `REVIEW → REVIEW`: 잡은 리뷰를 반납(lease만 지우고 리뷰 대기열에 남음)
+- `TODO → REVIEW`: 재제출. 이미 한 작업을 워커 없이 다시 리뷰에 올린다. `reviewer`(없으면 `409 NO_REVIEWER`)와 `artifacts`(없으면 `409 NOTHING_TO_REVIEW`)가 있어야 한다. 마지막 반려의 `review_notes`를 비운다(이력에는 남음). 이벤트 `meta`에 `{"resubmitted": true}`
 
-REVIEW로 직접 바꿀 수는 없다(`INVALID_TRANSITION`). `review_notes`는 반려 외에는 보낼 수 없다(`422 REVIEW_NOTES_NOT_ALLOWED`).
+그 밖에는 REVIEW로 직접 바꿀 수 없다(`INVALID_TRANSITION`). `review_notes`는 반려 외에는 보낼 수 없다(`422 REVIEW_NOTES_NOT_ALLOWED`).
 
 어떤 전이에서도 assignee는 비워지지 않는다(재배정은 가능). `to: TODO`는 "시작 전 상태로"라는 뜻이며, 의존성이 남아 있으면 서버가 WAITING으로 보낸다.
 WAITING·PAUSED로 직접 바꾸려 하면 `INVALID_TRANSITION`, 이 상태에서 다른 상태로 가려 하면 `DEPENDENCIES_NOT_DONE`(`pending` 포함).
@@ -182,7 +183,7 @@ POST /tasks/TK-0001/status     {"to": "TODO", "lease_id": "...", "review_notes":
 - 리뷰는 별도 태스크가 아니라 같은 태스크의 한 단계다. 결과물은 같은 태스크의 `artifacts`에 있고, 승인할 때 `artifacts`를 보내지 않으면 그대로 유지된다.
 - DONE = 리뷰까지 통과. 그래서 이 태스크를 기다리는 태스크는 리뷰 승인 전에 풀리지 않는다.
 - 리뷰 중인 태스크에는 blocker를 추가할 수 없다(`409 DEPENDENT_IN_REVIEW`). 반려하거나 반납한다.
-- 오케스트레이터·사람은 lease 없이 승인·반려할 수 있다.
+- 오케스트레이터·사람은 lease 없이 승인·반려·재제출할 수 있다.
 
 #### 반복 반려 차단기
 
@@ -193,6 +194,7 @@ coder와 reviewer가 끝없이 주고받지 않도록, 반려가 `MAO_REVIEW_MAX
   `goal = "Resolve repeated review rejection of TK-xxxx"`, `assignee = MAO_ESCALATION_ASSIGNEE`(기본 `human`), `context` = 상황 요약 + 마지막 `review_notes`(600B에서 자름), `dependents = [TK-xxxx]`.
 - 반려된 태스크는 그 태스크를 `depends`에 갖게 되어 **WAITING**이 된다. 에스컬레이션 태스크가 DONE이 되면 다시 TODO로 돌아와 같은 assignee가 이어서 한다.
 - 에스컬레이션을 처리하는 쪽(오케스트레이터·사람)이 원인에 맞게 고른다: 스펙·수용 기준 보강(`update_task`), 쪼개기, 다른 역할로 재배정, 리뷰를 무시하고 승인. 그 뒤 에스컬레이션 태스크를 DONE으로.
+- 지금 결과물을 그대로 인정하는 경우: 에스컬레이션을 DONE으로 → 원래 태스크를 재제출(`TODO → REVIEW`) → 승인(`REVIEW → DONE`). 워커를 다시 돌리지 않는다. 재제출만 하고 승인하지 않으면 reviewer가 다시 본다.
 - `MAO_ESCALATION_ASSIGNEE`는 claim하는 워커가 아니어도 된다(`human`이면 오케스트레이터가 보드에서 보고 사용자에게 전달).
 
 ### 이력 이벤트
