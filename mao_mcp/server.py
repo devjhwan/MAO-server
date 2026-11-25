@@ -1,0 +1,184 @@
+"""MCP server registration: exposes WorkerCore or OrchestratorCore as tools by MAO_ROLE."""
+
+import functools
+from typing import Any, Callable, Literal
+
+import anyio
+
+try:  # mcp >= 2: FastMCP was renamed to MCPServer
+    from mcp.server.mcpserver import MCPServer as _Server
+    from mcp.server.mcpserver.exceptions import ToolError
+except ImportError:  # mcp 1.x
+    from mcp.server.fastmcp import FastMCP as _Server  # type: ignore[no-redef]
+    from mcp.server.fastmcp.exceptions import ToolError  # type: ignore[no-redef]
+
+from mao_mcp.config import Settings
+from mao_mcp.core import OrchestratorCore, ToolFailure, WorkerCore
+
+Priority = Literal["CRITICAL", "HIGH", "MEDIUM", "LOW"]
+Status = Literal["WAITING", "TODO", "IN_PROGRESS", "PAUSED", "DONE"]
+
+WORKER_TOOLS = ("claim_next", "current_task", "complete", "release", "add_blocker")
+ORCHESTRATOR_TOOLS = (
+    "create_task", "list_tasks", "get_task", "get_board", "task_history",
+    "update_task", "change_status", "events",
+)
+
+
+async def _run(fn: Callable[..., str], *args: Any, **kwargs: Any) -> str:
+    """Run blocking core logic off the event loop; map failures to tool errors."""
+    try:
+        return await anyio.to_thread.run_sync(functools.partial(fn, *args, **kwargs))
+    except ToolFailure as e:
+        raise ToolError(e.text) from None
+
+
+def build_server(settings: Settings, core: Any = None) -> tuple[Any, Any]:
+    """Return (mcp_server, core). Pass `core` to inject a preconfigured one (tests)."""
+    if settings.role == "worker":
+        core = core or WorkerCore(settings)
+        server = _Server(
+            name="mao-worker",
+            instructions=(
+                f"MAO task board, worker '{settings.assignee}'. Call claim_next to get one task, "
+                "do it, then complete (with artifacts) or release. If blocked, add_blocker. "
+                "If any tool says the lease was lost, stop working on that task."
+            ),
+        )
+        _register_worker(server, core)
+    else:
+        core = core or OrchestratorCore(settings)
+        server = _Server(
+            name="mao-orchestrator",
+            instructions="MAO task board, orchestrator: create, inspect and manage tasks for workers.",
+        )
+        _register_orchestrator(server, core)
+    return server, core
+
+
+def _register_worker(server: Any, core: WorkerCore) -> None:
+    @server.tool()
+    async def claim_next() -> str:
+        """Claim your next task (highest priority first) and start it.
+
+        Returns the task (id, goal, context, input_files, constraints,
+        acceptance_criteria, depends, priority) or says no task is available.
+        You can hold only one task; if you already hold one, it is returned instead.
+        """
+        return await _run(core.claim_next)
+
+    @server.tool()
+    async def current_task() -> str:
+        """Show the task you currently hold (fresh from the server), or 'No task held.'"""
+        return await _run(core.current_task)
+
+    @server.tool()
+    async def complete(artifacts: list[str] = []) -> str:
+        """Mark your task DONE.
+
+        artifacts: where the results are (absolute paths or URIs like https://, file://).
+        """
+        return await _run(core.complete, artifacts)
+
+    @server.tool()
+    async def release(reason: str) -> str:
+        """Give your task back to the queue (TODO) without finishing it.
+
+        reason: why you are releasing it (returned to you and logged; not stored on the server).
+        """
+        return await _run(core.release, reason)
+
+    @server.tool()
+    async def add_blocker(
+        goal: str,
+        assignee: str,
+        context: str = "",
+        priority: Priority | None = None,
+        acceptance_criteria: list[str] = [],
+    ) -> str:
+        """Create a prerequisite task that your current task must wait for.
+
+        Your task is PAUSED until the new task is DONE, and you no longer hold it:
+        stop working on it after this call. goal: one line, <=150 bytes.
+        assignee: worker/role that should do the blocker. Priority defaults to
+        inheriting yours.
+        """
+        return await _run(core.add_blocker, goal, assignee, context, priority, acceptance_criteria)
+
+
+def _register_orchestrator(server: Any, core: OrchestratorCore) -> None:
+    @server.tool()
+    async def create_task(
+        goal: str,
+        assignee: str,
+        context: str = "",
+        priority: Priority | None = None,
+        input_files: list[str] = [],
+        constraints: list[str] = [],
+        acceptance_criteria: list[str] = [],
+        depends: list[str] = [],
+    ) -> str:
+        """Create a task. goal: one line <=150B; assignee: worker name or role (required);
+        context <=600B; input_files: absolute paths; depends: task IDs it waits for."""
+        return await _run(
+            core.create_task, goal, assignee, context, priority,
+            input_files, constraints, acceptance_criteria, depends,
+        )
+
+    @server.tool()
+    async def list_tasks(
+        status: Status | None = None, assignee: str | None = None, priority: Priority | None = None
+    ) -> str:
+        """List tasks (one line each: id status [effective priority] assignee: goal), filtered."""
+        return await _run(core.list_tasks, status, assignee, priority)
+
+    @server.tool()
+    async def get_task(task_id: str) -> str:
+        """Get all fields of one task (including version for expected_version)."""
+        return await _run(core.get_task, task_id)
+
+    @server.tool()
+    async def get_board() -> str:
+        """Board by status column, each ordered by effective priority."""
+        return await _run(core.get_board)
+
+    @server.tool()
+    async def task_history(task_id: str) -> str:
+        """Change history of a task (also works for deleted tasks)."""
+        return await _run(core.task_history, task_id)
+
+    @server.tool()
+    async def update_task(
+        task_id: str,
+        goal: str | None = None,
+        priority: Priority | None = None,
+        context: str | None = None,
+        assignee: str | None = None,
+        input_files: list[str] | None = None,
+        constraints: list[str] | None = None,
+        depends: list[str] | None = None,
+        acceptance_criteria: list[str] | None = None,
+        artifacts: list[str] | None = None,
+        expected_version: int | None = None,
+    ) -> str:
+        """Partially update a task; only the given fields change. Status is changed
+        with change_status. expected_version: fail with VERSION_CONFLICT if it differs."""
+        fields = {
+            "goal": goal, "priority": priority, "context": context, "assignee": assignee,
+            "input_files": input_files, "constraints": constraints, "depends": depends,
+            "acceptance_criteria": acceptance_criteria, "artifacts": artifacts,
+        }
+        return await _run(core.update_task, task_id, expected_version=expected_version, **fields)
+
+    @server.tool()
+    async def change_status(
+        task_id: str, to: Status, assignee: str | None = None, expected_version: int | None = None
+    ) -> str:
+        """Change status manually: reopen (DONE->TODO), release (IN_PROGRESS/PAUSED->TODO),
+        complete, start. assignee: reassign at the same time. WAITING/PAUSED are automatic."""
+        return await _run(core.change_status, task_id, to, assignee, expected_version)
+
+    @server.tool()
+    async def events(after: int | None = None, limit: int = 50) -> str:
+        """Board-wide event feed after event id `after` (poll with the returned next id)."""
+        return await _run(core.events, after, limit)

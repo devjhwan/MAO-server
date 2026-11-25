@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "mao": {
+      "command": "C:/path/to/MAO-server/.venv/Scripts/python.exe",
+      "args": ["-m", "mao_mcp"],
+      "env": {
+        "MAO_URL": "http://127.0.0.1:8000",
+        "MAO_ROLE": "worker",
+        "MAO_ASSIGNEE": "coder",
+        "MAO_ACTOR": "coder-1",
+        "MAO_LEASE_SECONDS": "300"
+      }
+    }
+  }
+}

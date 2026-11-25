@@ -1,0 +1,81 @@
+"""Compact text rendering of tasks/events for agent context."""
+
+import json
+from typing import Any
+
+STATUSES = ("WAITING", "TODO", "IN_PROGRESS", "PAUSED", "DONE")
+
+# Fields an agent needs to do the work. lease_id is never shown to the LLM.
+WORKER_FIELDS = (
+    "id", "status", "priority", "goal", "context", "input_files", "constraints",
+    "acceptance_criteria", "depends", "artifacts",
+)
+HIDDEN_FIELDS = ("lease_id",)
+
+
+def priority_tag(t: dict[str, Any]) -> str:
+    eff = t.get("effective_priority") or t.get("priority")
+    src = t.get("effective_priority_from")
+    return f"[{eff} via {src}]" if src else f"[{eff}]"
+
+
+def task_line(t: dict[str, Any], with_status: bool = False) -> str:
+    status = f" {t['status']}" if with_status else ""
+    return f"{t['id']}{status} {priority_tag(t)} {t.get('assignee')}: {t['goal']}"
+
+
+def worker_task(t: dict[str, Any]) -> str:
+    view: dict[str, Any] = {}
+    for k in WORKER_FIELDS:
+        if k == "priority":
+            view[k] = t.get("effective_priority") or t.get("priority")
+            if t.get("effective_priority_from"):
+                view["priority_inherited_from"] = t["effective_priority_from"]
+        else:
+            view[k] = t.get(k)
+    return json.dumps(view, ensure_ascii=False, indent=1)
+
+
+def full_task(t: dict[str, Any]) -> str:
+    view = {k: v for k, v in t.items() if k not in HIDDEN_FIELDS}
+    return json.dumps(view, ensure_ascii=False, indent=1)
+
+
+def task_list(tasks: list[dict[str, Any]]) -> str:
+    if not tasks:
+        return "(no tasks)"
+    return "\n".join(task_line(t, with_status=True) for t in tasks)
+
+
+def board(b: dict[str, list[dict[str, Any]]]) -> str:
+    out = []
+    for status in STATUSES:
+        tasks = b.get(status, [])
+        out.append(f"{status} ({len(tasks)})")
+        out.extend(f"  {task_line(t)}" for t in tasks)
+    return "\n".join(out)
+
+
+def _changes(changes: dict[str, list[Any]]) -> str:
+    parts = []
+    for field, pair in changes.items():
+        old, new = (pair + [None, None])[:2]
+        parts.append(f"{field} {_short(old)}->{_short(new)}")
+    return ", ".join(parts)
+
+
+def _short(v: Any) -> str:
+    s = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+    return s if len(s) <= 60 else s[:57] + "..."
+
+
+def event_line(e: dict[str, Any]) -> str:
+    line = f"#{e['id']} {e['at']} {e['task_id']} {e['type']}"
+    if e.get("actor"):
+        line += f" by {e['actor']}"
+    if e.get("changes"):
+        line += f": {_changes(e['changes'])}"
+    meta = {k: v for k, v in (e.get("meta") or {}).items() if k not in HIDDEN_FIELDS and k != "lease_expires_at"}
+    if meta:
+        line += f" {json.dumps(meta, ensure_ascii=False)}"
+    return line
