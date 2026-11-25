@@ -24,6 +24,7 @@ WORKER_TOOLS = (
 ORCHESTRATOR_TOOLS = (
     "create_task", "list_tasks", "get_task", "get_board", "task_history",
     "update_task", "change_status", "events",
+    "list_projects", "get_project", "create_project", "update_project",
 )
 
 
@@ -42,7 +43,9 @@ def build_server(settings: Settings, core: Any = None) -> tuple[Any, Any]:
         server = _Server(
             name="mao-worker",
             instructions=(
-                f"MAO task board, worker '{settings.assignee}'. Call claim_next to get one task, "
+                f"MAO task board, worker '{settings.assignee}'"
+                + (f" in project '{settings.project}'" if settings.project else "")
+                + ". Call claim_next to get one task, "
                 "do it, then complete (with artifacts) or release. If blocked, add_blocker. "
                 "A task claimed for REVIEW is approved with complete or rejected with "
                 "request_changes. If any tool says the lease was lost, stop working on that task."
@@ -53,7 +56,10 @@ def build_server(settings: Settings, core: Any = None) -> tuple[Any, Any]:
         core = core or OrchestratorCore(settings)
         server = _Server(
             name="mao-orchestrator",
-            instructions="MAO task board, orchestrator: create, inspect and manage tasks for workers.",
+            instructions=(
+                "MAO task board, orchestrator: register projects, create, inspect and manage "
+                "tasks for workers across projects."
+            ),
         )
         _register_orchestrator(server, core)
     return server, core
@@ -67,8 +73,9 @@ def _register_worker(server: Any, core: WorkerCore) -> None:
         Returns the task (id, status, goal, context, input_files, constraints,
         acceptance_criteria, depends, depends_results, artifacts, review_notes after
         a rejection) or says no task is available. status REVIEW means you review
-        the work in `artifacts`. You can hold only one task; if you already hold one,
-        it is returned instead.
+        the work in `artifacts`. `project` holds the project's shared context (repo,
+        setup commands, test command, conventions). You can hold only one task; if you
+        already hold one, it is returned instead.
         """
         return await _run(core.claim_next)
 
@@ -126,6 +133,7 @@ def _register_orchestrator(server: Any, core: OrchestratorCore) -> None:
     async def create_task(
         goal: str,
         assignee: str,
+        project_id: str | None = None,
         context: str = "",
         priority: Priority | None = None,
         input_files: list[str] = [],
@@ -135,20 +143,20 @@ def _register_orchestrator(server: Any, core: OrchestratorCore) -> None:
         reviewer: str | None = None,
     ) -> str:
         """Create a task. goal: one line <=150B; assignee: worker name or role (required);
-        context <=600B; input_files: absolute paths; depends: task IDs it waits for;
+        project_id: project it belongs to (workers of that project claim it); context <=600B; input_files: absolute paths; depends: task IDs it waits for;
         reviewer: role that must approve it (complete then goes to REVIEW, not DONE)."""
         return await _run(
-            core.create_task, goal, assignee, context, priority,
+            core.create_task, goal, assignee, project_id, context, priority,
             input_files, constraints, acceptance_criteria, depends, reviewer,
         )
 
     @server.tool()
     async def list_tasks(
         status: Status | None = None, assignee: str | None = None, priority: Priority | None = None,
-        reviewer: str | None = None,
+        reviewer: str | None = None, project_id: str | None = None,
     ) -> str:
-        """List tasks (one line each: id status [effective priority] assignee: goal), filtered."""
-        return await _run(core.list_tasks, status, assignee, priority, reviewer)
+        """List tasks (one line each: id <project> status [effective priority] assignee: goal), filtered."""
+        return await _run(core.list_tasks, status, assignee, priority, reviewer, project_id)
 
     @server.tool()
     async def get_task(task_id: str) -> str:
@@ -156,9 +164,62 @@ def _register_orchestrator(server: Any, core: OrchestratorCore) -> None:
         return await _run(core.get_task, task_id)
 
     @server.tool()
-    async def get_board() -> str:
-        """Board by status column, each ordered by effective priority."""
-        return await _run(core.get_board)
+    async def get_board(project_id: str | None = None) -> str:
+        """Board by status column, each ordered by effective priority. project_id: one project only."""
+        return await _run(core.get_board, project_id)
+
+    @server.tool()
+    async def list_projects() -> str:
+        """Registered projects (id: name (repo path))."""
+        return await _run(core.list_projects)
+
+    @server.tool()
+    async def get_project(project_id: str) -> str:
+        """All fields of a project (including version for expected_version)."""
+        return await _run(core.get_project, project_id)
+
+    @server.tool()
+    async def create_project(
+        id: str,
+        name: str,
+        repo_path: str,
+        default_branch: str | None = None,
+        context: str = "",
+        setup: list[str] = [],
+        test_command: str = "",
+        conventions: list[str] = [],
+    ) -> str:
+        """Register a project. Every worker gets these fields with each task of it.
+
+        id: slug [a-z0-9-], <=32 chars; repo_path: absolute path of its git repo;
+        default_branch: base for worker branches (omit = repo HEAD); context <=1000B:
+        what it is, layout, where things live; setup: commands that prepare a fresh
+        checkout (<=500B total); test_command <=200B; conventions: rules (<=600B total).
+        """
+        return await _run(
+            core.create_project, id, name, repo_path, default_branch, context, setup,
+            test_command, conventions,
+        )
+
+    @server.tool()
+    async def update_project(
+        project_id: str,
+        name: str | None = None,
+        repo_path: str | None = None,
+        default_branch: str | None = None,
+        context: str | None = None,
+        setup: list[str] | None = None,
+        test_command: str | None = None,
+        conventions: list[str] | None = None,
+        expected_version: int | None = None,
+    ) -> str:
+        """Partially update a project; only the given fields change."""
+        fields = {
+            "name": name, "repo_path": repo_path, "default_branch": default_branch,
+            "context": context, "setup": setup, "test_command": test_command,
+            "conventions": conventions,
+        }
+        return await _run(core.update_project, project_id, expected_version=expected_version, **fields)
 
     @server.tool()
     async def task_history(task_id: str) -> str:

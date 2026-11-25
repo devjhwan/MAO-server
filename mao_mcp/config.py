@@ -18,6 +18,7 @@ class Settings:
     url: str = "http://127.0.0.1:8000"
     role: str = "worker"
     assignee: str | None = None
+    project: str | None = None  # worker: claim only this project's tasks
     actor: str | None = None
     lease_seconds: int = 300
     token: str | None = None
@@ -51,6 +52,7 @@ class Settings:
             url=(get("MAO_URL") or cls.url).rstrip("/"),
             role=role,
             assignee=assignee,
+            project=get("MAO_PROJECT"),
             actor=actor,
             lease_seconds=lease_seconds,
             token=get("MAO_TOKEN"),

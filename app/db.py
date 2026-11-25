@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     reviewer            TEXT,
     review_notes        TEXT NOT NULL DEFAULT '',
     review_rejected_count INTEGER NOT NULL DEFAULT 0,
+    project_id          TEXT,
     lease_id            TEXT,
     lease_expires_at    TEXT,
     lease_expired_count INTEGER NOT NULL DEFAULT 0,
@@ -47,6 +48,20 @@ CREATE TABLE IF NOT EXISTS task_events (
     at      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, id);
+
+CREATE TABLE IF NOT EXISTS projects (
+    id             TEXT PRIMARY KEY,
+    name           TEXT NOT NULL,
+    repo_path      TEXT NOT NULL,
+    default_branch TEXT,
+    context        TEXT NOT NULL DEFAULT '',
+    setup          TEXT NOT NULL DEFAULT '[]',  -- JSON array of commands
+    test_command   TEXT NOT NULL DEFAULT '',
+    conventions    TEXT NOT NULL DEFAULT '[]',  -- JSON array
+    version        INTEGER NOT NULL,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
 
 -- Monotonic id counter so deleted ids are never reused.
 CREATE TABLE IF NOT EXISTS counters (
@@ -81,6 +96,7 @@ class Database:
             "reviewer": "TEXT",
             "review_notes": "TEXT NOT NULL DEFAULT ''",
             "review_rejected_count": "INTEGER NOT NULL DEFAULT 0",
+            "project_id": "TEXT",
         }
         for name, ddl in added.items():
             if name not in cols:
@@ -88,6 +104,7 @@ class Database:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_tasks_lease ON tasks(status, lease_expires_at)"
         )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, status)")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(

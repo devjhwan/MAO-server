@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app import config, service
-from app.api import tasks
+from app.api import projects, tasks
 from app.db import Database
 from app.errors import ApiError
 
@@ -49,6 +49,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     with app.state.db.transaction(write=True) as conn:
         service.reconcile(conn)
     app.include_router(tasks.router)
+    app.include_router(projects.router)
 
     @app.get("/health")
     def health():

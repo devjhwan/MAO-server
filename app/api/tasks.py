@@ -71,9 +71,10 @@ def list_tasks(
     assignee: str | None = None,
     priority: Priority | None = None,
     reviewer: str | None = None,
+    project_id: str | None = None,
 ):
     with _db(request).transaction() as conn:
-        return service.list_tasks(conn, status, assignee, priority, reviewer)
+        return service.list_tasks(conn, status, assignee, priority, reviewer, project_id)
 
 
 @router.post(
@@ -140,6 +141,6 @@ def list_events(
 
 
 @router.get("/board", response_model=Board)
-def get_board(request: Request):
+def get_board(request: Request, project_id: str | None = None):
     with _db(request).transaction() as conn:
-        return service.board(conn)
+        return service.board(conn, project_id)

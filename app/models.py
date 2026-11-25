@@ -91,6 +91,7 @@ def _artifact_refs(items: list[str]) -> list[str]:
 
 
 TaskId = Annotated[str, Field(pattern=r"^TK-\d{4,}$")]
+ProjectId = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,31}$")]
 # Where results live: absolute paths or URIs (https://, file://, s3://, ...).
 Artifacts = Annotated[
     list[Annotated[str, AfterValidator(_max_bytes(config.ARTIFACT_MAX_BYTES))]],
@@ -142,13 +143,98 @@ Depends = Annotated[
 ]
 
 
+def _absolute_path(p: str) -> str:
+    if not (PureWindowsPath(p).is_absolute() or PurePosixPath(p).is_absolute()):
+        raise ValueError(f"not an absolute path: {p!r}")
+    return p
+
+
+def _single_line_items(items: list[str]) -> list[str]:
+    for item in items:
+        _single_line(item)
+    return items
+
+
+ProjectName = Annotated[
+    str, AfterValidator(_not_blank), AfterValidator(_single_line),
+    AfterValidator(_max_bytes(config.PROJECT_NAME_MAX_BYTES)),
+]
+RepoPath = Annotated[
+    str, AfterValidator(_single_line), AfterValidator(_absolute_path),
+    AfterValidator(_max_bytes(config.PROJECT_PATH_MAX_BYTES)),
+]
+Branch = Annotated[
+    str, AfterValidator(_not_blank), AfterValidator(_single_line),
+    AfterValidator(_max_bytes(config.PROJECT_BRANCH_MAX_BYTES)),
+]
+ProjectContext = Annotated[str, AfterValidator(_max_bytes(config.PROJECT_CONTEXT_MAX_BYTES))]
+SetupCommands = Annotated[
+    list[str], Field(max_length=config.LIST_MAX_ITEMS),
+    AfterValidator(_single_line_items),
+    AfterValidator(_items_total_bytes(config.PROJECT_SETUP_MAX_BYTES)),
+]
+TestCommand = Annotated[
+    str, AfterValidator(_single_line), AfterValidator(_max_bytes(config.PROJECT_TEST_COMMAND_MAX_BYTES)),
+]
+Conventions = Annotated[
+    list[str], Field(max_length=config.LIST_MAX_ITEMS),
+    AfterValidator(_items_total_bytes(config.PROJECT_CONVENTIONS_MAX_BYTES)),
+]
+
+
 class _Strict(BaseModel):
     # Unknown fields are rejected.
     model_config = ConfigDict(extra="forbid")
 
 
+class ProjectCreate(_Strict):
+    id: ProjectId  # short slug used everywhere (tasks, workers, launcher)
+    name: ProjectName
+    repo_path: RepoPath  # absolute path of the git repository workers check out
+    default_branch: Branch | None = None  # base for worker branches; null = repo HEAD
+    context: ProjectContext = ""  # what it is, layout, where things live
+    setup: SetupCommands = []  # commands that prepare a fresh checkout (deps, venv)
+    test_command: TestCommand = ""  # how to run the tests
+    conventions: Conventions = []  # rules every change must follow
+
+
+class ProjectPatch(_Strict):
+    name: ProjectName | None = None
+    repo_path: RepoPath | None = None
+    default_branch: Branch | None = None  # null = repo HEAD
+    context: ProjectContext | None = None
+    setup: SetupCommands | None = None
+    test_command: TestCommand | None = None
+    conventions: Conventions | None = None
+    expected_version: int | None = None
+
+    @model_validator(mode="after")
+    def _reject_null_for_required(self) -> "ProjectPatch":
+        for name in ("name", "repo_path", "context", "setup", "test_command", "conventions"):
+            if name in self.model_fields_set and getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be null")
+        return self
+
+
+class Project(BaseModel):
+    id: str
+    name: str
+    repo_path: str
+    default_branch: str | None
+    context: str
+    setup: list[str]
+    test_command: str
+    conventions: list[str]
+    version: int
+    created_at: str
+    updated_at: str
+
+
 class TaskCreate(_Strict):
     goal: Goal
+    # Project the task belongs to. Omitted: inherited from `dependents` (blockers,
+    # escalations); otherwise the task is unscoped (only project-less claims get it).
+    project_id: ProjectId | None = None
     context: Context = ""
     # Required: agents are heterogeneous, so every task is routed to a specific
     # worker (agent name or role); claim-next only hands out a worker's own tasks.
@@ -204,6 +290,8 @@ class StatusChange(_Strict):
 
 class ClaimRequest(_Strict):
     assignee: Assignee
+    # Only tasks of this project. Omitted: only unscoped tasks (never another project's).
+    project_id: ProjectId | None = None
     lease_seconds: LeaseSeconds | None = None
 
 
@@ -220,6 +308,7 @@ class Lease(BaseModel):
 
 class Task(BaseModel):
     id: str
+    project_id: str | None  # set at creation, never changes; null = unscoped
     status: Status
     priority: Priority
     # Read-only: highest priority among this task and every unfinished task

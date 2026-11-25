@@ -27,11 +27,33 @@ docker compose down -v           # 데이터(볼륨)까지 삭제
 - 호스트의 `127.0.0.1`에만 포트를 연다 (인증이 없으므로 외부 노출 금지). 포트 변경: `$env:MAO_PORT=9000; docker compose up -d`
 - DB는 named volume `mao-data`(컨테이너 `/data/mao.db`)에 저장되어 재시작·재빌드 후에도 유지된다.
 
+## Project
+
+보드 하나가 여러 프로젝트를 관리한다. 프로젝트에는 그 프로젝트의 워커 모두에게 필요한 기본 컨텍스트를 둔다. 워커는 태스크를 받을 때 이 정보를 함께 받는다.
+
+| 필드 | 설명 |
+|---|---|
+| `id` | **필수**, 사람이 정하는 slug `[a-z0-9-]`(≤32자, 첫 글자는 영숫자). 바꿀 수 없음 |
+| `name` | 필수, 한 줄, ≤100B |
+| `repo_path` | 필수, git 저장소 절대경로(≤1024B). 워커 worktree가 여기서 만들어진다 |
+| `default_branch` | 워커 브랜치의 기준(≤100B). `null`이면 저장소의 현재 HEAD |
+| `context` | ≤1000B. 무엇인지, 구조, 어디에 뭐가 있는지. 모든 태스크에 공통인 사실 |
+| `setup` | 새 checkout을 준비하는 명령 목록(venv, 의존성 설치). 한 줄씩, 합계 ≤500B |
+| `test_command` | 테스트 실행 명령, 한 줄, ≤200B |
+| `conventions` | 모든 변경이 지킬 규칙, 합계 ≤600B |
+| `version`, `created_at`, `updated_at` | 태스크와 같음 |
+
+- 태스크의 `project_id`는 생성 시에만 정하고 바꿀 수 없다. 생략하면 `dependents`의 프로젝트를 물려받는다(blocker, 에스컬레이션 태스크). 그래도 없으면 프로젝트 없는 태스크가 된다.
+- 의존성은 프로젝트를 넘지 않는다. 다른 프로젝트의 태스크를 `depends`·`dependents`로 걸면 `409 CROSS_PROJECT_DEPENDENCY`(`other`에 해당 ID).
+- 없는 프로젝트를 쓰면 `422 UNKNOWN_PROJECT`, 같은 ID로 다시 만들면 `409 PROJECT_EXISTS`, 태스크가 남은 프로젝트를 지우면 `409 PROJECT_HAS_TASKS`.
+- 프로젝트 변경은 이력(task_events)에 남지 않는다.
+
 ## Task
 
 | 필드 | 설명 |
 |---|---|
 | `id` | 서버 발급 `TK-0001`, 삭제돼도 재사용 안 함 |
+| `project_id` | 속한 프로젝트. 생성 시에만 지정(위 참고), `null`이면 프로젝트 없음 |
 | `status` | `WAITING` / `TODO` / `IN_PROGRESS` / `REVIEW` / `PAUSED` / `DONE` |
 | `priority` | `CRITICAL` / `HIGH` / `MEDIUM` / `LOW`, 기본 `MEDIUM` |
 | `effective_priority` | **읽기 전용**. 실제 순서에 쓰이는 priority (아래 참고) |
@@ -83,16 +105,21 @@ CRITICAL 태스크가 LOW 선행 작업을 기다리면, 그 선행 작업은 CR
 
 | Method | Path | 설명 |
 |---|---|---|
-| POST | `/tasks` | 생성 (`goal`, `assignee` 필수). TODO, 미완료 의존성이 있으면 WAITING. `dependents`로 기존 태스크의 선행 작업 지정 가능 |
-| GET | `/tasks?status=&assignee=&priority=&reviewer=` | 목록 (ID 순) |
+| POST | `/projects` | 프로젝트 등록 (`id`, `name`, `repo_path` 필수) |
+| GET | `/projects` | 프로젝트 목록 (ID 순) |
+| GET | `/projects/{id}` | 조회 |
+| PATCH | `/projects/{id}` | 부분 수정 (`id` 제외, `expected_version` 지원) |
+| DELETE | `/projects/{id}?expected_version=` | 삭제. 태스크가 남아 있으면 409 |
+| POST | `/tasks` | 생성 (`goal`, `assignee` 필수, `project_id` 권장). TODO, 미완료 의존성이 있으면 WAITING. `dependents`로 기존 태스크의 선행 작업 지정 가능 |
+| GET | `/tasks?status=&assignee=&priority=&reviewer=&project_id=` | 목록 (ID 순) |
 | GET | `/tasks/{id}` | 조회 |
 | PATCH | `/tasks/{id}` | 부분 수정 (status 제외, assignee는 다른 워커로 변경만 가능) |
 | DELETE | `/tasks/{id}?expected_version=` | 삭제. dependents가 있으면 409 |
 | POST | `/tasks/{id}/status` | `{"to", "assignee"?, "expected_version"?, "lease_id"?, "lease_seconds"?, "artifacts"?, "review_notes"?}`. `assignee`를 주면 재배정, 생략하면 유지 |
-| POST | `/tasks/claim-next` | `{"assignee"}` → 그 워커의 다음 작업(TODO → IN_PROGRESS) 또는 리뷰(REVIEW, lease만)를 원자적으로 가져감. 없으면 204 |
+| POST | `/tasks/claim-next` | `{"assignee", "project_id"?}` → 그 프로젝트에서 그 워커의 다음 작업(TODO → IN_PROGRESS) 또는 리뷰(REVIEW, lease만)를 원자적으로 가져감. 없으면 204 |
 | GET | `/tasks/{id}/history` | 변경 이력 (삭제된 태스크도 조회 가능) |
 | GET | `/events?after=&task_id=&limit=` | 전체 이벤트 피드 (`after`로 폴링) |
-| GET | `/board` | 컬럼별 보기 (컬럼 안은 effective_priority 높은 순, 같으면 ID 순) |
+| GET | `/board?project_id=` | 컬럼별 보기 (컬럼 안은 effective_priority 높은 순, 같으면 ID 순). `project_id`로 한 프로젝트만 |
 | GET | `/health` | 헬스 체크 |
 
 - `PATCH`, `DELETE`, 상태 변경 모두 `expected_version`을 주면 버전이 다를 때 `409 VERSION_CONFLICT`.
@@ -141,6 +168,7 @@ WAITING·PAUSED로 직접 바꾸려 하면 `INVALID_TRANSITION`, 이 상태에�
 ### claim-next
 
 - 대상: `status = TODO`이고 `assignee`가 요청한 값과 같은 태스크, 그리고 `status = REVIEW`이고 `reviewer`가 요청한 값과 같으며 아직 아무도 잡지 않은(lease 없음) 태스크. 다른 워커의 태스크는 절대 주지 않는다.
+- 프로젝트: `project_id`를 주면 그 프로젝트의 태스크만, 생략하면 프로젝트 없는 태스크만 준다. 다른 프로젝트의 태스크는 절대 주지 않는다(워커 worktree는 한 저장소의 것이므로). 없는 프로젝트면 `422 UNKNOWN_PROJECT`.
 - 리뷰를 가져가면 상태는 REVIEW 그대로이고 lease만 생긴다(`claimed` 이벤트, `meta.stage = "review"`). assignee는 바뀌지 않는다.
 - 순서: effective_priority 높은 것 → 오래된 것(ID 순)
 - assignee는 개별 에이전트 이름이어도 되고 역할(`coder`, `reviewer` 등)이어도 된다. 역할로 쓰면 같은 역할의 인스턴스 여럿이 한 대기열을 나눠 가진다.
@@ -224,6 +252,7 @@ lease 정보는 `changes`가 아니라 `meta`(`lease_id`, `lease_expires_at`)에
 | `MAO_URL` | `http://127.0.0.1:8000` | 서버 주소 |
 | `MAO_ROLE` | `worker` | `worker` / `orchestrator`. 노출되는 도구가 달라진다 |
 | `MAO_ASSIGNEE` | — | worker는 **필수**. claim-next에 쓰는 고정 assignee (LLM이 고를 수 없음) |
+| `MAO_PROJECT` | — | worker의 프로젝트 ID. claim-next에 `project_id`로 붙는다. 없으면 프로젝트 없는 태스크만 받는다 |
 | `MAO_ACTOR` | assignee (없으면 role 이름) | 모든 요청의 `X-Actor`. 같은 역할 인스턴스를 구분하려면 `coder-1`처럼 지정 |
 | `MAO_LEASE_SECONDS` | `300` | lease 길이(10~86400). heartbeat는 이 값의 1/3마다 |
 | `MAO_TOKEN` | — | 있으면 `Authorization: Bearer`로 보냄 (서버는 아직 무시, 배포 대비) |
@@ -234,22 +263,25 @@ worker (`MAO_ROLE=worker`, 프로세스당 한 번에 태스크 하나):
 
 | 도구 | 동작 |
 |---|---|
-| `claim_next()` | 고정 assignee로 `claim-next`. 작업(IN_PROGRESS) 또는 리뷰(REVIEW, "Claimed TK-xxxx for REVIEW")를 받는다. 태스크(id, status, goal, context, input_files, constraints, acceptance_criteria, depends, `depends_results`, artifacts, priority, 반려된 적 있으면 `review_notes`) 또는 "No task available". 이미 들고 있으면 새로 claim하지 않고 현재 태스크를 돌려준다 |
+| `claim_next()` | 고정 assignee(+`MAO_PROJECT`)로 `claim-next`. 작업(IN_PROGRESS) 또는 리뷰(REVIEW, "Claimed TK-xxxx for REVIEW")를 받는다. 태스크(id, status, goal, context, input_files, constraints, acceptance_criteria, depends, `depends_results`, artifacts, priority, 반려된 적 있으면 `review_notes`, 프로젝트가 있으면 `project`) 또는 "No task available". 이미 들고 있으면 새로 claim하지 않고 현재 태스크를 돌려준다 |
 | `current_task()` | 들고 있는 태스크를 서버에서 새로 조회(`depends_results` 포함), 없으면 `No task held.` |
 | `complete(artifacts=[])` | 작업: `to: DONE` + `lease_id` (+ `artifacts`, 비어 있으면 안 보냄). reviewer가 있으면 REVIEW가 된다. 리뷰: **승인**(DONE), 기존 artifacts 유지 |
 | `request_changes(notes)` | 리뷰 전용. **반려**: `to: TODO` + `review_notes`. 리뷰가 아닌 태스크면 `NOT_REVIEWING` 에러 |
 | `release(reason)` | 작업: `to: TODO`. 리뷰: `to: REVIEW`(리뷰 대기열에 남김). 서버에 코멘트 필드가 없으므로 `reason`은 도구 결과와 래퍼 로그(stderr)에만 남는다 |
 | `add_blocker(goal, assignee, context="", priority=None, acceptance_criteria=[])` | `dependents=[들고 있는 태스크]`로 선행 태스크 생성. 들고 있던 태스크는 서버가 PAUSED로 바꾸고 lease를 지우므로, 래퍼도 상태를 비우고 heartbeat를 멈춘다. 결과: "your task TK-xxxx is paused until TK-yyyy is done; stop working on it". 리뷰 중에는 `IN_REVIEW` 에러 |
 
+`project`: 태스크의 프로젝트 컨텍스트(`id`, `name`, `repo_path`, `default_branch`, `context`, `setup`, `test_command`, `conventions` 중 값이 있는 것). 프로세스당 프로젝트마다 한 번 조회해 캐시한다. 조회 실패는 `{"id", "error"}`로 표시한다.
+
 `depends_results`: `depends`의 각 태스크를 `GET /tasks/{id}`로 조회한 요약(`id`, `status`, `assignee`, `goal`, `artifacts`), `depends` 순서대로. 조회에 실패한 항목은 `{"id", "error": <code>}`로 표시하고 도구 자체는 실패하지 않는다. `depends`가 없으면 키가 없다.
 
 orchestrator (`MAO_ROLE=orchestrator`, lease 없음):
-`create_task(..., reviewer=None)`, `list_tasks(status, assignee, priority, reviewer)`, `get_task(task_id)`, `get_board()`, `task_history(task_id)`,
+`create_task(goal, assignee, project_id=None, ..., reviewer=None)`, `list_tasks(status, assignee, priority, reviewer, project_id)`, `get_task(task_id)`, `get_board(project_id=None)`, `task_history(task_id)`,
 `update_task(task_id, goal/priority/context/assignee/reviewer/input_files/constraints/depends/acceptance_criteria/artifacts, expected_version)`,
-`change_status(task_id, to, assignee=None, expected_version=None, review_notes=None)`(lease_id 없이 reopen·재배정·release·승인·반려), `events(after=None, limit=50)`.
+`change_status(task_id, to, assignee=None, expected_version=None, review_notes=None)`(lease_id 없이 reopen·재배정·release·승인·반려·재제출), `events(after=None, limit=50)`,
+`list_projects()`, `get_project(project_id)`, `create_project(id, name, repo_path, default_branch, context, setup, test_command, conventions)`, `update_project(project_id, ..., expected_version)`.
 `update_task`는 `null`을 "변경 없음"으로 취급하므로 reviewer를 지우려면 HTTP `PATCH {"reviewer": null}`을 쓴다.
 
-결과는 컨텍스트를 아끼도록 짧게 준다. 목록·보드는 한 줄씩 `TK-0003 [HIGH] coder: goal`(물려받은 priority는 `[HIGH via TK-0007]`, 반려된 적 있으면 끝에 `(rejected 2x)`), 워커 화면에는 반려된 적 있을 때만 `review_notes`·`review_rejected_count`가 나온다, `events`는 마지막 줄에 다음 폴링용 `next: events(after=N)`.
+결과는 컨텍스트를 아끼도록 짧게 준다. 목록·보드는 한 줄씩 `TK-0003 <calc> [HIGH] coder: goal`(`<calc>`는 프로젝트, 없으면 생략)(물려받은 priority는 `[HIGH via TK-0007]`, 반려된 적 있으면 끝에 `(rejected 2x)`), 워커 화면에는 반려된 적 있을 때만 `review_notes`·`review_rejected_count`가 나온다, `events`는 마지막 줄에 다음 폴링용 `next: events(after=N)`.
 
 ### lease 처리
 
@@ -280,7 +312,7 @@ pending: TK-0001
     "mao": {
       "command": "C:/path/to/MAO-server/.venv/Scripts/python.exe",
       "args": ["-m", "mao_mcp"],
-      "env": { "MAO_ROLE": "worker", "MAO_ASSIGNEE": "coder", "MAO_ACTOR": "coder-1", "MAO_LEASE_SECONDS": "300" }
+      "env": { "MAO_ROLE": "worker", "MAO_ASSIGNEE": "coder", "MAO_PROJECT": "calc", "MAO_ACTOR": "coder-1", "MAO_LEASE_SECONDS": "300" }
     }
   }
 }
@@ -300,5 +332,6 @@ orchestrator는 `"env": { "MAO_ROLE": "orchestrator", "MAO_ACTOR": "orchestrator
 - [x] 작업 임대(lease/heartbeat), 결과물 위치(artifacts) (`tests/test_lease.py`)
 - [ ] 역할(worker) 등록과 assignee 검증
 - [x] MCP 서버 래핑 (`mao_mcp/`, `tests/test_mcp_*.py`)
+- [x] 프로젝트 등록과 프로젝트별 태스크·claim (`tests/test_projects.py`)
 - [ ] claim-next long-poll/SSE
 - [ ] 웹 보드 UI

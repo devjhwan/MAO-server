@@ -31,7 +31,8 @@ from typing import Any
 from app import config
 from app.errors import ApiError
 from app.models import (
-    ClaimRequest, HeartbeatRequest, Priority, Status, StatusChange, TaskCreate, TaskPatch,
+    ClaimRequest, HeartbeatRequest, Priority, ProjectCreate, ProjectPatch, Status, StatusChange,
+    TaskCreate, TaskPatch,
 )
 
 WAITING, TODO, IN_PROGRESS, REVIEW, PAUSED, DONE = (
@@ -58,7 +59,7 @@ ALLOWED_TRANSITIONS = {
 
 JSON_FIELDS = ("input_files", "constraints", "acceptance_criteria", "artifacts")
 TASK_FIELDS = (
-    "status", "priority", "assignee", "reviewer", "goal", "context", "input_files",
+    "project_id", "status", "priority", "assignee", "reviewer", "goal", "context", "input_files",
     "constraints", "depends", "acceptance_criteria", "artifacts",
 )
 
@@ -200,8 +201,12 @@ def list_tasks(
     assignee: str | None = None,
     priority: Priority | None = None,
     reviewer: str | None = None,
+    project_id: str | None = None,
 ) -> list[dict[str, Any]]:
     clauses, params = [], []
+    if project_id is not None:
+        clauses.append("project_id = ?")
+        params.append(project_id)
     if reviewer is not None:
         clauses.append("reviewer = ?")
         params.append(reviewer)
@@ -221,10 +226,11 @@ def list_tasks(
     return _hydrate(conn, conn.execute(sql, params).fetchall())
 
 
-def board(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
+def board(conn: sqlite3.Connection, project_id: str | None = None) -> dict[str, list[dict[str, Any]]]:
     """Columns by status; within a column, highest effective priority first, then oldest."""
     columns: dict[str, list[dict[str, Any]]] = {s.value: [] for s in Status}
-    for task in sorted(list_tasks(conn), key=lambda t: PRIORITY_RANK[t["effective_priority"]]):
+    tasks = list_tasks(conn, project_id=project_id)
+    for task in sorted(tasks, key=lambda t: PRIORITY_RANK[t["effective_priority"]]):
         columns[task["status"]].append(task)
     return columns
 
@@ -574,9 +580,54 @@ def reconcile(conn: sqlite3.Connection) -> None:
 
 # ---------- write ----------
 
+def _resolve_project(conn: sqlite3.Connection, body: TaskCreate) -> str | None:
+    """The new task's project: given, or inherited from `dependents` (a blocker or
+    escalation belongs to the project of the task it unblocks)."""
+    if body.project_id is not None:
+        _require_project(conn, body.project_id)
+        return body.project_id
+    if not body.dependents:
+        return None
+    projects = {
+        r[0] for r in conn.execute(
+            f"SELECT project_id FROM tasks WHERE id IN ({_placeholders(len(body.dependents))})",
+            body.dependents,
+        )
+    }
+    if len(projects) > 1:
+        raise ApiError(
+            409, "CROSS_PROJECT_DEPENDENCY", "dependents belong to different projects; pass project_id",
+            field="dependents",
+        )
+    return next(iter(projects), None)
+
+
+def _check_same_project(
+    conn: sqlite3.Connection, project_id: str | None, ids: list[str], field: str
+) -> None:
+    """Dependencies never cross projects: workers of one project can't see another's work."""
+    if not ids:
+        return
+    other = [
+        r[0] for r in conn.execute(
+            f"SELECT id FROM tasks WHERE id IN ({_placeholders(len(ids))}) "
+            "AND project_id IS NOT ? ORDER BY num",
+            [*ids, project_id],
+        )
+    ]
+    if other:
+        raise ApiError(
+            409, "CROSS_PROJECT_DEPENDENCY",
+            f"tasks in another project: {', '.join(other)}", field=field, other=other,
+        )
+
+
 def create_task(conn: sqlite3.Connection, body: TaskCreate, actor: str | None) -> dict[str, Any]:
     _validate_depends(conn, None, body.depends)
     _validate_dependents(conn, body.depends, body.dependents)
+    project_id = _resolve_project(conn, body)
+    _check_same_project(conn, project_id, body.depends, "depends")
+    _check_same_project(conn, project_id, body.dependents, "dependents")
     pending = _pending_deps(conn, body.depends)
     status = WAITING if pending else TODO
 
@@ -586,13 +637,14 @@ def create_task(conn: sqlite3.Connection, body: TaskCreate, actor: str | None) -
     task_id = f"TK-{num:04d}"
     ts = _now()
     conn.execute(
-        """INSERT INTO tasks (id, num, status, priority, assignee, reviewer, goal, context,
-                              input_files, constraints, acceptance_criteria, version,
+        """INSERT INTO tasks (id, num, project_id, status, priority, assignee, reviewer, goal,
+                              context, input_files, constraints, acceptance_criteria, version,
                               created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)""",
         (
             task_id,
             num,
+            project_id,
             status.value,
             body.priority.value,
             body.assignee,
@@ -641,6 +693,7 @@ def update_task(
 
     if "depends" in values:
         _validate_depends(conn, task_id, values["depends"])
+        _check_same_project(conn, task["project_id"], values["depends"], "depends")
 
     changes = _update(conn, task, values, event="updated", actor=actor)
     if "depends" in changes:
@@ -781,14 +834,16 @@ def claim_next(
     """Atomically pick the next task for `req.assignee` and lease it.
 
     Candidates: TODO tasks assigned to it (started -> IN_PROGRESS), and unclaimed
-    REVIEW tasks whose reviewer it is (stay REVIEW, get a lease). Order: highest
-    effective priority, then oldest. Must run inside a write (BEGIN IMMEDIATE)
-    transaction.
+    REVIEW tasks whose reviewer it is (stay REVIEW, get a lease), all within
+    `req.project_id` (no project: unscoped tasks only). Order: highest effective
+    priority, then oldest. Must run inside a write (BEGIN IMMEDIATE) transaction.
     """
+    if req.project_id is not None:
+        _require_project(conn, req.project_id)
     rows = conn.execute(
-        "SELECT * FROM tasks WHERE (status = ? AND assignee = ?) "
-        "OR (status = ? AND reviewer = ? AND lease_id IS NULL) ORDER BY num",
-        (TODO.value, req.assignee, REVIEW.value, req.assignee),
+        "SELECT * FROM tasks WHERE project_id IS ? AND ((status = ? AND assignee = ?) "
+        "OR (status = ? AND reviewer = ? AND lease_id IS NULL)) ORDER BY num",
+        (req.project_id, TODO.value, req.assignee, REVIEW.value, req.assignee),
     ).fetchall()
     if not rows:
         return None
@@ -827,3 +882,82 @@ def delete_task(
         conn, task_id, "deleted", actor, task["version"],
         {f: [task[f], None] for f in TASK_FIELDS},
     )
+
+
+# ---------- projects ----------
+
+PROJECT_JSON_FIELDS = ("setup", "conventions")
+
+
+def _project_row(row: sqlite3.Row) -> dict[str, Any]:
+    project = dict(row)
+    for f in PROJECT_JSON_FIELDS:
+        project[f] = json.loads(project[f])
+    return project
+
+
+def _require_project(conn: sqlite3.Connection, project_id: str) -> None:
+    if conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone() is None:
+        raise ApiError(
+            422, "UNKNOWN_PROJECT", f"unknown project {project_id}", field="project_id",
+        )
+
+
+def get_project(conn: sqlite3.Connection, project_id: str) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+    if row is None:
+        raise ApiError(404, "PROJECT_NOT_FOUND", f"project {project_id} not found")
+    return _project_row(row)
+
+
+def list_projects(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    return [_project_row(r) for r in conn.execute("SELECT * FROM projects ORDER BY id")]
+
+
+def create_project(conn: sqlite3.Connection, body: ProjectCreate) -> dict[str, Any]:
+    if conn.execute("SELECT 1 FROM projects WHERE id = ?", (body.id,)).fetchone():
+        raise ApiError(409, "PROJECT_EXISTS", f"project {body.id} already exists", field="id")
+    ts = _now()
+    conn.execute(
+        """INSERT INTO projects (id, name, repo_path, default_branch, context, setup,
+                                 test_command, conventions, version, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)""",
+        (
+            body.id, body.name, body.repo_path, body.default_branch, body.context,
+            json.dumps(body.setup, ensure_ascii=False), body.test_command,
+            json.dumps(body.conventions, ensure_ascii=False), ts, ts,
+        ),
+    )
+    return get_project(conn, body.id)
+
+
+def update_project(conn: sqlite3.Connection, project_id: str, patch: ProjectPatch) -> dict[str, Any]:
+    project = get_project(conn, project_id)
+    _check_version(project, patch.expected_version)
+    values = {
+        f: getattr(patch, f) for f in patch.model_fields_set - {"expected_version"}
+        if project[f] != getattr(patch, f)
+    }
+    if not values:
+        return project
+    cols = {
+        f: json.dumps(v, ensure_ascii=False) if f in PROJECT_JSON_FIELDS else v
+        for f, v in values.items()
+    }
+    # Column names come from model field names, never from raw user input.
+    sets = [f"{c} = ?" for c in cols] + ["version = version + 1", "updated_at = ?"]
+    conn.execute(
+        f"UPDATE projects SET {', '.join(sets)} WHERE id = ?", [*cols.values(), _now(), project_id]
+    )
+    return get_project(conn, project_id)
+
+
+def delete_project(conn: sqlite3.Connection, project_id: str, expected_version: int | None) -> None:
+    project = get_project(conn, project_id)
+    _check_version(project, expected_version)
+    n = conn.execute("SELECT COUNT(*) FROM tasks WHERE project_id = ?", (project_id,)).fetchone()[0]
+    if n:
+        raise ApiError(
+            409, "PROJECT_HAS_TASKS", f"project {project_id} still has {n} task(s)", tasks=n,
+        )
+    conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))

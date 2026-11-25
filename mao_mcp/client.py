@@ -96,10 +96,13 @@ class MaoClient:
     def change_status(self, task_id: str, body: dict[str, Any]) -> dict[str, Any]:
         return self.request("POST", f"/tasks/{task_id}/status", json=body)
 
-    def claim_next(self, assignee: str, lease_seconds: int) -> dict[str, Any] | None:
-        return self.request(
-            "POST", "/tasks/claim-next", json={"assignee": assignee, "lease_seconds": lease_seconds}
-        )
+    def claim_next(
+        self, assignee: str, lease_seconds: int, project_id: str | None = None
+    ) -> dict[str, Any] | None:
+        body: dict[str, Any] = {"assignee": assignee, "lease_seconds": lease_seconds}
+        if project_id:
+            body["project_id"] = project_id
+        return self.request("POST", "/tasks/claim-next", json=body)
 
     def heartbeat(self, task_id: str, lease_id: str, lease_seconds: int) -> dict[str, Any]:
         return self.request(
@@ -113,5 +116,17 @@ class MaoClient:
     def events(self, after: int = 0, limit: int = 50) -> list[dict[str, Any]]:
         return self.request("GET", "/events", params={"after": after, "limit": limit})
 
-    def board(self) -> dict[str, list[dict[str, Any]]]:
-        return self.request("GET", "/board")
+    def board(self, project_id: str | None = None) -> dict[str, list[dict[str, Any]]]:
+        return self.request("GET", "/board", params={"project_id": project_id} if project_id else None)
+
+    def list_projects(self) -> list[dict[str, Any]]:
+        return self.request("GET", "/projects")
+
+    def get_project(self, project_id: str) -> dict[str, Any]:
+        return self.request("GET", f"/projects/{project_id}")
+
+    def create_project(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self.request("POST", "/projects", json=body)
+
+    def update_project(self, project_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        return self.request("PATCH", f"/projects/{project_id}", json=body)

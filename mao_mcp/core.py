@@ -75,6 +75,7 @@ class WorkerCore:
         self._generation = 0
         self._stop_hb: threading.Event | None = None
         self._hb_thread: threading.Thread | None = None
+        self._projects: dict[str, dict[str, Any]] = {}  # project context, fetched once
 
     # ---------- state ----------
 
@@ -173,11 +174,12 @@ class WorkerCore:
                     f"before claiming another. Current task:\n{self._view(task)}"
                 )
             try:
-                task = self._client.claim_next(self.assignee, self.lease_seconds)
+                task = self._client.claim_next(self.assignee, self.lease_seconds, self.settings.project)
             except MaoError as e:
                 raise _fail(e) from None
             if task is None:
-                return f"No task available for assignee '{self.assignee}'."
+                scope = f" in project '{self.settings.project}'" if self.settings.project else ""
+                return f"No task available for assignee '{self.assignee}'{scope}."
             self._hold(task)
             log.info("claimed %s (%s)", task["id"], task["status"])
             if task["status"] == "REVIEW":
@@ -205,7 +207,17 @@ class WorkerCore:
                 results.append(fmt.dependency_summary(self._client.get_task(dep_id)))
             except MaoError as e:
                 results.append({"id": dep_id, "error": e.code})
-        return fmt.worker_task(task, results)
+        return fmt.worker_task(task, results, self._project(task.get("project_id")))
+
+    def _project(self, project_id: str | None) -> dict[str, Any] | None:
+        if not project_id:
+            return None
+        if project_id not in self._projects:
+            try:
+                self._projects[project_id] = fmt.project_view(self._client.get_project(project_id))
+            except MaoError as e:
+                return {"id": project_id, "error": e.code}  # never fails the tool
+        return self._projects[project_id]
 
     def _fresh(self, held: _Held) -> dict[str, Any]:
         """GET the held task; detect loss of the lease (reclaimed, paused, deleted)."""
@@ -355,6 +367,7 @@ class OrchestratorCore:
         self,
         goal: str,
         assignee: str,
+        project_id: str | None = None,
         context: str = "",
         priority: str | None = None,
         input_files: list[str] | None = None,
@@ -364,8 +377,8 @@ class OrchestratorCore:
         reviewer: str | None = None,
     ) -> str:
         body = _drop_none({
-            "goal": goal, "assignee": assignee, "context": context, "priority": priority,
-            "reviewer": reviewer,
+            "goal": goal, "assignee": assignee, "project_id": project_id, "context": context,
+            "priority": priority, "reviewer": reviewer,
             "input_files": list(input_files or []), "constraints": list(constraints or []),
             "acceptance_criteria": list(acceptance_criteria or []), "depends": list(depends or []),
         })
@@ -374,18 +387,61 @@ class OrchestratorCore:
 
     def list_tasks(
         self, status: str | None = None, assignee: str | None = None, priority: str | None = None,
-        reviewer: str | None = None,
+        reviewer: str | None = None, project_id: str | None = None,
     ) -> str:
-        params = _drop_none(
-            {"status": status, "assignee": assignee, "priority": priority, "reviewer": reviewer}
-        )
+        params = _drop_none({
+            "status": status, "assignee": assignee, "priority": priority, "reviewer": reviewer,
+            "project_id": project_id,
+        })
         return fmt.task_list(self._call(self._client.list_tasks, **params))
 
     def get_task(self, task_id: str) -> str:
         return fmt.full_task(self._call(self._client.get_task, task_id))
 
-    def get_board(self) -> str:
-        return fmt.board(self._call(self._client.board))
+    def get_board(self, project_id: str | None = None) -> str:
+        return fmt.board(self._call(self._client.board, project_id))
+
+    # ---------- projects ----------
+
+    PROJECT_UPDATABLE = (
+        "name", "repo_path", "default_branch", "context", "setup", "test_command", "conventions",
+    )
+
+    def list_projects(self) -> str:
+        return fmt.project_list(self._call(self._client.list_projects))
+
+    def get_project(self, project_id: str) -> str:
+        return fmt.full_project(self._call(self._client.get_project, project_id))
+
+    def create_project(
+        self,
+        id: str,
+        name: str,
+        repo_path: str,
+        default_branch: str | None = None,
+        context: str = "",
+        setup: list[str] | None = None,
+        test_command: str = "",
+        conventions: list[str] | None = None,
+    ) -> str:
+        body = _drop_none({
+            "id": id, "name": name, "repo_path": repo_path, "default_branch": default_branch,
+            "context": context, "setup": list(setup or []), "test_command": test_command,
+            "conventions": list(conventions or []),
+        })
+        return f"Created project {fmt.project_line(self._call(self._client.create_project, body))}"
+
+    def update_project(self, project_id: str, expected_version: int | None = None, **fields: Any) -> str:
+        unknown = set(fields) - set(self.PROJECT_UPDATABLE)
+        if unknown:
+            raise ToolFailure(
+                f"ERROR VALIDATION_ERROR: not updatable: {', '.join(sorted(unknown))}", "VALIDATION_ERROR"
+            )
+        body = _drop_none({**fields, "expected_version": expected_version})
+        if not set(body) - {"expected_version"}:
+            raise ToolFailure("ERROR VALIDATION_ERROR: no fields to update", "VALIDATION_ERROR")
+        p = self._call(self._client.update_project, project_id, body)
+        return f"Updated project {fmt.project_line(p)} (version {p['version']})"
 
     def task_history(self, task_id: str) -> str:
         events = self._call(self._client.history, task_id)
