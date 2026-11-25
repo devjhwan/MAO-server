@@ -24,7 +24,16 @@ def task_line(t: dict[str, Any], with_status: bool = False) -> str:
     return f"{t['id']}{status} {priority_tag(t)} {t.get('assignee')}: {t['goal']}"
 
 
-def worker_task(t: dict[str, Any]) -> str:
+DEPENDENCY_FIELDS = ("id", "status", "assignee", "goal", "artifacts")
+
+
+def dependency_summary(t: dict[str, Any]) -> dict[str, Any]:
+    return {k: t.get(k) for k in DEPENDENCY_FIELDS}
+
+
+def worker_task(t: dict[str, Any], depends_results: list[dict[str, Any]] | None = None) -> str:
+    """Task view for a worker. `depends_results` summarizes the tasks in `depends`
+    (e.g. a reviewer needs the branch in the coder task's artifacts)."""
     view: dict[str, Any] = {}
     for k in WORKER_FIELDS:
         if k == "priority":
@@ -33,6 +42,8 @@ def worker_task(t: dict[str, Any]) -> str:
                 view["priority_inherited_from"] = t["effective_priority_from"]
         else:
             view[k] = t.get(k)
+    if depends_results:
+        view["depends_results"] = depends_results
     return json.dumps(view, ensure_ascii=False, indent=1)
 
 

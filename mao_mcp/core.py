@@ -165,7 +165,7 @@ class WorkerCore:
                 task = self._fresh(self._held)
                 return (
                     f"You already hold {task['id']}; finish it (complete/release/add_blocker) "
-                    f"before claiming another. Current task:\n{fmt.worker_task(task)}"
+                    f"before claiming another. Current task:\n{self._view(task)}"
                 )
             try:
                 task = self._client.claim_next(self.assignee, self.lease_seconds)
@@ -175,14 +175,27 @@ class WorkerCore:
                 return f"No task available for assignee '{self.assignee}'."
             self._hold(task)
             log.info("claimed %s", task["id"])
-            return f"Claimed {task['id']}. Work on it, then call complete or release.\n{fmt.worker_task(task)}"
+            return f"Claimed {task['id']}. Work on it, then call complete or release.\n{self._view(task)}"
 
     def current_task(self) -> str:
         with self._lock:
             self._check_lost()
             if self._held is None:
                 return "No task held."
-            return fmt.worker_task(self._fresh(self._held))
+            return self._view(self._fresh(self._held))
+
+    def _view(self, task: dict[str, Any]) -> str:
+        """Worker view of `task` plus a summary of each task in its `depends`.
+
+        A failed lookup is reported on that entry only; it never fails the tool.
+        """
+        results = []
+        for dep_id in task.get("depends") or []:
+            try:
+                results.append(fmt.dependency_summary(self._client.get_task(dep_id)))
+            except MaoError as e:
+                results.append({"id": dep_id, "error": e.code})
+        return fmt.worker_task(task, results)
 
     def _fresh(self, held: _Held) -> dict[str, Any]:
         """GET the held task; detect loss of the lease (reclaimed, paused, deleted)."""

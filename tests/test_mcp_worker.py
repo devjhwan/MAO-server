@@ -334,3 +334,70 @@ def test_add_blocker_requires_held_task(make_worker):
     with pytest.raises(ToolFailure) as e:
         w.add_blocker("b", "spec")
     assert e.value.code == "NO_TASK"
+
+
+# ---------- dependency results ----------
+
+def task_json(text):
+    """Worker tool output is a header line followed by the task JSON."""
+    import json
+    return json.loads(text[text.index("{"):])
+
+
+def done_with_artifacts(api, task_id, artifacts):
+    assert api.post(f"/tasks/{task_id}/status", json={"to": "IN_PROGRESS"}).status_code == 200
+    r = api.post(f"/tasks/{task_id}/status", json={"to": "DONE", "artifacts": artifacts})
+    assert r.status_code == 200, r.text
+
+
+def test_claim_shows_dependency_artifacts(api, make_worker):
+    branch = "git+file:///C:/work/app#worker/coder-1"
+    create(api, goal="login api works")  # TK-0001 (coder)
+    create(api, goal="review login api", assignee="reviewer", depends=["TK-0001"])  # TK-0002, WAITING
+    done_with_artifacts(api, "TK-0001", [branch, "C:/work/app/api/login.py"])
+
+    view = task_json(make_worker("reviewer").claim_next())
+    assert view["id"] == "TK-0002"
+    assert view["depends_results"] == [{
+        "id": "TK-0001", "status": "DONE", "assignee": "coder",
+        "goal": "login api works", "artifacts": [branch, "C:/work/app/api/login.py"],
+    }]
+
+
+def test_dependency_results_follow_depends_order(api, make_worker):
+    create(api, goal="first")  # TK-0001
+    create(api, goal="fix")  # TK-0002
+    create(api, goal="review", assignee="reviewer", depends=["TK-0001", "TK-0002"])
+    done_with_artifacts(api, "TK-0001", ["/out/a"])
+    done_with_artifacts(api, "TK-0002", ["/out/b"])
+
+    w = make_worker("reviewer")
+    view = task_json(w.claim_next())
+    assert [d["id"] for d in view["depends_results"]] == ["TK-0001", "TK-0002"]
+    assert task_json(w.current_task())["depends_results"] == view["depends_results"]
+
+
+def test_no_depends_means_no_dependency_results(api, make_worker):
+    create(api)
+    assert "depends_results" not in task_json(make_worker().claim_next())
+
+
+def test_dependency_lookup_failure_marks_entry_only(api, make_worker, monkeypatch):
+    from mao_mcp.client import MaoError
+
+    create(api)  # TK-0001
+    create(api, depends=["TK-0001"])  # TK-0002
+    done_with_artifacts(api, "TK-0001", [])
+    w = make_worker()
+    real_get = w._client.get_task
+
+    def flaky_get(task_id):
+        if task_id == "TK-0001":
+            raise MaoError("UNREACHABLE", "boom")
+        return real_get(task_id)
+
+    monkeypatch.setattr(w._client, "get_task", flaky_get)
+    view = task_json(w.claim_next())
+    assert view["id"] == "TK-0002"
+    assert view["depends_results"] == [{"id": "TK-0001", "error": "UNREACHABLE"}]
+    assert w.held_task_id == "TK-0002"

@@ -188,8 +188,10 @@ worker (`MAO_ROLE=worker`, 프로세스당 한 번에 태스크 하나):
 
 | 도구 | 동작 |
 |---|---|
-| `claim_next()` | 고정 assignee로 `claim-next`. 태스크(id, goal, context, input_files, constraints, acceptance_criteria, depends, priority) 또는 "No task available". 이미 들고 있으면 새로 claim하지 않고 현재 태스크를 돌려준다 |
-| `current_task()` | 들고 있는 태스크를 서버에서 새로 조회, 없으면 `No task held.` |
+| `claim_next()` | 고정 assignee로 `claim-next`. 태스크(id, goal, context, input_files, constraints, acceptance_criteria, depends, priority, `depends_results`) 또는 "No task available". 이미 들고 있으면 새로 claim하지 않고 현재 태스크를 돌려준다 |
+| `current_task()` | 들고 있는 태스크를 서버에서 새로 조회(`depends_results` 포함), 없으면 `No task held.` |
+
+`depends_results`: `depends`의 각 태스크를 `GET /tasks/{id}`로 조회한 요약(`id`, `status`, `assignee`, `goal`, `artifacts`), `depends` 순서대로. 예: reviewer가 coder 태스크의 브랜치를 artifacts에서 찾는다. 조회에 실패한 항목은 `{"id", "error": <code>}`로 표시하고 도구 자체는 실패하지 않는다. `depends`가 없으면 키가 없다.
 | `complete(artifacts=[])` | `to: DONE` + `lease_id` + `artifacts` |
 | `release(reason)` | `to: TODO` + `lease_id`. 서버에 코멘트 필드가 없으므로 `reason`은 도구 결과와 래퍼 로그(stderr)에만 남는다 |
 | `add_blocker(goal, assignee, context="", priority=None, acceptance_criteria=[])` | `dependents=[들고 있는 태스크]`로 선행 태스크 생성. 들고 있던 태스크는 서버가 PAUSED로 바꾸고 lease를 지우므로, 래퍼도 상태를 비우고 heartbeat를 멈춘다. 결과: "your task TK-xxxx is paused until TK-yyyy is done; stop working on it" |
