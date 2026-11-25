@@ -12,6 +12,7 @@ WORKDIR /app
 
 COPY pyproject.toml ./
 COPY app ./app
+COPY mao_mcp ./mao_mcp
 RUN pip install . \
     && useradd --create-home --uid 1000 mao \
     && mkdir -p /data && chown mao:mao /data
