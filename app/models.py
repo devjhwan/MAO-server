@@ -12,6 +12,7 @@ class Status(str, Enum):
     WAITING = "WAITING"  # not started, waiting on dependencies (automatic)
     TODO = "TODO"
     IN_PROGRESS = "IN_PROGRESS"
+    REVIEW = "REVIEW"  # work finished, waiting for (or under) review by `reviewer`
     PAUSED = "PAUSED"  # was started, then a dependency became unfinished (automatic)
     DONE = "DONE"
 
@@ -107,6 +108,11 @@ Goal = Annotated[
     AfterValidator(_max_bytes(config.GOAL_MAX_BYTES)),
 ]
 Context = Annotated[str, AfterValidator(_max_bytes(config.CONTEXT_MAX_BYTES))]
+ReviewNotes = Annotated[
+    str,
+    AfterValidator(_not_blank),
+    AfterValidator(_max_bytes(config.REVIEW_NOTES_MAX_BYTES)),
+]
 Assignee = Annotated[
     str,
     AfterValidator(_not_blank),
@@ -148,6 +154,8 @@ class TaskCreate(_Strict):
     # worker (agent name or role); claim-next only hands out a worker's own tasks.
     assignee: Assignee
     priority: Priority = Priority.MEDIUM
+    # Role that reviews the work: complete sends the task to REVIEW instead of DONE.
+    reviewer: Assignee | None = None
     input_files: InputFiles = []
     constraints: Constraints = []
     depends: Depends = []
@@ -168,6 +176,7 @@ class TaskPatch(_Strict):
     priority: Priority | None = None
     context: Context | None = None
     assignee: Assignee | None = None
+    reviewer: Assignee | None = None  # null = no review stage
     input_files: InputFiles | None = None
     constraints: Constraints | None = None
     depends: Depends | None = None
@@ -190,6 +199,7 @@ class StatusChange(_Strict):
     lease_id: str | None = None  # if given, must match the current lease (fencing)
     lease_seconds: LeaseSeconds | None = None  # lease length when entering IN_PROGRESS
     artifacts: Artifacts | None = None  # e.g. sent together with to=DONE
+    review_notes: ReviewNotes | None = None  # required when rejecting (REVIEW -> TODO)
 
 
 class ClaimRequest(_Strict):
@@ -217,6 +227,8 @@ class Task(BaseModel):
     effective_priority: Priority
     effective_priority_from: str | None  # task whose priority was inherited; null if own
     assignee: str | None  # always set for tasks created by this version; null only in legacy rows
+    reviewer: str | None  # role that reviews the work; null = complete goes straight to DONE
+    review_notes: str  # feedback from the last rejection (REVIEW -> TODO); cleared on approval
     goal: str
     context: str
     input_files: list[str]
@@ -237,6 +249,7 @@ class Board(BaseModel):
     WAITING: list[Task]
     TODO: list[Task]
     IN_PROGRESS: list[Task]
+    REVIEW: list[Task]
     PAUSED: list[Task]
     DONE: list[Task]
 

@@ -70,9 +70,10 @@ def list_tasks(
     status: Status | None = None,
     assignee: str | None = None,
     priority: Priority | None = None,
+    reviewer: str | None = None,
 ):
     with _db(request).transaction() as conn:
-        return service.list_tasks(conn, status, assignee, priority)
+        return service.list_tasks(conn, status, assignee, priority, reviewer)
 
 
 @router.post(

@@ -162,3 +162,20 @@ def test_tool_call_through_mcp(server_url):
     assert "Created TK-0001" in text
     assert "ERROR " in err and "Traceback" not in err
     core.close()
+
+
+def test_orchestrator_review_controls(orch):
+    orch.create_task("write parser", "coder", reviewer="reviewer")
+    orch.create_task("other", "coder")
+    assert orch.list_tasks(reviewer="reviewer").startswith("TK-0001 TODO")
+    assert len(orch.list_tasks(reviewer="reviewer").splitlines()) == 1
+    assert "REVIEW (0)" in orch.get_board()
+
+    orch.change_status("TK-0001", "IN_PROGRESS")
+    assert orch.change_status("TK-0001", "DONE").startswith("TK-0001 REVIEW")
+    out = orch.change_status("TK-0001", "TODO", review_notes="needs tests")
+    assert out.startswith("TK-0001 TODO")
+    assert '"review_notes": "needs tests"' in orch.get_task("TK-0001")
+
+    orch.update_task("TK-0002", reviewer="qa")
+    assert '"reviewer": "qa"' in orch.get_task("TK-0002")

@@ -195,7 +195,7 @@ def test_board_columns(client):
     status(client, "TK-0003", "IN_PROGRESS")
     client.patch("/tasks/TK-0003", json={"depends": ["TK-0001"]})  # PAUSED
     b = client.get("/board").json()
-    assert list(b) == ["WAITING", "TODO", "IN_PROGRESS", "PAUSED", "DONE"]
+    assert list(b) == ["WAITING", "TODO", "IN_PROGRESS", "REVIEW", "PAUSED", "DONE"]
     assert [t["id"] for t in b["TODO"]] == ["TK-0001"]
     assert [t["id"] for t in b["WAITING"]] == ["TK-0002"]
     assert [t["id"] for t in b["PAUSED"]] == ["TK-0003"]

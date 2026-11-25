@@ -401,3 +401,114 @@ def test_dependency_lookup_failure_marks_entry_only(api, make_worker, monkeypatc
     assert view["id"] == "TK-0002"
     assert view["depends_results"] == [{"id": "TK-0001", "error": "UNREACHABLE"}]
     assert w.held_task_id == "TK-0002"
+
+
+# ---------- review stage ----------
+
+def coder_to_review(api, make_worker, artifacts=("/out/branch",)):
+    create(api, reviewer="reviewer")
+    coder = make_worker("coder")
+    coder.claim_next()
+    out = coder.complete(list(artifacts))
+    return coder, out
+
+
+def test_coder_complete_goes_to_review(api, make_worker):
+    coder, out = coder_to_review(api, make_worker)
+    assert "is in REVIEW for 'reviewer'" in out
+    assert coder.held_task_id is None
+    assert get(api, "TK-0001")["status"] == "REVIEW"
+
+
+def test_reviewer_claims_and_approves(api, make_worker):
+    coder_to_review(api, make_worker, artifacts=["/out/branch", "/out/file.py"])
+    rv = make_worker("reviewer")
+    out = rv.claim_next()
+    assert out.startswith("Claimed TK-0001 for REVIEW")
+    view = task_json(out)
+    assert view["status"] == "REVIEW"
+    assert view["artifacts"] == ["/out/branch", "/out/file.py"]
+    assert "lease_id" not in out
+
+    assert "Approved TK-0001" in rv.complete()
+    t = get(api, "TK-0001")
+    assert t["status"] == "DONE"
+    assert t["artifacts"] == ["/out/branch", "/out/file.py"]  # approval keeps them
+    assert rv.held_task_id is None
+
+
+def test_request_changes_then_coder_sees_notes(api, make_worker):
+    coder_to_review(api, make_worker)
+    rv = make_worker("reviewer")
+    rv.claim_next()
+    out = rv.request_changes("api.py:3: missing test -> add one")
+    assert "back with 'coder'" in out
+    assert rv.held_task_id is None
+    t = get(api, "TK-0001")
+    assert t["status"] == "TODO"
+    assert t["review_notes"] == "api.py:3: missing test -> add one"
+
+    view = task_json(make_worker("coder").claim_next())
+    assert view["review_notes"] == "api.py:3: missing test -> add one"
+
+
+def test_review_notes_hidden_when_empty(api, make_worker):
+    create(api)
+    assert "review_notes" not in task_json(make_worker().claim_next())
+
+
+def test_request_changes_only_while_reviewing(api, make_worker):
+    create(api)
+    w = make_worker()
+    w.claim_next()
+    with pytest.raises(ToolFailure) as e:
+        w.request_changes("x")
+    assert e.value.code == "NOT_REVIEWING"
+    assert w.held_task_id == "TK-0001"
+
+
+def test_request_changes_requires_notes(api, make_worker):
+    coder_to_review(api, make_worker)
+    rv = make_worker("reviewer")
+    rv.claim_next()
+    with pytest.raises(ToolFailure) as e:
+        rv.request_changes("   ")
+    assert e.value.code == "VALIDATION_ERROR"
+    assert rv.held_task_id == "TK-0001"  # still holding the review
+
+
+def test_release_review_keeps_it_queued(api, make_worker):
+    coder_to_review(api, make_worker)
+    rv = make_worker("reviewer")
+    rv.claim_next()
+    out = rv.release("not my area")
+    assert "now REVIEW" in out
+    assert get(api, "TK-0001")["lease_id"] is None
+    assert make_worker("reviewer").claim_next().startswith("Claimed TK-0001 for REVIEW")
+
+
+def test_add_blocker_refused_during_review(api, make_worker):
+    coder_to_review(api, make_worker)
+    rv = make_worker("reviewer")
+    rv.claim_next()
+    with pytest.raises(ToolFailure) as e:
+        rv.add_blocker("x", "coder")
+    assert e.value.code == "IN_REVIEW"
+    assert rv.held_task_id == "TK-0001"
+    assert len(api.get("/tasks").json()) == 1
+
+
+def test_review_lease_heartbeat_and_loss(api, make_worker, clock):
+    coder_to_review(api, make_worker)
+    rv = make_worker("reviewer", lease_seconds=30)
+    rv.claim_next()
+    clock.advance(20)
+    assert rv.heartbeat_once() is True
+    clock.advance(20)
+    assert "REVIEW" in rv.current_task()  # still held thanks to the heartbeat
+
+    clock.advance(31)
+    api.post("/tasks", json={"goal": "x", "assignee": "other"})  # write runs expiry
+    with pytest.raises(ToolFailure) as e:
+        rv.current_task()
+    assert e.value.code == "LEASE_LOST"

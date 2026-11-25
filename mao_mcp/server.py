@@ -16,9 +16,11 @@ from mao_mcp.config import Settings
 from mao_mcp.core import OrchestratorCore, ToolFailure, WorkerCore
 
 Priority = Literal["CRITICAL", "HIGH", "MEDIUM", "LOW"]
-Status = Literal["WAITING", "TODO", "IN_PROGRESS", "PAUSED", "DONE"]
+Status = Literal["WAITING", "TODO", "IN_PROGRESS", "REVIEW", "PAUSED", "DONE"]
 
-WORKER_TOOLS = ("claim_next", "current_task", "complete", "release", "add_blocker")
+WORKER_TOOLS = (
+    "claim_next", "current_task", "complete", "request_changes", "release", "add_blocker",
+)
 ORCHESTRATOR_TOOLS = (
     "create_task", "list_tasks", "get_task", "get_board", "task_history",
     "update_task", "change_status", "events",
@@ -42,7 +44,8 @@ def build_server(settings: Settings, core: Any = None) -> tuple[Any, Any]:
             instructions=(
                 f"MAO task board, worker '{settings.assignee}'. Call claim_next to get one task, "
                 "do it, then complete (with artifacts) or release. If blocked, add_blocker. "
-                "If any tool says the lease was lost, stop working on that task."
+                "A task claimed for REVIEW is approved with complete or rejected with "
+                "request_changes. If any tool says the lease was lost, stop working on that task."
             ),
         )
         _register_worker(server, core)
@@ -59,11 +62,13 @@ def build_server(settings: Settings, core: Any = None) -> tuple[Any, Any]:
 def _register_worker(server: Any, core: WorkerCore) -> None:
     @server.tool()
     async def claim_next() -> str:
-        """Claim your next task (highest priority first) and start it.
+        """Claim your next task (highest priority first): work to do, or a review.
 
-        Returns the task (id, goal, context, input_files, constraints,
-        acceptance_criteria, depends, priority) or says no task is available.
-        You can hold only one task; if you already hold one, it is returned instead.
+        Returns the task (id, status, goal, context, input_files, constraints,
+        acceptance_criteria, depends, depends_results, artifacts, review_notes after
+        a rejection) or says no task is available. status REVIEW means you review
+        the work in `artifacts`. You can hold only one task; if you already hold one,
+        it is returned instead.
         """
         return await _run(core.claim_next)
 
@@ -74,15 +79,25 @@ def _register_worker(server: Any, core: WorkerCore) -> None:
 
     @server.tool()
     async def complete(artifacts: list[str] = []) -> str:
-        """Mark your task DONE.
+        """Finish your task (it goes to REVIEW if it has a reviewer), or approve the
+        review you hold.
 
         artifacts: where the results are (absolute paths or URIs like https://, file://).
+        Omit when approving a review.
         """
         return await _run(core.complete, artifacts)
 
     @server.tool()
+    async def request_changes(notes: str) -> str:
+        """Reject the review you hold; the task goes back to its assignee.
+
+        notes: what to fix, <=600 bytes, e.g. "api.py:42: no error handling -> return 400".
+        """
+        return await _run(core.request_changes, notes)
+
+    @server.tool()
     async def release(reason: str) -> str:
-        """Give your task back to the queue (TODO) without finishing it.
+        """Give your task back without finishing it (work -> TODO; a review stays queued).
 
         reason: why you are releasing it (returned to you and logged; not stored on the server).
         """
@@ -117,20 +132,23 @@ def _register_orchestrator(server: Any, core: OrchestratorCore) -> None:
         constraints: list[str] = [],
         acceptance_criteria: list[str] = [],
         depends: list[str] = [],
+        reviewer: str | None = None,
     ) -> str:
         """Create a task. goal: one line <=150B; assignee: worker name or role (required);
-        context <=600B; input_files: absolute paths; depends: task IDs it waits for."""
+        context <=600B; input_files: absolute paths; depends: task IDs it waits for;
+        reviewer: role that must approve it (complete then goes to REVIEW, not DONE)."""
         return await _run(
             core.create_task, goal, assignee, context, priority,
-            input_files, constraints, acceptance_criteria, depends,
+            input_files, constraints, acceptance_criteria, depends, reviewer,
         )
 
     @server.tool()
     async def list_tasks(
-        status: Status | None = None, assignee: str | None = None, priority: Priority | None = None
+        status: Status | None = None, assignee: str | None = None, priority: Priority | None = None,
+        reviewer: str | None = None,
     ) -> str:
         """List tasks (one line each: id status [effective priority] assignee: goal), filtered."""
-        return await _run(core.list_tasks, status, assignee, priority)
+        return await _run(core.list_tasks, status, assignee, priority, reviewer)
 
     @server.tool()
     async def get_task(task_id: str) -> str:
@@ -154,6 +172,7 @@ def _register_orchestrator(server: Any, core: OrchestratorCore) -> None:
         priority: Priority | None = None,
         context: str | None = None,
         assignee: str | None = None,
+        reviewer: str | None = None,
         input_files: list[str] | None = None,
         constraints: list[str] | None = None,
         depends: list[str] | None = None,
@@ -165,18 +184,20 @@ def _register_orchestrator(server: Any, core: OrchestratorCore) -> None:
         with change_status. expected_version: fail with VERSION_CONFLICT if it differs."""
         fields = {
             "goal": goal, "priority": priority, "context": context, "assignee": assignee,
-            "input_files": input_files, "constraints": constraints, "depends": depends,
+            "reviewer": reviewer, "input_files": input_files, "constraints": constraints, "depends": depends,
             "acceptance_criteria": acceptance_criteria, "artifacts": artifacts,
         }
         return await _run(core.update_task, task_id, expected_version=expected_version, **fields)
 
     @server.tool()
     async def change_status(
-        task_id: str, to: Status, assignee: str | None = None, expected_version: int | None = None
+        task_id: str, to: Status, assignee: str | None = None, expected_version: int | None = None,
+        review_notes: str | None = None,
     ) -> str:
         """Change status manually: reopen (DONE->TODO), release (IN_PROGRESS/PAUSED->TODO),
-        complete, start. assignee: reassign at the same time. WAITING/PAUSED are automatic."""
-        return await _run(core.change_status, task_id, to, assignee, expected_version)
+        complete, start, approve (REVIEW->DONE), reject (REVIEW->TODO, needs review_notes).
+        assignee: reassign at the same time. WAITING/PAUSED are automatic."""
+        return await _run(core.change_status, task_id, to, assignee, expected_version, review_notes)
 
     @server.tool()
     async def events(after: int | None = None, limit: int = 50) -> str:

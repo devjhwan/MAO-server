@@ -12,6 +12,12 @@ assignee, and claim-next hands it back to that worker first). The rule is
 re-applied whenever a task's dependencies change or a dependency enters/leaves
 DONE. A DONE task is never touched (reopening a dependency does not invalidate
 finished work).
+
+Review stage: a task with a `reviewer` goes IN_PROGRESS -> REVIEW when completed
+(instead of DONE). The reviewer role claims it via claim-next (it gets a lease
+but stays REVIEW), then approves (-> DONE) or rejects (-> TODO with
+`review_notes`). Like DONE, REVIEW is never touched by the waiting rule (the work
+is finished), but it is not DONE for anyone that depends on it.
 """
 
 import json
@@ -27,9 +33,10 @@ from app.models import (
     ClaimRequest, HeartbeatRequest, Priority, Status, StatusChange, TaskCreate, TaskPatch,
 )
 
-WAITING, TODO, IN_PROGRESS, PAUSED, DONE = (
-    Status.WAITING, Status.TODO, Status.IN_PROGRESS, Status.PAUSED, Status.DONE,
+WAITING, TODO, IN_PROGRESS, REVIEW, PAUSED, DONE = (
+    Status.WAITING, Status.TODO, Status.IN_PROGRESS, Status.REVIEW, Status.PAUSED, Status.DONE,
 )
+LEASED = (IN_PROGRESS, REVIEW)  # statuses in which a worker can hold a lease
 AUTOMATIC = (WAITING, PAUSED)
 STARTED = (IN_PROGRESS, PAUSED)  # statuses that require an assignee
 
@@ -41,11 +48,15 @@ ALLOWED_TRANSITIONS = {
     (IN_PROGRESS, TODO),   # release (clears assignee)
     (PAUSED, TODO),        # release a paused task (clears assignee, -> WAITING)
     (DONE, TODO),          # reopen (assignee kept)
+    (REVIEW, DONE),        # approve
+    (REVIEW, TODO),        # reject: back to the assignee with review_notes
+    (REVIEW, REVIEW),      # release a claimed review (drops the lease, stays queued)
 }
+# `to: DONE` from IN_PROGRESS lands in REVIEW when the task has a reviewer.
 
 JSON_FIELDS = ("input_files", "constraints", "acceptance_criteria", "artifacts")
 TASK_FIELDS = (
-    "status", "priority", "assignee", "goal", "context", "input_files",
+    "status", "priority", "assignee", "reviewer", "goal", "context", "input_files",
     "constraints", "depends", "acceptance_criteria", "artifacts",
 )
 
@@ -186,8 +197,12 @@ def list_tasks(
     status: Status | None = None,
     assignee: str | None = None,
     priority: Priority | None = None,
+    reviewer: str | None = None,
 ) -> list[dict[str, Any]]:
     clauses, params = [], []
+    if reviewer is not None:
+        clauses.append("reviewer = ?")
+        params.append(reviewer)
     if status is not None:
         clauses.append("status = ?")
         params.append(status.value)
@@ -355,6 +370,15 @@ def _validate_dependents(
             field="dependents", done=done,
         )
 
+    in_review = [d for d in dependents if found[d] == REVIEW.value]
+    if in_review:
+        raise ApiError(
+            409, "DEPENDENT_IN_REVIEW",
+            f"cannot add a dependency to tasks in REVIEW: {', '.join(in_review)}; "
+            "approve or reject them first",
+            field="dependents", in_review=in_review,
+        )
+
     full = [
         tid
         for tid, n in conn.execute(
@@ -415,8 +439,10 @@ def _update(
 ) -> dict[str, list[Any]]:
     """Apply changed fields, bump version, record one event. No-op if nothing changed.
 
-    Leaving IN_PROGRESS always drops the lease. Lease fields are kept out of the
-    event's `changes`; a newly granted lease is noted in `meta` instead.
+    Any status write other than IN_PROGRESS drops the lease (including
+    REVIEW -> REVIEW, a review release; a review claim sets only lease fields).
+    Lease fields are kept out of the event's `changes`; a newly granted lease is
+    noted in `meta` instead.
     """
     if "status" in new_values and new_values["status"] != IN_PROGRESS.value:
         new_values = {**new_values, "lease_id": None, "lease_expires_at": None}
@@ -451,16 +477,21 @@ def _update(
 
 
 def expire_leases(conn: sqlite3.Connection) -> int:
-    """Return IN_PROGRESS tasks whose lease ran out to TODO (same assignee's queue)."""
+    """Reclaim tasks whose lease ran out: IN_PROGRESS returns to TODO (same
+    assignee's queue); a claimed REVIEW stays REVIEW for another reviewer."""
     rows = conn.execute(
-        "SELECT * FROM tasks WHERE status = ? AND lease_expires_at <= ? ORDER BY num",
-        (IN_PROGRESS.value, _now()),
+        f"SELECT * FROM tasks WHERE status IN ({_placeholders(len(LEASED))}) "
+        "AND lease_expires_at <= ? ORDER BY num",
+        (*[s.value for s in LEASED], _now()),
     ).fetchall()
     for task in _hydrate(conn, rows, with_effective=False):
+        values: dict[str, Any] = {"lease_expired_count": task["lease_expired_count"] + 1}
+        if task["status"] == IN_PROGRESS.value:
+            values["status"] = TODO.value
+        else:
+            values.update(lease_id=None, lease_expires_at=None)
         _update(
-            conn, task,
-            {"status": TODO.value, "lease_expired_count": task["lease_expired_count"] + 1},
-            event="lease_expired", actor="system",
+            conn, task, values, event="lease_expired", actor="system",
             meta={"lease_id": task["lease_id"], "expired_at": task["lease_expires_at"]},
         )
     return len(rows)
@@ -469,7 +500,7 @@ def expire_leases(conn: sqlite3.Connection) -> int:
 def heartbeat(conn: sqlite3.Connection, task_id: str, req: HeartbeatRequest) -> dict[str, str]:
     """Extend the lease. No version bump or event, so heartbeats don't flood history."""
     task = _load(conn, task_id)
-    if task["status"] != IN_PROGRESS.value or task["lease_id"] != req.lease_id:
+    if Status(task["status"]) not in LEASED or task["lease_id"] != req.lease_id:
         raise ApiError(
             409, "LEASE_LOST",
             "lease is no longer held; stop working on this task",
@@ -483,7 +514,7 @@ def heartbeat(conn: sqlite3.Connection, task_id: str, req: HeartbeatRequest) -> 
 def _sync_waiting(conn: sqlite3.Connection, task_id: str, actor: str | None, trigger: str) -> None:
     task = _load(conn, task_id)
     status = Status(task["status"])
-    if status is DONE:
+    if status in (DONE, REVIEW):
         return
     pending = _pending_deps(conn, task["depends"])
     if pending:
@@ -553,15 +584,17 @@ def create_task(conn: sqlite3.Connection, body: TaskCreate, actor: str | None) -
     task_id = f"TK-{num:04d}"
     ts = _now()
     conn.execute(
-        """INSERT INTO tasks (id, num, status, priority, assignee, goal, context, input_files,
-                              constraints, acceptance_criteria, version, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)""",
+        """INSERT INTO tasks (id, num, status, priority, assignee, reviewer, goal, context,
+                              input_files, constraints, acceptance_criteria, version,
+                              created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)""",
         (
             task_id,
             num,
             status.value,
             body.priority.value,
             body.assignee,
+            body.reviewer,
             body.goal,
             body.context,
             json.dumps(body.input_files, ensure_ascii=False),
@@ -642,11 +675,25 @@ def change_status(
             409, "INVALID_TRANSITION", f"cannot change status from {src.value} to {dst.value}"
         )
 
+    rejecting = src is REVIEW and dst is TODO
+    if rejecting and req.review_notes is None:
+        raise ApiError(
+            422, "REVIEW_NOTES_REQUIRED", "rejecting a review needs review_notes",
+            field="review_notes",
+        )
+    if not rejecting and req.review_notes is not None:
+        raise ApiError(
+            422, "REVIEW_NOTES_NOT_ALLOWED", "review_notes is only for rejecting (REVIEW -> TODO)",
+            field="review_notes",
+        )
+
     # Assignee is never cleared; a release returns the task to its worker's queue.
     assignee = req.assignee or task["assignee"]
 
     meta = None
     final = dst
+    if src is IN_PROGRESS and dst is DONE and task["reviewer"]:
+        final, meta = REVIEW, {"reviewer": task["reviewer"]}
     if dst is IN_PROGRESS:
         if not assignee:  # only possible for legacy rows created without an assignee
             raise ApiError(
@@ -663,6 +710,10 @@ def change_status(
     values: dict[str, Any] = {"status": final.value, "assignee": assignee}
     if final is IN_PROGRESS:
         values.update(_new_lease(req.lease_seconds))
+    if rejecting:
+        values["review_notes"] = req.review_notes
+    elif src is REVIEW and final is DONE:
+        values["review_notes"] = ""
     if req.artifacts is not None:
         values["artifacts"] = req.artifacts
     _update(conn, task, values, event="status_changed", actor=actor, meta=meta)
@@ -674,25 +725,34 @@ def change_status(
 def claim_next(
     conn: sqlite3.Connection, req: ClaimRequest, actor: str | None
 ) -> dict[str, Any] | None:
-    """Atomically pick the next TODO task assigned to `req.assignee` and start it.
+    """Atomically pick the next task for `req.assignee` and lease it.
 
-    Only the worker's own tasks are candidates. Order: highest effective
-    priority, then oldest. Must run inside a write (BEGIN IMMEDIATE) transaction.
+    Candidates: TODO tasks assigned to it (started -> IN_PROGRESS), and unclaimed
+    REVIEW tasks whose reviewer it is (stay REVIEW, get a lease). Order: highest
+    effective priority, then oldest. Must run inside a write (BEGIN IMMEDIATE)
+    transaction.
     """
     rows = conn.execute(
-        "SELECT * FROM tasks WHERE status = ? AND assignee = ? ORDER BY num",
-        (TODO.value, req.assignee),
+        "SELECT * FROM tasks WHERE (status = ? AND assignee = ?) "
+        "OR (status = ? AND reviewer = ? AND lease_id IS NULL) ORDER BY num",
+        (TODO.value, req.assignee, REVIEW.value, req.assignee),
     ).fetchall()
     if not rows:
         return None
     effective = _effective_priorities(conn)
     row = min(rows, key=lambda r: (effective[r["id"]][0], r["num"]))
     task = _hydrate(conn, [row], with_effective=False)[0]
-    _update(
-        conn, task,
-        {"status": IN_PROGRESS.value, "assignee": req.assignee, **_new_lease(req.lease_seconds)},
-        event="claimed", actor=actor or req.assignee,
-    )
+    lease = _new_lease(req.lease_seconds)
+    if task["status"] == REVIEW.value:
+        _update(
+            conn, task, lease, event="claimed", actor=actor or req.assignee,
+            meta={"stage": "review"},
+        )
+    else:
+        _update(
+            conn, task, {"status": IN_PROGRESS.value, "assignee": req.assignee, **lease},
+            event="claimed", actor=actor or req.assignee,
+        )
     return get_task(conn, task["id"])
 
 

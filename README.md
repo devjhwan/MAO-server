@@ -32,11 +32,13 @@ docker compose down -v           # 데이터(볼륨)까지 삭제
 | 필드 | 설명 |
 |---|---|
 | `id` | 서버 발급 `TK-0001`, 삭제돼도 재사용 안 함 |
-| `status` | `WAITING` / `TODO` / `IN_PROGRESS` / `PAUSED` / `DONE` |
+| `status` | `WAITING` / `TODO` / `IN_PROGRESS` / `REVIEW` / `PAUSED` / `DONE` |
 | `priority` | `CRITICAL` / `HIGH` / `MEDIUM` / `LOW`, 기본 `MEDIUM` |
 | `effective_priority` | **읽기 전용**. 실제 순서에 쓰이는 priority (아래 참고) |
 | `effective_priority_from` | **읽기 전용**. priority를 물려준 태스크 ID, 자기 값이면 `null` |
 | `assignee` | **필수**. 워커(에이전트 이름 또는 역할), ≤64B. 비울 수 없음 |
+| `reviewer` | 리뷰할 역할(≤64B). 있으면 complete가 DONE 대신 **REVIEW**로 간다. `null`이면 리뷰 없음 (아래 "리뷰 단계") |
+| `review_notes` | **읽기 전용**. 마지막 반려 사유(≤600B). 반려 시 설정, 승인 시 비워짐 |
 | `goal` | 필수, 한 줄, ≤150B |
 | `context` | ≤600B |
 | `input_files` | 절대경로 리스트 |
@@ -45,7 +47,7 @@ docker compose down -v           # 데이터(볼륨)까지 삭제
 | `dependents` | 이 태스크를 depends로 가진 태스크 (서버가 계산). **생성 시에만 입력 가능**, PATCH 불가 |
 | `acceptance_criteria` | 합계 ≤500B |
 | `artifacts` | 결과물 위치 리스트. 절대경로 또는 URI(`https://`, `file://`, `s3://` 등), 항목당 ≤1024B, 최대 50개. PATCH 또는 상태 변경 시 함께 저장 |
-| `lease_id`, `lease_expires_at` | **읽기 전용**. IN_PROGRESS 동안의 작업 임대 (아래 참고) |
+| `lease_id`, `lease_expires_at` | **읽기 전용**. IN_PROGRESS 또는 리뷰 중(REVIEW) 작업 임대 (아래 참고) |
 | `lease_expired_count` | **읽기 전용**. heartbeat 누락으로 회수된 횟수 |
 | `version` | 변경마다 +1, 낙관적 잠금용 |
 | `created_at`, `updated_at` | UTC ISO-8601 |
@@ -64,7 +66,7 @@ POST /tasks
 - 새 태스크 ID가 `dependents`에 적힌 각 태스크의 `depends` 끝에 추가된다 (각각 `updated` 이벤트, `meta.trigger`에 새 ID).
 - 그 태스크들은 TODO였으면 WAITING, IN_PROGRESS였으면 PAUSED가 되고, 새 태스크가 DONE이 되면 다시 TODO로 돌아온다.
 - 새 태스크는 자기를 기다리는 태스크의 priority를 물려받으므로(실효 priority), 따로 높이지 않아도 먼저 처리된다.
-- 거부되는 경우: 없는 ID(`422 UNKNOWN_DEPENDENT`), DONE 태스크(`409 DEPENDENT_DONE`, 먼저 reopen), 순환(`409 DEPENDENCY_CYCLE`), depends가 이미 가득 찬 태스크(`422 TOO_MANY_DEPENDS`). 실패 시 아무것도 기록되지 않는다.
+- 거부되는 경우: 없는 ID(`422 UNKNOWN_DEPENDENT`), DONE 태스크(`409 DEPENDENT_DONE`, 먼저 reopen), REVIEW 태스크(`409 DEPENDENT_IN_REVIEW`, 먼저 승인·반려), 순환(`409 DEPENDENCY_CYCLE`), depends가 이미 가득 찬 태스크(`422 TOO_MANY_DEPENDS`). 실패 시 아무것도 기록되지 않는다.
 
 ### 실효 priority (우선순위 역전 방지)
 
@@ -81,12 +83,12 @@ CRITICAL 태스크가 LOW 선행 작업을 기다리면, 그 선행 작업은 CR
 | Method | Path | 설명 |
 |---|---|---|
 | POST | `/tasks` | 생성 (`goal`, `assignee` 필수). TODO, 미완료 의존성이 있으면 WAITING. `dependents`로 기존 태스크의 선행 작업 지정 가능 |
-| GET | `/tasks?status=&assignee=&priority=` | 목록 (ID 순) |
+| GET | `/tasks?status=&assignee=&priority=&reviewer=` | 목록 (ID 순) |
 | GET | `/tasks/{id}` | 조회 |
 | PATCH | `/tasks/{id}` | 부분 수정 (status 제외, assignee는 다른 워커로 변경만 가능) |
 | DELETE | `/tasks/{id}?expected_version=` | 삭제. dependents가 있으면 409 |
-| POST | `/tasks/{id}/status` | `{"to", "assignee"?, "expected_version"?}`. `assignee`를 주면 재배정, 생략하면 유지 |
-| POST | `/tasks/claim-next` | `{"assignee"}` → 그 워커의 다음 태스크를 원자적으로 IN_PROGRESS로. 없으면 204 |
+| POST | `/tasks/{id}/status` | `{"to", "assignee"?, "expected_version"?, "lease_id"?, "lease_seconds"?, "artifacts"?, "review_notes"?}`. `assignee`를 주면 재배정, 생략하면 유지 |
+| POST | `/tasks/claim-next` | `{"assignee"}` → 그 워커의 다음 작업(TODO → IN_PROGRESS) 또는 리뷰(REVIEW, lease만)를 원자적으로 가져감. 없으면 204 |
 | GET | `/tasks/{id}/history` | 변경 이력 (삭제된 태스크도 조회 가능) |
 | GET | `/events?after=&task_id=&limit=` | 전체 이벤트 피드 (`after`로 폴링) |
 | GET | `/board` | 컬럼별 보기 (컬럼 안은 effective_priority 높은 순, 같으면 ID 순) |
@@ -102,16 +104,22 @@ CRITICAL 태스크가 LOW 선행 작업을 기다리면, 그 선행 작업은 CR
 | `WAITING` | 아직 시작 전, 의존 태스크를 기다리는 중 | 서버 자동 |
 | `TODO` | 바로 시작 가능 | |
 | `IN_PROGRESS` | 진행 중 | |
+| `REVIEW` | 작업 끝, `reviewer`의 리뷰 대기 또는 리뷰 중(lease 있음) | complete 시 서버가 보냄 |
 | `PAUSED` | 시작했지만 의존 태스크가 미완료가 되어 멈춤 | 서버 자동 |
 | `DONE` | 완료 | |
 
 수동 전이 (`POST /tasks/{id}/status`):
 
 - `TODO → IN_PROGRESS`: start
-- `IN_PROGRESS → DONE`: complete
+- `IN_PROGRESS → DONE`: complete. `reviewer`가 있으면 **REVIEW**가 된다
 - `IN_PROGRESS → TODO`: release. 같은 워커의 대기열로 돌아감
 - `PAUSED → TODO`: 멈춘 태스크 release. WAITING이 됨
 - `DONE → TODO`: reopen, assignee 유지. 미완료 의존성이 있으면 WAITING이 됨
+- `REVIEW → DONE`: 승인. `review_notes`를 비움
+- `REVIEW → TODO`: 반려. `review_notes` **필수**(없으면 `422 REVIEW_NOTES_REQUIRED`), 같은 assignee에게 돌아감. 미완료 의존성이 있으면 WAITING
+- `REVIEW → REVIEW`: 잡은 리뷰를 반납(lease만 지우고 리뷰 대기열에 남음)
+
+REVIEW로 직접 바꿀 수는 없다(`INVALID_TRANSITION`). `review_notes`는 반려 외에는 보낼 수 없다(`422 REVIEW_NOTES_NOT_ALLOWED`).
 
 어떤 전이에서도 assignee는 비워지지 않는다(재배정은 가능). `to: TODO`는 "시작 전 상태로"라는 뜻이며, 의존성이 남아 있으면 서버가 WAITING으로 보낸다.
 WAITING·PAUSED로 직접 바꾸려 하면 `INVALID_TRANSITION`, 이 상태에서 다른 상태로 가려 하면 `DEPENDENCIES_NOT_DONE`(`pending` 포함).
@@ -124,19 +132,21 @@ WAITING·PAUSED로 직접 바꾸려 하면 `INVALID_TRANSITION`, 이 상태에�
 이 되고, 모두 DONE이 되면 **TODO**로 돌아가 같은 워커의 `claim-next` 대기열에 들어간다.
 
 - 계기: 생성, `depends` 수정, 의존 대상이 DONE이 되거나 DONE에서 벗어날 때(reopen)
-- DONE 태스크는 의존 대상이 reopen돼도 그대로 둔다. 다시 해야 하면 명시적으로 reopen한다.
+- DONE·REVIEW 태스크는 의존 대상이 reopen되거나 `depends`가 바뀌어도 그대로 둔다(작업은 끝났으므로). 다시 해야 하면 명시적으로 reopen·반려한다.
+- 반대로 REVIEW는 DONE이 **아니다**. REVIEW 태스크를 기다리는 태스크는 승인될 때까지 WAITING에 머문다.
 - 서버 시작 시 전체 태스크에 대해 규칙을 다시 맞춘다. 예전 `BLOCKED` 값은 IN_PROGRESS에서 왔으면 PAUSED, 아니면 WAITING으로 바뀐다.
 
 ### claim-next
 
-- 대상: `status = TODO`이고 `assignee`가 요청한 값과 같은 태스크만. 다른 워커의 태스크는 절대 주지 않는다.
+- 대상: `status = TODO`이고 `assignee`가 요청한 값과 같은 태스크, 그리고 `status = REVIEW`이고 `reviewer`가 요청한 값과 같으며 아직 아무도 잡지 않은(lease 없음) 태스크. 다른 워커의 태스크는 절대 주지 않는다.
+- 리뷰를 가져가면 상태는 REVIEW 그대로이고 lease만 생긴다(`claimed` 이벤트, `meta.stage = "review"`). assignee는 바뀌지 않는다.
 - 순서: effective_priority 높은 것 → 오래된 것(ID 순)
 - assignee는 개별 에이전트 이름이어도 되고 역할(`coder`, `reviewer` 등)이어도 된다. 역할로 쓰면 같은 역할의 인스턴스 여럿이 한 대기열을 나눠 가진다.
 - 동시 호출: SQLite 쓰기 잠금(`BEGIN IMMEDIATE`)으로 직렬화되어 같은 태스크를 두 인스턴스가 받을 수 없다 (`tests/test_concurrency.py`)
 
 ### 작업 임대 (lease / heartbeat)
 
-IN_PROGRESS가 되면(claim-next 또는 `to: IN_PROGRESS`) 서버가 `lease_id`와 만료 시각을 준다. 기본 600초, `lease_seconds`로 10~86400초 지정.
+IN_PROGRESS가 되거나(claim-next 또는 `to: IN_PROGRESS`) 리뷰를 가져가면 서버가 `lease_id`와 만료 시각을 준다. 기본 600초, `lease_seconds`로 10~86400초 지정.
 
 ```
 POST /tasks/claim-next        {"assignee": "coder", "lease_seconds": 300}   → lease_id 포함 태스크
@@ -144,12 +154,34 @@ POST /tasks/{id}/heartbeat    {"lease_id": "...", "lease_seconds": 300}     → 
 POST /tasks/{id}/status       {"to": "DONE", "lease_id": "...", "artifacts": ["C:/out/report.md"]}
 ```
 
-- 만료되면 서버가 TODO로 돌리고(assignee 유지, `lease_expired_count` +1, `lease_expired` 이벤트) 같은 역할의 다른 인스턴스가 가져갈 수 있다.
+- 만료되면 서버가 TODO로 돌리고(assignee 유지, `lease_expired_count` +1, `lease_expired` 이벤트) 같은 역할의 다른 인스턴스가 가져갈 수 있다. 리뷰 중 만료되면 REVIEW 그대로 lease만 지워져 다른 reviewer가 가져갈 수 있다.
 - 만료 검사: 모든 쓰기 요청 직전 + 백그라운드 주기(`MAO_LEASE_SWEEP_SECONDS`, 기본 5초). 쓰기 요청이 에러로 실패해도(예: 늦은 heartbeat의 `LEASE_LOST`) 만료 처리는 반영된다.
 - `lease_id`는 펜싱 토큰이다. 회수된 뒤 늦게 돌아온 인스턴스가 heartbeat나 상태 변경에 옛 `lease_id`를 보내면 `409 LEASE_LOST` → 작업을 중단해야 한다.
 - 상태 변경에서 `lease_id`는 선택이다(사람·오케스트레이터는 생략 가능). 에이전트는 항상 보내는 것을 권장한다.
 - heartbeat는 version을 올리지 않고 이력도 남기지 않는다.
-- IN_PROGRESS를 벗어나면(DONE·TODO·PAUSED) lease는 사라진다.
+- 상태가 바뀌면 lease는 사라진다(IN_PROGRESS → DONE·REVIEW·TODO·PAUSED, REVIEW → DONE·TODO·REVIEW).
+
+### 리뷰 단계
+
+```
+TODO ─claim─▶ IN_PROGRESS ─complete─▶ REVIEW ─approve─▶ DONE
+  ▲                                     │
+  └──────── reject(review_notes) ───────┘     (reviewer가 없으면 complete가 바로 DONE)
+```
+
+```
+POST /tasks                    {"goal": "...", "assignee": "coder", "reviewer": "reviewer"}
+POST /tasks/claim-next         {"assignee": "coder"}      → IN_PROGRESS + lease
+POST /tasks/TK-0001/status     {"to": "DONE", "lease_id": "...", "artifacts": [...]}   → REVIEW
+POST /tasks/claim-next         {"assignee": "reviewer"}   → REVIEW + lease
+POST /tasks/TK-0001/status     {"to": "DONE", "lease_id": "..."}                        → 승인, DONE
+POST /tasks/TK-0001/status     {"to": "TODO", "lease_id": "...", "review_notes": "..."} → 반려, coder에게
+```
+
+- 리뷰는 별도 태스크가 아니라 같은 태스크의 한 단계다. 결과물은 같은 태스크의 `artifacts`에 있고, 승인할 때 `artifacts`를 보내지 않으면 그대로 유지된다.
+- DONE = 리뷰까지 통과. 그래서 이 태스크를 기다리는 태스크는 리뷰 승인 전에 풀리지 않는다.
+- 리뷰 중인 태스크에는 blocker를 추가할 수 없다(`409 DEPENDENT_IN_REVIEW`). 반려하거나 반납한다.
+- 오케스트레이터·사람은 lease 없이 승인·반려할 수 있다.
 
 ### 이력 이벤트
 
@@ -188,18 +220,20 @@ worker (`MAO_ROLE=worker`, 프로세스당 한 번에 태스크 하나):
 
 | 도구 | 동작 |
 |---|---|
-| `claim_next()` | 고정 assignee로 `claim-next`. 태스크(id, goal, context, input_files, constraints, acceptance_criteria, depends, priority, `depends_results`) 또는 "No task available". 이미 들고 있으면 새로 claim하지 않고 현재 태스크를 돌려준다 |
+| `claim_next()` | 고정 assignee로 `claim-next`. 작업(IN_PROGRESS) 또는 리뷰(REVIEW, "Claimed TK-xxxx for REVIEW")를 받는다. 태스크(id, status, goal, context, input_files, constraints, acceptance_criteria, depends, `depends_results`, artifacts, priority, 반려된 적 있으면 `review_notes`) 또는 "No task available". 이미 들고 있으면 새로 claim하지 않고 현재 태스크를 돌려준다 |
 | `current_task()` | 들고 있는 태스크를 서버에서 새로 조회(`depends_results` 포함), 없으면 `No task held.` |
+| `complete(artifacts=[])` | 작업: `to: DONE` + `lease_id` (+ `artifacts`, 비어 있으면 안 보냄). reviewer가 있으면 REVIEW가 된다. 리뷰: **승인**(DONE), 기존 artifacts 유지 |
+| `request_changes(notes)` | 리뷰 전용. **반려**: `to: TODO` + `review_notes`. 리뷰가 아닌 태스크면 `NOT_REVIEWING` 에러 |
+| `release(reason)` | 작업: `to: TODO`. 리뷰: `to: REVIEW`(리뷰 대기열에 남김). 서버에 코멘트 필드가 없으므로 `reason`은 도구 결과와 래퍼 로그(stderr)에만 남는다 |
+| `add_blocker(goal, assignee, context="", priority=None, acceptance_criteria=[])` | `dependents=[들고 있는 태스크]`로 선행 태스크 생성. 들고 있던 태스크는 서버가 PAUSED로 바꾸고 lease를 지우므로, 래퍼도 상태를 비우고 heartbeat를 멈춘다. 결과: "your task TK-xxxx is paused until TK-yyyy is done; stop working on it". 리뷰 중에는 `IN_REVIEW` 에러 |
 
-`depends_results`: `depends`의 각 태스크를 `GET /tasks/{id}`로 조회한 요약(`id`, `status`, `assignee`, `goal`, `artifacts`), `depends` 순서대로. 예: reviewer가 coder 태스크의 브랜치를 artifacts에서 찾는다. 조회에 실패한 항목은 `{"id", "error": <code>}`로 표시하고 도구 자체는 실패하지 않는다. `depends`가 없으면 키가 없다.
-| `complete(artifacts=[])` | `to: DONE` + `lease_id` + `artifacts` |
-| `release(reason)` | `to: TODO` + `lease_id`. 서버에 코멘트 필드가 없으므로 `reason`은 도구 결과와 래퍼 로그(stderr)에만 남는다 |
-| `add_blocker(goal, assignee, context="", priority=None, acceptance_criteria=[])` | `dependents=[들고 있는 태스크]`로 선행 태스크 생성. 들고 있던 태스크는 서버가 PAUSED로 바꾸고 lease를 지우므로, 래퍼도 상태를 비우고 heartbeat를 멈춘다. 결과: "your task TK-xxxx is paused until TK-yyyy is done; stop working on it" |
+`depends_results`: `depends`의 각 태스크를 `GET /tasks/{id}`로 조회한 요약(`id`, `status`, `assignee`, `goal`, `artifacts`), `depends` 순서대로. 조회에 실패한 항목은 `{"id", "error": <code>}`로 표시하고 도구 자체는 실패하지 않는다. `depends`가 없으면 키가 없다.
 
 orchestrator (`MAO_ROLE=orchestrator`, lease 없음):
-`create_task`, `list_tasks(status, assignee, priority)`, `get_task(task_id)`, `get_board()`, `task_history(task_id)`,
-`update_task(task_id, goal/priority/context/assignee/input_files/constraints/depends/acceptance_criteria/artifacts, expected_version)`,
-`change_status(task_id, to, assignee=None, expected_version=None)`(lease_id 없이 reopen·재배정·release), `events(after=None, limit=50)`.
+`create_task(..., reviewer=None)`, `list_tasks(status, assignee, priority, reviewer)`, `get_task(task_id)`, `get_board()`, `task_history(task_id)`,
+`update_task(task_id, goal/priority/context/assignee/reviewer/input_files/constraints/depends/acceptance_criteria/artifacts, expected_version)`,
+`change_status(task_id, to, assignee=None, expected_version=None, review_notes=None)`(lease_id 없이 reopen·재배정·release·승인·반려), `events(after=None, limit=50)`.
+`update_task`는 `null`을 "변경 없음"으로 취급하므로 reviewer를 지우려면 HTTP `PATCH {"reviewer": null}`을 쓴다.
 
 결과는 컨텍스트를 아끼도록 짧게 준다. 목록·보드는 한 줄씩 `TK-0003 [HIGH] coder: goal`(물려받은 priority는 `[HIGH via TK-0007]`), `events`는 마지막 줄에 다음 폴링용 `next: events(after=N)`.
 

@@ -38,6 +38,11 @@ class _Held:
     task_id: str
     lease_id: str
     generation: int
+    status: str = "IN_PROGRESS"  # IN_PROGRESS = doing the work; REVIEW = reviewing it
+
+    @property
+    def reviewing(self) -> bool:
+        return self.status == "REVIEW"
 
 
 class WorkerCore:
@@ -110,7 +115,7 @@ class WorkerCore:
 
     def _hold(self, task: dict[str, Any]) -> None:
         self._generation += 1
-        self._held = _Held(task["id"], task["lease_id"], self._generation)
+        self._held = _Held(task["id"], task["lease_id"], self._generation, task["status"])
         stop = threading.Event()
         self._stop_hb = stop
         self._hb_thread = threading.Thread(
@@ -174,7 +179,12 @@ class WorkerCore:
             if task is None:
                 return f"No task available for assignee '{self.assignee}'."
             self._hold(task)
-            log.info("claimed %s", task["id"])
+            log.info("claimed %s (%s)", task["id"], task["status"])
+            if task["status"] == "REVIEW":
+                return (
+                    f"Claimed {task['id']} for REVIEW. Approve with complete(), or reject with "
+                    f"request_changes(notes).\n{self._view(task)}"
+                )
             return f"Claimed {task['id']}. Work on it, then call complete or release.\n{self._view(task)}"
 
     def current_task(self) -> str:
@@ -206,7 +216,7 @@ class WorkerCore:
                 self._mark_lost(held.task_id, "deleted")
                 raise self._lost_error() from None
             raise _fail(e) from None
-        if task["status"] != "IN_PROGRESS" or task.get("lease_id") != held.lease_id:
+        if task["status"] != held.status or task.get("lease_id") != held.lease_id:
             self._mark_lost(held.task_id, task["status"])
             raise self._lost_error()
         return task
@@ -227,18 +237,50 @@ class WorkerCore:
             raise _fail(e) from None
 
     def complete(self, artifacts: list[str] | None = None) -> str:
+        """Finish the work (DONE, or REVIEW if the task has a reviewer), or approve a review.
+
+        Artifacts are sent only when given, so approving keeps the worker's artifacts.
+        """
         with self._lock:
             held = self._require_held()
-            task = self._status_write(held, {"to": "DONE", "artifacts": list(artifacts or [])})
+            body: dict[str, Any] = {"to": "DONE"}
+            if artifacts:
+                body["artifacts"] = list(artifacts)
+            task = self._status_write(held, body)
             self._clear()
-            log.info("completed %s", held.task_id)
+            log.info("completed %s -> %s", held.task_id, task["status"])
             n = len(task.get("artifacts") or [])
+            if held.reviewing:
+                return f"Approved {held.task_id}; it is DONE. You hold no task now."
+            if task["status"] == "REVIEW":
+                return (
+                    f"{held.task_id} is in REVIEW for '{task.get('reviewer')}' "
+                    f"({n} artifact(s) recorded). You hold no task now."
+                )
             return f"{held.task_id} is DONE ({n} artifact(s) recorded). You hold no task now."
+
+    def request_changes(self, notes: str) -> str:
+        """Reject the review you hold: the task returns to its assignee with `notes`."""
+        with self._lock:
+            held = self._require_held()
+            if not held.reviewing:
+                raise ToolFailure(
+                    "ERROR NOT_REVIEWING: request_changes is only for a task you claimed for REVIEW.",
+                    "NOT_REVIEWING",
+                )
+            task = self._status_write(held, {"to": "TODO", "review_notes": notes})
+            self._clear()
+            log.info("requested changes on %s", held.task_id)
+            return (
+                f"Requested changes on {held.task_id}; it is back with '{task.get('assignee')}' "
+                f"(now {task['status']}). You hold no task now."
+            )
 
     def release(self, reason: str) -> str:
         with self._lock:
             held = self._require_held()
-            task = self._status_write(held, {"to": "TODO"})
+            # A review release keeps the task queued for review; work goes back to TODO.
+            task = self._status_write(held, {"to": "REVIEW" if held.reviewing else "TODO"})
             self._clear()
             # The server has no comment field; the reason lives only here and in the log.
             log.info("released %s: %s", held.task_id, reason)
@@ -257,6 +299,12 @@ class WorkerCore:
     ) -> str:
         with self._lock:
             held = self._require_held()
+            if held.reviewing:
+                raise ToolFailure(
+                    "ERROR IN_REVIEW: a task under review can't get blockers; use "
+                    "request_changes(notes) or release(reason).",
+                    "IN_REVIEW",
+                )
             body = _drop_none({
                 "goal": goal, "assignee": assignee, "context": context, "priority": priority,
                 "acceptance_criteria": list(acceptance_criteria or []),
@@ -289,7 +337,7 @@ class OrchestratorCore:
     """Board management. No leases: status changes omit lease_id."""
 
     UPDATABLE = (
-        "goal", "priority", "context", "assignee", "input_files", "constraints",
+        "goal", "priority", "context", "assignee", "reviewer", "input_files", "constraints",
         "depends", "acceptance_criteria", "artifacts",
     )
 
@@ -313,9 +361,11 @@ class OrchestratorCore:
         constraints: list[str] | None = None,
         acceptance_criteria: list[str] | None = None,
         depends: list[str] | None = None,
+        reviewer: str | None = None,
     ) -> str:
         body = _drop_none({
             "goal": goal, "assignee": assignee, "context": context, "priority": priority,
+            "reviewer": reviewer,
             "input_files": list(input_files or []), "constraints": list(constraints or []),
             "acceptance_criteria": list(acceptance_criteria or []), "depends": list(depends or []),
         })
@@ -323,11 +373,13 @@ class OrchestratorCore:
         return f"Created {fmt.task_line(t, with_status=True)}"
 
     def list_tasks(
-        self, status: str | None = None, assignee: str | None = None, priority: str | None = None
+        self, status: str | None = None, assignee: str | None = None, priority: str | None = None,
+        reviewer: str | None = None,
     ) -> str:
-        return fmt.task_list(
-            self._call(self._client.list_tasks, status=status, assignee=assignee, priority=priority)
+        params = _drop_none(
+            {"status": status, "assignee": assignee, "priority": priority, "reviewer": reviewer}
         )
+        return fmt.task_list(self._call(self._client.list_tasks, **params))
 
     def get_task(self, task_id: str) -> str:
         return fmt.full_task(self._call(self._client.get_task, task_id))
@@ -352,9 +404,13 @@ class OrchestratorCore:
         return f"Updated {fmt.task_line(t, with_status=True)} (version {t['version']})"
 
     def change_status(
-        self, task_id: str, to: str, assignee: str | None = None, expected_version: int | None = None
+        self, task_id: str, to: str, assignee: str | None = None,
+        expected_version: int | None = None, review_notes: str | None = None,
     ) -> str:
-        body = _drop_none({"to": to, "assignee": assignee, "expected_version": expected_version})
+        body = _drop_none({
+            "to": to, "assignee": assignee, "expected_version": expected_version,
+            "review_notes": review_notes,
+        })
         t = self._call(self._client.change_status, task_id, body)
         return f"{fmt.task_line(t, with_status=True)} (version {t['version']})"
 
