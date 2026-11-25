@@ -12,7 +12,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pytest       # 테스트
 ```
 
-환경 변수: `MAO_DB_PATH`(기본 `data/mao.db`), `MAO_HOST`, `MAO_PORT`.
+환경 변수: `MAO_DB_PATH`(기본 `data/mao.db`), `MAO_HOST`, `MAO_PORT`, `MAO_LEASE_SWEEP_SECONDS`(기본 5), `MAO_REVIEW_MAX_REJECTIONS`(기본 3, 0이면 끔), `MAO_ESCALATION_ASSIGNEE`(기본 `human`).
 DB는 SQLite 파일이며 별도 DB 서버가 필요 없다.
 
 ### Docker
@@ -183,6 +183,17 @@ POST /tasks/TK-0001/status     {"to": "TODO", "lease_id": "...", "review_notes":
 - DONE = 리뷰까지 통과. 그래서 이 태스크를 기다리는 태스크는 리뷰 승인 전에 풀리지 않는다.
 - 리뷰 중인 태스크에는 blocker를 추가할 수 없다(`409 DEPENDENT_IN_REVIEW`). 반려하거나 반납한다.
 - 오케스트레이터·사람은 lease 없이 승인·반려할 수 있다.
+
+#### 반복 반려 차단기
+
+coder와 reviewer가 끝없이 주고받지 않도록, 반려가 `MAO_REVIEW_MAX_REJECTIONS`(기본 3)의 배수 번째(3, 6, 9...)가 되면 서버가 멈춘다.
+
+- 반려는 평소처럼 기록되고(`review_notes`, `review_rejected_count`), 그 `status_changed` 이벤트의 `meta`에 `{"escalated": true, "rejections": N}`.
+- 서버가 **에스컬레이션 태스크**를 자동으로 만든다 (actor `system`, blocker 생성과 같은 방식):
+  `goal = "Resolve repeated review rejection of TK-xxxx"`, `assignee = MAO_ESCALATION_ASSIGNEE`(기본 `human`), `context` = 상황 요약 + 마지막 `review_notes`(600B에서 자름), `dependents = [TK-xxxx]`.
+- 반려된 태스크는 그 태스크를 `depends`에 갖게 되어 **WAITING**이 된다. 에스컬레이션 태스크가 DONE이 되면 다시 TODO로 돌아와 같은 assignee가 이어서 한다.
+- 에스컬레이션을 처리하는 쪽(오케스트레이터·사람)이 원인에 맞게 고른다: 스펙·수용 기준 보강(`update_task`), 쪼개기, 다른 역할로 재배정, 리뷰를 무시하고 승인. 그 뒤 에스컬레이션 태스크를 DONE으로.
+- `MAO_ESCALATION_ASSIGNEE`는 claim하는 워커가 아니어도 된다(`human`이면 오케스트레이터가 보드에서 보고 사용자에게 전달).
 
 ### 이력 이벤트
 

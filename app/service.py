@@ -710,9 +710,15 @@ def change_status(
     values: dict[str, Any] = {"status": final.value, "assignee": assignee}
     if final is IN_PROGRESS:
         values.update(_new_lease(req.lease_seconds))
+    escalate = False
     if rejecting:
+        rejections = task["review_rejected_count"] + 1
         values["review_notes"] = req.review_notes
-        values["review_rejected_count"] = task["review_rejected_count"] + 1
+        values["review_rejected_count"] = rejections
+        limit = config.REVIEW_MAX_REJECTIONS
+        escalate = limit > 0 and rejections % limit == 0
+        if escalate:
+            meta = {**(meta or {}), "escalated": True, "rejections": rejections}
     elif src is REVIEW and final is DONE:
         values["review_notes"] = ""
     if req.artifacts is not None:
@@ -720,7 +726,40 @@ def change_status(
     _update(conn, task, values, event="status_changed", actor=actor, meta=meta)
     if (src is DONE) != (final is DONE):
         _sync_dependents(conn, task_id, actor)
+    if escalate:
+        _escalate_rejections(conn, _load(conn, task_id))
     return get_task(conn, task_id)
+
+
+def _truncate_bytes(text: str, max_bytes: int) -> str:
+    data = text.encode("utf-8")
+    if len(data) <= max_bytes:
+        return text
+    return data[: max_bytes - 3].decode("utf-8", errors="ignore") + "..."
+
+
+def _escalate_rejections(conn: sqlite3.Connection, task: dict[str, Any]) -> None:
+    """Circuit breaker: stop the work/review loop by adding a blocker that the
+    rejected task waits for. Whoever handles it decides the fix (clarify the spec,
+    split, reassign, or override the review), then completes it to resume the task.
+    """
+    n = task["review_rejected_count"]
+    head = (
+        f"{task['id']} ({task['assignee']}, reviewer {task['reviewer']}) was rejected {n} times. "
+        "Decide: clarify spec/criteria, split, reassign, or approve over the review. "
+        "Last notes: "
+    )
+    body = TaskCreate(
+        goal=f"Resolve repeated review rejection of {task['id']}",
+        assignee=config.ESCALATION_ASSIGNEE,
+        context=_truncate_bytes(head + task["review_notes"], config.CONTEXT_MAX_BYTES),
+        acceptance_criteria=[
+            f"{task['id']} is changed so it can pass review (or approved/abandoned), "
+            "and the reason is recorded in its context"
+        ],
+        dependents=[task["id"]],
+    )
+    create_task(conn, body, actor="system")
 
 
 def claim_next(

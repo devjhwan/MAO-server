@@ -27,3 +27,8 @@ LEASE_DEFAULT_SECONDS = 600
 LEASE_MIN_SECONDS = 10
 LEASE_MAX_SECONDS = 86400
 LEASE_SWEEP_SECONDS = float(os.environ.get("MAO_LEASE_SWEEP_SECONDS", "5"))
+
+# Review circuit breaker: every Nth rejection of a task (N, 2N, ...) the server
+# adds an escalation task that the rejected task waits for. 0 disables it.
+REVIEW_MAX_REJECTIONS = int(os.environ.get("MAO_REVIEW_MAX_REJECTIONS", "3"))
+ESCALATION_ASSIGNEE = os.environ.get("MAO_ESCALATION_ASSIGNEE", "human")
