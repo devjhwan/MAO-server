@@ -163,6 +163,83 @@ lease 정보는 `changes`가 아니라 `meta`(`lease_id`, `lease_expires_at`)에
 { "error": { "code": "DEPENDENCIES_NOT_DONE", "message": "task is PAUSED; dependencies not done: TK-0001", "pending": ["TK-0001"] } }
 ```
 
+## MCP 래퍼
+
+`mao_mcp/`는 이 HTTP API를 MCP 도구로 감싼 stdio 서버다 (`python -m mao_mcp`, 공식 `mcp` SDK).
+워커 하나 = Claude Code 세션 하나 = 프로세스 하나이고, 각 세션이 `.mcp.json`으로 래퍼를 자식 프로세스로 띄운다.
+`pip install -e .`로 설치된 venv의 python을 쓰면 어느 폴더의 세션에서도 `mao_mcp`를 import할 수 있다.
+
+### 환경 변수
+
+설정은 환경 변수로만 받는다 (LLM이 바꿀 수 없음).
+
+| 변수 | 기본값 | 설명 |
+|---|---|---|
+| `MAO_URL` | `http://127.0.0.1:8000` | 서버 주소 |
+| `MAO_ROLE` | `worker` | `worker` / `orchestrator`. 노출되는 도구가 달라진다 |
+| `MAO_ASSIGNEE` | — | worker는 **필수**. claim-next에 쓰는 고정 assignee (LLM이 고를 수 없음) |
+| `MAO_ACTOR` | assignee (없으면 role 이름) | 모든 요청의 `X-Actor`. 같은 역할 인스턴스를 구분하려면 `coder-1`처럼 지정 |
+| `MAO_LEASE_SECONDS` | `300` | lease 길이(10~86400). heartbeat는 이 값의 1/3마다 |
+| `MAO_TOKEN` | — | 있으면 `Authorization: Bearer`로 보냄 (서버는 아직 무시, 배포 대비) |
+
+### 도구
+
+worker (`MAO_ROLE=worker`, 프로세스당 한 번에 태스크 하나):
+
+| 도구 | 동작 |
+|---|---|
+| `claim_next()` | 고정 assignee로 `claim-next`. 태스크(id, goal, context, input_files, constraints, acceptance_criteria, depends, priority) 또는 "No task available". 이미 들고 있으면 새로 claim하지 않고 현재 태스크를 돌려준다 |
+| `current_task()` | 들고 있는 태스크를 서버에서 새로 조회, 없으면 `No task held.` |
+| `complete(artifacts=[])` | `to: DONE` + `lease_id` + `artifacts` |
+| `release(reason)` | `to: TODO` + `lease_id`. 서버에 코멘트 필드가 없으므로 `reason`은 도구 결과와 래퍼 로그(stderr)에만 남는다 |
+| `add_blocker(goal, assignee, context="", priority=None, acceptance_criteria=[])` | `dependents=[들고 있는 태스크]`로 선행 태스크 생성. 들고 있던 태스크는 서버가 PAUSED로 바꾸고 lease를 지우므로, 래퍼도 상태를 비우고 heartbeat를 멈춘다. 결과: "your task TK-xxxx is paused until TK-yyyy is done; stop working on it" |
+
+orchestrator (`MAO_ROLE=orchestrator`, lease 없음):
+`create_task`, `list_tasks(status, assignee, priority)`, `get_task(task_id)`, `get_board()`, `task_history(task_id)`,
+`update_task(task_id, goal/priority/context/assignee/input_files/constraints/depends/acceptance_criteria/artifacts, expected_version)`,
+`change_status(task_id, to, assignee=None, expected_version=None)`(lease_id 없이 reopen·재배정·release), `events(after=None, limit=50)`.
+
+결과는 컨텍스트를 아끼도록 짧게 준다. 목록·보드는 한 줄씩 `TK-0003 [HIGH] coder: goal`(물려받은 priority는 `[HIGH via TK-0007]`), `events`는 마지막 줄에 다음 폴링용 `next: events(after=N)`.
+
+### lease 처리
+
+- lease는 LLM이 아니라 래퍼가 소유한다. `lease_id`는 래퍼만 알고 모든 쓰기에 자동으로 붙이며, LLM에게 보여주는 결과에서는 빠진다.
+- 태스크를 들고 있는 동안 백그라운드 스레드가 `lease_seconds/3`마다 heartbeat를 보낸다.
+- 래퍼는 세션의 자식 프로세스라 세션이 죽으면 heartbeat도 멈추고 lease가 자연히 만료된다. 프로세스 수명 = 생존 신호.
+- heartbeat가 `409 LEASE_LOST`나 404를 받으면(또는 `complete`/`release`가 `LEASE_LOST`를 받으면, `current_task`가 회수를 발견하면) lease를 잃은 것으로 표시한다. 그 뒤 **모든** worker 도구는 `ERROR LEASE_LOST: Task TK-xxxx was reclaimed (lease lost). Stop working on it, discard partial work, do not complete it.`를 돌려준다. 이 상태는 프로세스가 끝날 때까지 유지된다(세션당 태스크 하나이므로 세션을 끝내면 된다).
+- 네트워크 오류·5xx로 heartbeat가 실패하면 lease를 버리지 않고 다음 주기에 다시 보낸다. 그동안 만료됐다면 다음 heartbeat가 `LEASE_LOST`를 받는다.
+
+### 에러
+
+서버 에러 본문은 도구 에러 결과(`isError`)로 바뀐다. 트레이스백은 보내지 않는다.
+
+```
+ERROR DEPENDENCIES_NOT_DONE: task is PAUSED; dependencies not done: TK-0001
+pending: TK-0001
+```
+
+`field`, `pending`, `status`(LEASE_LOST의 현재 상태)가 있으면 줄을 추가한다. 서버에 닿지 못하면 `ERROR UNREACHABLE`.
+
+### `.mcp.json` 예시
+
+`examples/mcp.worker.json`, `examples/mcp.orchestrator.json`을 각 세션의 작업 폴더에 `.mcp.json`으로 복사하고 `command`를 실제 venv 경로로 바꾼다.
+
+```json
+{
+  "mcpServers": {
+    "mao": {
+      "command": "C:/path/to/MAO-server/.venv/Scripts/python.exe",
+      "args": ["-m", "mao_mcp"],
+      "env": { "MAO_ROLE": "worker", "MAO_ASSIGNEE": "coder", "MAO_ACTOR": "coder-1", "MAO_LEASE_SECONDS": "300" }
+    }
+  }
+}
+```
+
+orchestrator는 `"env": { "MAO_ROLE": "orchestrator", "MAO_ACTOR": "orchestrator" }`.
+
+참고: `mcp` SDK 2.x에서는 `FastMCP`가 `MCPServer`로 이름이 바뀌었다. 래퍼는 2.x의 `MCPServer`를 쓰고, 1.x면 `FastMCP`로 대체한다.
+
 ## 다음 작업
 
 - [x] 변경 이력 로그
@@ -172,5 +249,6 @@ lease 정보는 `changes`가 아니라 `meta`(`lease_id`, `lease_expires_at`)에
 - [x] assignee 필수화
 - [x] 작업 임대(lease/heartbeat), 결과물 위치(artifacts) (`tests/test_lease.py`)
 - [ ] 역할(worker) 등록과 assignee 검증
-- [ ] MCP 서버 래핑, claim-next long-poll/SSE
+- [x] MCP 서버 래핑 (`mao_mcp/`, `tests/test_mcp_*.py`)
+- [ ] claim-next long-poll/SSE
 - [ ] 웹 보드 UI

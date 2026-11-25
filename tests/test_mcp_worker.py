@@ -1,0 +1,336 @@
+"""MCP wrapper, worker role: lease ownership, heartbeat, loss handling."""
+
+import time
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+
+from app import service
+from mao_mcp.config import Settings
+from mao_mcp.core import ToolFailure, WorkerCore
+
+
+class Clock:
+    def __init__(self):
+        self.now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += timedelta(seconds=seconds)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    c = Clock()
+    monkeypatch.setattr(service, "_utcnow", c)
+    return c
+
+
+@pytest.fixture
+def api(server_url):
+    with httpx.Client(base_url=server_url, headers={"X-Actor": "test"}) as c:
+        yield c
+
+
+@pytest.fixture
+def make_worker(server_url):
+    workers = []
+
+    def make(assignee="coder", lease_seconds=300, heartbeat_interval=1000.0, **kw):
+        s = Settings(url=server_url, role="worker", assignee=assignee, actor=f"{assignee}-1",
+                     lease_seconds=lease_seconds, **kw)
+        w = WorkerCore(s, heartbeat_interval=heartbeat_interval)
+        workers.append(w)
+        return w
+
+    yield make
+    for w in workers:
+        w.close()
+
+
+def create(api, **fields):
+    r = api.post("/tasks", json={"goal": "do it", "assignee": "coder", **fields})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def get(api, task_id):
+    return api.get(f"/tasks/{task_id}").json()
+
+
+def parse(ts):
+    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+def wait_for(cond, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if cond():
+            return
+        time.sleep(0.02)
+    raise AssertionError("condition not met in time")
+
+
+# ---------- claim / complete ----------
+
+def test_claim_then_complete_with_artifacts(api, make_worker):
+    t = create(api, context="ctx", acceptance_criteria=["works"])
+    w = make_worker()
+    out = w.claim_next()
+    assert t["id"] in out and '"goal": "do it"' in out and "works" in out
+    assert "lease_id" not in out  # never shown to the LLM
+    server = get(api, t["id"])
+    assert server["status"] == "IN_PROGRESS" and server["assignee"] == "coder"
+    assert w.held_task_id == t["id"]
+
+    out = w.complete(["C:/out/report.md", "https://example.com/pr/1"])
+    assert "DONE" in out
+    server = get(api, t["id"])
+    assert server["status"] == "DONE"
+    assert server["artifacts"] == ["C:/out/report.md", "https://example.com/pr/1"]
+    assert w.held_task_id is None
+    # actor header recorded
+    hist = api.get(f"/tasks/{t['id']}/history").json()
+    assert hist[-1]["actor"] == "coder-1"
+
+
+def test_claim_uses_fixed_assignee_and_lease_seconds(api, make_worker, clock):
+    create(api, assignee="reviewer")
+    t = create(api)
+    w = make_worker(lease_seconds=42)
+    w.claim_next()
+    server = get(api, t["id"])
+    assert parse(server["lease_expires_at"]) == clock.now + timedelta(seconds=42)
+
+
+def test_no_task_available(make_worker):
+    w = make_worker()
+    assert "No task available" in w.claim_next()
+    assert w.current_task() == "No task held."
+
+
+def test_second_claim_refused_while_holding(api, make_worker):
+    t1 = create(api, goal="first")
+    t2 = create(api, goal="second")
+    w = make_worker()
+    w.claim_next()
+    out = w.claim_next()
+    assert "already hold" in out and t1["id"] in out
+    assert get(api, t2["id"])["status"] == "TODO"
+    assert w.held_task_id == t1["id"]
+
+
+def test_current_task_is_fresh(api, make_worker):
+    t = create(api)
+    w = make_worker()
+    w.claim_next()
+    api.patch(f"/tasks/{t['id']}", json={"context": "updated by orchestrator"})
+    assert "updated by orchestrator" in w.current_task()
+
+
+def test_complete_and_release_without_task(make_worker):
+    w = make_worker()
+    with pytest.raises(ToolFailure) as e:
+        w.complete([])
+    assert e.value.code == "NO_TASK"
+    with pytest.raises(ToolFailure):
+        w.release("x")
+
+
+def test_release_returns_task_to_queue(api, make_worker):
+    t = create(api)
+    w = make_worker()
+    w.claim_next()
+    out = w.release("missing credentials")
+    assert "missing credentials" in out
+    assert get(api, t["id"])["status"] == "TODO"
+    assert w.held_task_id is None
+    # can claim again afterwards (one at a time, not one ever)
+    assert t["id"] in w.claim_next()
+
+
+def test_complete_validation_error_keeps_task(api, make_worker):
+    t = create(api)
+    w = make_worker()
+    w.claim_next()
+    with pytest.raises(ToolFailure) as e:
+        w.complete(["relative/path.txt"])
+    assert e.value.code == "VALIDATION_ERROR"
+    assert "ERROR VALIDATION_ERROR" in e.value.text and "artifacts" in e.value.text
+    assert w.held_task_id == t["id"]
+    assert get(api, t["id"])["status"] == "IN_PROGRESS"
+
+
+# ---------- heartbeat ----------
+
+def test_heartbeat_keeps_lease_alive_past_original_expiry(api, make_worker, clock):
+    t = create(api)
+    w = make_worker(lease_seconds=10, heartbeat_interval=0.05)
+    w.claim_next()
+    start = clock.now
+    assert parse(get(api, t["id"])["lease_expires_at"]) == start + timedelta(seconds=10)
+
+    clock.advance(8)
+    wait_for(lambda: parse(get(api, t["id"])["lease_expires_at"]) == start + timedelta(seconds=18))
+    clock.advance(8)  # 16s > original 10s expiry
+    wait_for(lambda: parse(get(api, t["id"])["lease_expires_at"]) == start + timedelta(seconds=26))
+    create(api, goal="any write runs the expiry check")
+    task = get(api, t["id"])
+    assert task["status"] == "IN_PROGRESS" and task["lease_expired_count"] == 0
+    assert not w.lease_lost
+    w.complete([])
+    assert get(api, t["id"])["status"] == "DONE"
+
+
+def test_heartbeat_thread_stops_after_complete(api, make_worker):
+    create(api)
+    w = make_worker(heartbeat_interval=0.05)
+    w.claim_next()
+    thread = w._hb_thread
+    assert thread.is_alive()
+    w.complete([])
+    thread.join(timeout=2)
+    assert not thread.is_alive()
+
+
+def test_transient_heartbeat_error_keeps_lease(api, make_worker, monkeypatch):
+    t = create(api)
+    w = make_worker()
+    w.claim_next()
+
+    def boom(*a, **k):
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(w._hb_client._http, "request", boom)
+    assert w.heartbeat_once() is True  # retry next tick
+    assert w.held_task_id == t["id"] and not w.lease_lost
+    monkeypatch.undo()
+    assert w.heartbeat_once() is True
+
+
+# ---------- lease lost ----------
+
+def _assert_reclaimed(e, task_id):
+    assert e.value.code == "LEASE_LOST"
+    assert f"Task {task_id} was reclaimed (lease lost)" in e.value.text
+    assert "do not complete it" in e.value.text
+
+
+def test_lease_lost_via_heartbeat_blocks_all_calls(api, make_worker, clock):
+    t = create(api)
+    create(api, goal="another")
+    w = make_worker(lease_seconds=10)
+    w.claim_next()
+    clock.advance(11)  # missed heartbeats; server reclaims on the next write
+    assert w.heartbeat_once() is False
+    assert w.lease_lost and w.held_task_id is None
+    assert get(api, t["id"])["status"] == "TODO"
+
+    for call in (w.current_task, w.claim_next, lambda: w.complete([]), lambda: w.release("r"),
+                 lambda: w.add_blocker("b", "spec")):
+        with pytest.raises(ToolFailure) as e:
+            call()
+        _assert_reclaimed(e, t["id"])
+    assert get(api, t["id"])["status"] == "TODO"  # wrapper did not touch it
+
+
+def test_lease_lost_detected_by_heartbeat_thread(api, make_worker):
+    t = create(api)
+    w = make_worker(heartbeat_interval=0.05)
+    w.claim_next()
+    # orchestrator releases it (no lease_id) -> lease gone
+    assert api.post(f"/tasks/{t['id']}/status", json={"to": "TODO"}).status_code == 200
+    wait_for(lambda: w.lease_lost)
+    with pytest.raises(ToolFailure) as e:
+        w.current_task()
+    _assert_reclaimed(e, t["id"])
+
+
+def test_lease_lost_returned_by_complete(api, make_worker, clock):
+    t = create(api)
+    w = make_worker(lease_seconds=10)
+    w.claim_next()
+    clock.advance(11)
+    # another instance of the same role takes it over
+    other = make_worker()
+    assert t["id"] in other.claim_next()
+    with pytest.raises(ToolFailure) as e:
+        w.complete(["C:/out/x"])
+    _assert_reclaimed(e, t["id"])
+    assert get(api, t["id"])["status"] == "IN_PROGRESS"
+    assert get(api, t["id"])["artifacts"] == []
+    with pytest.raises(ToolFailure):
+        w.claim_next()
+
+
+def test_lease_lost_returned_by_release(api, make_worker, clock):
+    t = create(api)
+    w = make_worker(lease_seconds=10)
+    w.claim_next()
+    clock.advance(11)
+    with pytest.raises(ToolFailure) as e:
+        w.release("giving up")
+    _assert_reclaimed(e, t["id"])
+
+
+def test_current_task_detects_deleted_task(api, make_worker):
+    t = create(api)
+    w = make_worker()
+    w.claim_next()
+    api.post(f"/tasks/{t['id']}/status", json={"to": "TODO"})
+    api.delete(f"/tasks/{t['id']}")
+    with pytest.raises(ToolFailure) as e:
+        w.current_task()
+    _assert_reclaimed(e, t["id"])
+
+
+# ---------- add_blocker ----------
+
+def test_add_blocker_pauses_held_task_and_clears_state(api, make_worker):
+    t = create(api, priority="HIGH")
+    w = make_worker(heartbeat_interval=0.05)
+    w.claim_next()
+    thread = w._hb_thread
+    out = w.add_blocker("define API spec", "spec-writer", context="need schema",
+                        acceptance_criteria=["spec doc exists"])
+    blocker_id = out.split("Created blocker ")[1].split(" ")[0]
+    assert f"paused until {blocker_id} is done; stop working on it" in out
+    assert w.held_task_id is None and not w.lease_lost
+    thread.join(timeout=2)
+    assert not thread.is_alive()
+
+    held = get(api, t["id"])
+    assert held["status"] == "PAUSED" and held["lease_id"] is None
+    assert held["depends"] == [blocker_id]
+    blocker = get(api, blocker_id)
+    assert blocker["assignee"] == "spec-writer"
+    assert blocker["effective_priority"] == "HIGH"
+    assert blocker["acceptance_criteria"] == ["spec doc exists"]
+
+    # the worker is free: no task -> nothing claimable (paused task waits)
+    assert "No task available" in w.claim_next()
+    # once the blocker is done, the paused task comes back to the queue
+    api.post(f"/tasks/{blocker_id}/status", json={"to": "IN_PROGRESS"})
+    api.post(f"/tasks/{blocker_id}/status", json={"to": "DONE"})
+    assert t["id"] in w.claim_next()
+
+
+def test_add_blocker_validation_error_keeps_task(api, make_worker):
+    t = create(api)
+    w = make_worker()
+    w.claim_next()
+    with pytest.raises(ToolFailure) as e:
+        w.add_blocker("x" * 200, "spec")
+    assert e.value.code == "VALIDATION_ERROR" and "goal" in e.value.text
+    assert w.held_task_id == t["id"]
+    assert get(api, t["id"])["status"] == "IN_PROGRESS"
+
+
+def test_add_blocker_requires_held_task(make_worker):
+    w = make_worker()
+    with pytest.raises(ToolFailure) as e:
+        w.add_blocker("b", "spec")
+    assert e.value.code == "NO_TASK"
