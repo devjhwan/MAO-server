@@ -345,3 +345,92 @@ def test_release_review_does_not_count(client):
     to_review(client)
     rv = claim(client, "reviewer").json()
     assert status(client, "TK-0001", "REVIEW", lease_id=rv["lease_id"]).json()["review_rejected_count"] == 0
+
+
+# ---------- rejection circuit breaker ----------
+
+from app import config  # noqa: E402
+
+
+def cycle_reject(client, notes="fix it"):
+    to_review(client)
+    return reject(client, notes)
+
+
+def test_breaker_not_tripped_before_limit(client):
+    make(client, reviewer="reviewer")
+    for _ in range(config.REVIEW_MAX_REJECTIONS - 1):
+        assert cycle_reject(client)["status"] == "TODO"
+    assert len(client.get("/tasks").json()) == 1
+
+
+def test_breaker_creates_escalation_and_pauses_task(client):
+    make(client, reviewer="reviewer")
+    for i in range(3):
+        t = cycle_reject(client, notes=f"api.py:{i}: still wrong")
+    assert t["status"] == "WAITING"
+    assert t["review_rejected_count"] == 3
+    assert t["depends"] == ["TK-0002"]
+
+    esc = get(client, "TK-0002")
+    assert esc["assignee"] == "human"
+    assert esc["status"] == "TODO"
+    assert esc["goal"] == "Resolve repeated review rejection of TK-0001"
+    assert esc["dependents"] == ["TK-0001"]
+    assert "rejected 3 times" in esc["context"]
+    assert esc["context"].endswith("api.py:2: still wrong")
+    assert esc["reviewer"] is None
+    assert history(client, "TK-0002")[0]["actor"] == "system"
+
+    reject_ev = [e for e in history(client, "TK-0001") if e["type"] == "status_changed"][-1]
+    assert reject_ev["meta"]["escalated"] is True
+    assert reject_ev["meta"]["rejections"] == 3
+
+
+def test_resolving_escalation_resumes_task_and_next_trip_at_double(client):
+    make(client, reviewer="reviewer")
+    for _ in range(3):
+        cycle_reject(client)
+    status(client, "TK-0002", "IN_PROGRESS")
+    status(client, "TK-0002", "DONE")
+    assert get(client, "TK-0001")["status"] == "TODO"
+
+    for _ in range(2):  # rejections 4 and 5: no new escalation
+        assert cycle_reject(client)["status"] == "TODO"
+    t = cycle_reject(client)  # 6th
+    assert t["status"] == "WAITING"
+    assert t["depends"] == ["TK-0002", "TK-0003"]
+    assert get(client, "TK-0003")["goal"] == "Resolve repeated review rejection of TK-0001"
+
+
+def test_escalation_inherits_priority(client):
+    make(client, reviewer="reviewer", priority="CRITICAL")
+    for _ in range(3):
+        cycle_reject(client)
+    assert get(client, "TK-0002")["effective_priority"] == "CRITICAL"
+
+
+def test_breaker_disabled_with_zero(client, monkeypatch):
+    monkeypatch.setattr(config, "REVIEW_MAX_REJECTIONS", 0)
+    make(client, reviewer="reviewer")
+    for _ in range(4):
+        assert cycle_reject(client)["status"] == "TODO"
+    assert len(client.get("/tasks").json()) == 1
+
+
+def test_breaker_custom_limit_and_assignee(client, monkeypatch):
+    monkeypatch.setattr(config, "REVIEW_MAX_REJECTIONS", 1)
+    monkeypatch.setattr(config, "ESCALATION_ASSIGNEE", "orchestrator")
+    make(client, reviewer="reviewer")
+    assert cycle_reject(client)["status"] == "WAITING"
+    assert get(client, "TK-0002")["assignee"] == "orchestrator"
+
+
+def test_escalation_context_truncated_to_limit(client, monkeypatch):
+    monkeypatch.setattr(config, "REVIEW_MAX_REJECTIONS", 1)
+    make(client, reviewer="reviewer")
+    cycle_reject(client, notes="한" * 200)  # 600 bytes of 3-byte chars
+    ctx = get(client, "TK-0002")["context"]
+    assert len(ctx.encode("utf-8")) <= config.CONTEXT_MAX_BYTES
+    assert ctx.endswith("...")
+    assert "�" not in ctx  # never cut inside a character
