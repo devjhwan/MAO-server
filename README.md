@@ -246,6 +246,20 @@ coder와 reviewer가 끝없이 주고받지 않도록, 반려가 `MAO_REVIEW_MAX
 - 지금 결과물을 그대로 인정하는 경우: 에스컬레이션을 DONE으로 → 원래 태스크를 재제출(`TODO → REVIEW`) → 승인(`REVIEW → DONE`). 워커를 다시 돌리지 않는다. 재제출만 하고 승인하지 않으면 reviewer가 다시 본다.
 - `MAO_ESCALATION_ASSIGNEE`는 claim하는 워커가 아니어도 된다(`human`이면 오케스트레이터가 보드에서 보고 사용자에게 전달).
 
+### 디스패처 스위치
+
+워커를 자동으로 띄우는 디스패처(Multi-Agent-Orchestration의 `launcher dispatch`)의 켜짐/꺼짐 스위치와 마지막 보고. 한 행만 있다.
+
+| Method | Path | 설명 |
+|---|---|---|
+| GET | `/dispatcher` | `{enabled, alive, last_seen, updated_at, updated_by, workers}` |
+| PUT | `/dispatcher` | `{"enabled": bool}`. 스위치 변경(`X-Actor`가 `updated_by`로 기록) |
+| POST | `/dispatcher/heartbeat` | 디스패처가 몇 초마다 보냄: `{"workers": [{instance, project_id, role, pid, started}]}` → 현재 상태(스위치 포함) |
+
+- 기본은 꺼짐. 서버를 재시작해도 스위치는 유지된다.
+- `alive`: 마지막 보고가 `DISPATCHER_STALE_SECONDS`(30초) 이내. 아니면 `workers`는 빈 목록으로 보인다.
+- 서버는 워커를 직접 띄우지 않는다. 스위치를 보고 띄우는 것은 디스패처다.
+
 ### 이력 이벤트
 
 `created`, `updated`, `status_changed`, `claimed`, `waiting`, `paused`, `ready`(WAITING·PAUSED → TODO), `lease_expired`, `deleted`.
@@ -299,7 +313,8 @@ orchestrator (`MAO_ROLE=orchestrator`, lease 없음):
 `create_task(goal, assignee, project_id=None, ..., reviewer=None)`, `list_tasks(status, assignee, priority, reviewer, project_id)`, `get_task(task_id)`, `get_board(project_id=None)`, `task_history(task_id)`,
 `update_task(task_id, goal/priority/context/assignee/reviewer/input_files/constraints/depends/acceptance_criteria/artifacts, expected_version)`,
 `change_status(task_id, to, assignee=None, expected_version=None, review_notes=None)`(lease_id 없이 reopen·재배정·release·승인·반려·재제출), `events(after=None, limit=50)`,
-`list_projects()`, `get_project(project_id)`, `create_project(id, name, repo_path, default_branch, context, setup, test_command, conventions)`, `update_project(project_id, ..., expected_version)`.
+`list_projects()`, `get_project(project_id)`, `create_project(id, name, repo_path, default_branch, context, setup, test_command, conventions)`, `update_project(project_id, ..., expected_version)`,
+`get_dispatcher()`, `set_dispatcher(enabled)`.
 `update_task`는 `null`을 "변경 없음"으로 취급하므로 reviewer를 지우려면 HTTP `PATCH {"reviewer": null}`을 쓴다.
 
 결과는 컨텍스트를 아끼도록 짧게 준다. 목록·보드는 한 줄씩 `TK-0003 <calc> [HIGH] coder: goal`(`<calc>`는 프로젝트, 없으면 생략)(물려받은 priority는 `[HIGH via TK-0007]`, 반려된 적 있으면 끝에 `(rejected 2x)`), 워커 화면에는 반려된 적 있을 때만 `review_notes`·`review_rejected_count`가 나온다, `events`는 마지막 줄에 다음 폴링용 `next: events(after=N)`.

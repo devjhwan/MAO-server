@@ -65,6 +65,16 @@ CREATE TABLE IF NOT EXISTS projects (
     updated_at     TEXT NOT NULL
 );
 
+-- Single row: the switch the orchestrator flips and the dispatcher's last report.
+CREATE TABLE IF NOT EXISTS dispatcher (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled    INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT,
+    updated_by TEXT,
+    last_seen  TEXT,
+    workers    TEXT NOT NULL DEFAULT '[]'  -- JSON: workers running at the last report
+);
+
 -- Monotonic id counter so deleted ids are never reused.
 CREATE TABLE IF NOT EXISTS counters (
     name  TEXT PRIMARY KEY,
@@ -83,6 +93,7 @@ class Database:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
             conn.execute("INSERT OR IGNORE INTO counters (name, value) VALUES ('task', 0)")
+            conn.execute("INSERT OR IGNORE INTO dispatcher (id) VALUES (1)")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(

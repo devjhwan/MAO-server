@@ -119,6 +119,12 @@ class MaoClient:
     def board(self, project_id: str | None = None) -> dict[str, list[dict[str, Any]]]:
         return self.request("GET", "/board", params={"project_id": project_id} if project_id else None)
 
+    def get_dispatcher(self) -> dict[str, Any]:
+        return self.request("GET", "/dispatcher")
+
+    def set_dispatcher(self, enabled: bool) -> dict[str, Any]:
+        return self.request("PUT", "/dispatcher", json={"enabled": enabled})
+
     def list_projects(self) -> list[dict[str, Any]]:
         return self.request("GET", "/projects")
 

@@ -1,9 +1,11 @@
 """API request/response models. Field types and limits live in app/fields.py."""
 
 from enum import Enum
-from typing import Any, ClassVar
+from typing import Annotated, Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app import config
 
 from app.fields import (
     AcceptanceCriteria, Artifacts, Assignee, Branch, Constraints, Context, Conventions, Depends, Goal,
@@ -175,6 +177,33 @@ class Task(BaseModel):
     version: int
     created_at: str
     updated_at: str
+
+
+# ---------- dispatcher ----------
+
+class DispatcherWorker(_Strict):
+    instance: Assignee
+    project_id: ProjectId
+    role: Assignee
+    pid: int
+    started: str | None = None
+
+
+class DispatcherHeartbeat(_Strict):
+    workers: Annotated[list[DispatcherWorker], Field(max_length=config.DISPATCHER_MAX_WORKERS_LISTED)] = []
+
+
+class DispatcherUpdate(_Strict):
+    enabled: bool
+
+
+class Dispatcher(BaseModel):
+    enabled: bool  # the switch: workers are started only while on
+    alive: bool  # a dispatcher process reported within DISPATCHER_STALE_SECONDS
+    last_seen: str | None
+    updated_at: str | None  # when the switch last changed, and by whom
+    updated_by: str | None
+    workers: list[dict[str, Any]]  # running workers at the last report
 
 
 class Board(BaseModel):

@@ -84,6 +84,14 @@ class OrchestratorCore:
             return f"(no events after {after or 0})"
         return "\n".join([*(fmt.event_line(e) for e in evs), f"next: events(after={evs[-1]['id']})"])
 
+    # ---------- dispatcher ----------
+
+    def get_dispatcher(self) -> str:
+        return fmt.dispatcher(self._call(self._client.get_dispatcher))
+
+    def set_dispatcher(self, enabled: bool) -> str:
+        return fmt.dispatcher(self._call(self._client.set_dispatcher, enabled))
+
     # ---------- projects ----------
 
     def list_projects(self) -> str:

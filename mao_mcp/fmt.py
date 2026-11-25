@@ -126,3 +126,15 @@ def event_line(e: dict[str, Any]) -> str:
     if meta:
         line += f" {json.dumps(meta, ensure_ascii=False)}"
     return line
+
+
+def dispatcher(d: dict[str, Any]) -> str:
+    switch = "ON" if d["enabled"] else "OFF"
+    proc = f"running (last report {d['last_seen']})" if d["alive"] else "NOT RUNNING (no dispatcher process reporting)"
+    lines = [f"Dispatcher switch: {switch}; process: {proc}"]
+    if d.get("updated_by"):
+        lines.append(f"switch last changed {d['updated_at']} by {d['updated_by']}")
+    workers = d.get("workers") or []
+    lines.append(f"workers running: {len(workers)}")
+    lines += [f"  {w['instance']} <{w['project_id']}> {w['role']} (pid {w['pid']})" for w in workers]
+    return "\n".join(lines)

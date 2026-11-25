@@ -27,6 +27,7 @@ ORCHESTRATOR_TOOLS = (
     "create_task", "list_tasks", "get_task", "get_board", "task_history",
     "update_task", "change_status", "events",
     "list_projects", "get_project", "create_project", "update_project",
+    "get_dispatcher", "set_dispatcher",
 )
 
 
@@ -169,6 +170,19 @@ def _register_orchestrator(server: Any, core: OrchestratorCore) -> None:
     async def get_board(project_id: str | None = None) -> str:
         """Board by status column, each ordered by effective priority. project_id: one project only."""
         return await _run(core.get_board, project_id)
+
+    @server.tool()
+    async def get_dispatcher() -> str:
+        """Dispatcher status: the on/off switch, whether the dispatcher process is
+        running, and the workers it is running now."""
+        return await _run(core.get_dispatcher)
+
+    @server.tool()
+    async def set_dispatcher(enabled: bool) -> str:
+        """Turn automatic worker starts on or off. While on, the dispatcher starts a
+        worker whenever a project has claimable work for a role (uses the user's
+        Claude usage). Off: running workers finish their task; no new ones start."""
+        return await _run(core.set_dispatcher, enabled)
 
     @server.tool()
     async def list_projects() -> str:
