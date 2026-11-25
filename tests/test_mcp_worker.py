@@ -1,32 +1,15 @@
 """MCP wrapper, worker role: lease ownership, heartbeat, loss handling."""
 
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 import httpx
 import pytest
 
-from app import service
 from mao_mcp.config import Settings
-from mao_mcp.core import ToolFailure, WorkerCore
-
-
-class Clock:
-    def __init__(self):
-        self.now = datetime(2026, 1, 1, tzinfo=timezone.utc)
-
-    def __call__(self):
-        return self.now
-
-    def advance(self, seconds):
-        self.now += timedelta(seconds=seconds)
-
-
-@pytest.fixture
-def clock(monkeypatch):
-    c = Clock()
-    monkeypatch.setattr(service, "_utcnow", c)
-    return c
+from mao_mcp.common import ToolFailure
+from mao_mcp.worker import WorkerCore
+from helpers import get, parse
 
 
 @pytest.fixture
@@ -55,14 +38,6 @@ def create(api, **fields):
     r = api.post("/tasks", json={"goal": "do it", "assignee": "coder", **fields})
     assert r.status_code == 201, r.text
     return r.json()
-
-
-def get(api, task_id):
-    return api.get(f"/tasks/{task_id}").json()
-
-
-def parse(ts):
-    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
 
 def wait_for(cond, timeout=5.0):

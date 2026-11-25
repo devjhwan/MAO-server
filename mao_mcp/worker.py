@@ -1,4 +1,4 @@
-"""Tool logic, independent of MCP registration so it can be tested directly.
+"""Worker tool logic: one task at a time, the wrapper owns the lease.
 
 Every public method returns the tool's result text, or raises ToolFailure whose
 text is the tool's error result.
@@ -11,26 +11,10 @@ from typing import Any
 
 from mao_mcp import fmt
 from mao_mcp.client import MaoClient, MaoError
+from mao_mcp.common import ToolFailure, drop_none, fail
 from mao_mcp.config import Settings
 
 log = logging.getLogger("mao_mcp")
-
-
-class ToolFailure(Exception):
-    """A tool error result for the agent (no traceback)."""
-
-    def __init__(self, text: str, code: str | None = None) -> None:
-        super().__init__(text)
-        self.text = text
-        self.code = code
-
-
-def _fail(e: MaoError) -> ToolFailure:
-    return ToolFailure(e.to_text(), e.code)
-
-
-def _drop_none(d: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in d.items() if v is not None}
 
 
 @dataclass
@@ -176,7 +160,7 @@ class WorkerCore:
             try:
                 task = self._client.claim_next(self.assignee, self.lease_seconds, self.settings.project)
             except MaoError as e:
-                raise _fail(e) from None
+                raise fail(e) from None
             if task is None:
                 scope = f" in project '{self.settings.project}'" if self.settings.project else ""
                 return f"No task available for assignee '{self.assignee}'{scope}."
@@ -227,7 +211,7 @@ class WorkerCore:
             if e.status_code == 404:
                 self._mark_lost(held.task_id, "deleted")
                 raise self._lost_error() from None
-            raise _fail(e) from None
+            raise fail(e) from None
         if task["status"] != held.status or task.get("lease_id") != held.lease_id:
             self._mark_lost(held.task_id, task["status"])
             raise self._lost_error()
@@ -246,7 +230,7 @@ class WorkerCore:
             if self._is_lease_error(e):
                 self._mark_lost(held.task_id, e.extra.get("status") or ("deleted" if e.status_code == 404 else None))
                 raise self._lost_error() from None
-            raise _fail(e) from None
+            raise fail(e) from None
 
     def complete(self, artifacts: list[str] | None = None) -> str:
         """Finish the work (DONE, or REVIEW if the task has a reviewer), or approve a review.
@@ -317,7 +301,7 @@ class WorkerCore:
                     "request_changes(notes) or release(reason).",
                     "IN_REVIEW",
                 )
-            body = _drop_none({
+            body = drop_none({
                 "goal": goal, "assignee": assignee, "context": context, "priority": priority,
                 "acceptance_criteria": list(acceptance_criteria or []),
                 "dependents": [held.task_id],
@@ -328,7 +312,7 @@ class WorkerCore:
                 if e.code == "UNKNOWN_DEPENDENT":  # held task was deleted
                     self._mark_lost(held.task_id, "deleted")
                     raise self._lost_error() from None
-                raise _fail(e) from None
+                raise fail(e) from None
             # The server moved the held task to PAUSED and dropped its lease.
             self._clear()
             log.info("added blocker %s for %s; %s paused", blocker["id"], held.task_id, held.task_id)
@@ -343,140 +327,3 @@ class WorkerCore:
             self._clear()
         self._client.close()
         self._hb_client.close()
-
-
-class OrchestratorCore:
-    """Board management. No leases: status changes omit lease_id."""
-
-    UPDATABLE = (
-        "goal", "priority", "context", "assignee", "reviewer", "input_files", "constraints",
-        "depends", "acceptance_criteria", "artifacts",
-    )
-
-    def __init__(self, settings: Settings, client: MaoClient | None = None) -> None:
-        self.settings = settings
-        self._client = client or MaoClient(settings)
-
-    def _call(self, fn, *args: Any, **kwargs: Any) -> Any:
-        try:
-            return fn(*args, **kwargs)
-        except MaoError as e:
-            raise _fail(e) from None
-
-    def create_task(
-        self,
-        goal: str,
-        assignee: str,
-        project_id: str | None = None,
-        context: str = "",
-        priority: str | None = None,
-        input_files: list[str] | None = None,
-        constraints: list[str] | None = None,
-        acceptance_criteria: list[str] | None = None,
-        depends: list[str] | None = None,
-        reviewer: str | None = None,
-    ) -> str:
-        body = _drop_none({
-            "goal": goal, "assignee": assignee, "project_id": project_id, "context": context,
-            "priority": priority, "reviewer": reviewer,
-            "input_files": list(input_files or []), "constraints": list(constraints or []),
-            "acceptance_criteria": list(acceptance_criteria or []), "depends": list(depends or []),
-        })
-        t = self._call(self._client.create_task, body)
-        return f"Created {fmt.task_line(t, with_status=True)}"
-
-    def list_tasks(
-        self, status: str | None = None, assignee: str | None = None, priority: str | None = None,
-        reviewer: str | None = None, project_id: str | None = None,
-    ) -> str:
-        params = _drop_none({
-            "status": status, "assignee": assignee, "priority": priority, "reviewer": reviewer,
-            "project_id": project_id,
-        })
-        return fmt.task_list(self._call(self._client.list_tasks, **params))
-
-    def get_task(self, task_id: str) -> str:
-        return fmt.full_task(self._call(self._client.get_task, task_id))
-
-    def get_board(self, project_id: str | None = None) -> str:
-        return fmt.board(self._call(self._client.board, project_id))
-
-    # ---------- projects ----------
-
-    PROJECT_UPDATABLE = (
-        "name", "repo_path", "default_branch", "context", "setup", "test_command", "conventions",
-    )
-
-    def list_projects(self) -> str:
-        return fmt.project_list(self._call(self._client.list_projects))
-
-    def get_project(self, project_id: str) -> str:
-        return fmt.full_project(self._call(self._client.get_project, project_id))
-
-    def create_project(
-        self,
-        id: str,
-        name: str,
-        repo_path: str,
-        default_branch: str | None = None,
-        context: str = "",
-        setup: list[str] | None = None,
-        test_command: str = "",
-        conventions: list[str] | None = None,
-    ) -> str:
-        body = _drop_none({
-            "id": id, "name": name, "repo_path": repo_path, "default_branch": default_branch,
-            "context": context, "setup": list(setup or []), "test_command": test_command,
-            "conventions": list(conventions or []),
-        })
-        return f"Created project {fmt.project_line(self._call(self._client.create_project, body))}"
-
-    def update_project(self, project_id: str, expected_version: int | None = None, **fields: Any) -> str:
-        unknown = set(fields) - set(self.PROJECT_UPDATABLE)
-        if unknown:
-            raise ToolFailure(
-                f"ERROR VALIDATION_ERROR: not updatable: {', '.join(sorted(unknown))}", "VALIDATION_ERROR"
-            )
-        body = _drop_none({**fields, "expected_version": expected_version})
-        if not set(body) - {"expected_version"}:
-            raise ToolFailure("ERROR VALIDATION_ERROR: no fields to update", "VALIDATION_ERROR")
-        p = self._call(self._client.update_project, project_id, body)
-        return f"Updated project {fmt.project_line(p)} (version {p['version']})"
-
-    def task_history(self, task_id: str) -> str:
-        events = self._call(self._client.history, task_id)
-        return "\n".join(fmt.event_line(e) for e in events) or "(no history)"
-
-    def update_task(self, task_id: str, expected_version: int | None = None, **fields: Any) -> str:
-        unknown = set(fields) - set(self.UPDATABLE)
-        if unknown:
-            raise ToolFailure(
-                f"ERROR VALIDATION_ERROR: not updatable: {', '.join(sorted(unknown))}", "VALIDATION_ERROR"
-            )
-        body = _drop_none({**fields, "expected_version": expected_version})
-        if not set(body) - {"expected_version"}:
-            raise ToolFailure("ERROR VALIDATION_ERROR: no fields to update", "VALIDATION_ERROR")
-        t = self._call(self._client.update_task, task_id, body)
-        return f"Updated {fmt.task_line(t, with_status=True)} (version {t['version']})"
-
-    def change_status(
-        self, task_id: str, to: str, assignee: str | None = None,
-        expected_version: int | None = None, review_notes: str | None = None,
-    ) -> str:
-        body = _drop_none({
-            "to": to, "assignee": assignee, "expected_version": expected_version,
-            "review_notes": review_notes,
-        })
-        t = self._call(self._client.change_status, task_id, body)
-        return f"{fmt.task_line(t, with_status=True)} (version {t['version']})"
-
-    def events(self, after: int | None = None, limit: int = 50) -> str:
-        evs = self._call(self._client.events, after=after or 0, limit=limit)
-        if not evs:
-            return f"(no events after {after or 0})"
-        lines = [fmt.event_line(e) for e in evs]
-        lines.append(f"next: events(after={evs[-1]['id']})")
-        return "\n".join(lines)
-
-    def close(self) -> None:
-        self._client.close()

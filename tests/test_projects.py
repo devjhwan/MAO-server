@@ -5,7 +5,9 @@ import json
 import pytest
 
 from mao_mcp.config import Settings
-from mao_mcp.core import OrchestratorCore, ToolFailure, WorkerCore
+from mao_mcp.common import ToolFailure
+from mao_mcp.worker import WorkerCore
+from helpers import error
 
 APP = {
     "id": "calc", "name": "Calculator", "repo_path": "C:/work/calc",
@@ -25,10 +27,6 @@ def task(client, **fields):
     r = client.post("/tasks", json={"goal": "do it", "assignee": "coder", **fields})
     assert r.status_code == 201, r.text
     return r.json()
-
-
-def error(r):
-    return r.status_code, r.json()["error"]["code"]
 
 
 # ---------- registry ----------
@@ -188,33 +186,7 @@ def test_project_survives_restart(tmp_path):
         assert c.get("/tasks/TK-0001").json()["project_id"] == "calc"
 
 
-def test_legacy_db_gets_project_column(tmp_path):
-    import sqlite3
-
-    from app.db import Database
-
-    path = tmp_path / "old.db"
-    with sqlite3.connect(path) as conn:  # tasks table from before projects existed
-        conn.execute(
-            "CREATE TABLE tasks (id TEXT PRIMARY KEY, num INTEGER NOT NULL UNIQUE, status TEXT NOT NULL, "
-            "assignee TEXT, goal TEXT NOT NULL, context TEXT NOT NULL, input_files TEXT NOT NULL, "
-            "constraints TEXT NOT NULL, acceptance_criteria TEXT NOT NULL, version INTEGER NOT NULL, "
-            "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
-        )
-    Database(path)
-    with sqlite3.connect(path) as conn:
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
-        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    assert "project_id" in cols and "projects" in tables
-
-
 # ---------- wrapper ----------
-
-@pytest.fixture
-def orch(server_url):
-    o = OrchestratorCore(Settings(url=server_url, role="orchestrator", actor="boss"))
-    yield o
-    o.close()
 
 
 def test_orchestrator_project_tools(orch):

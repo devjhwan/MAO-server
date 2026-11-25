@@ -1,0 +1,87 @@
+"""Creating, editing and deleting tasks."""
+
+import sqlite3
+from enum import Enum
+from typing import Any
+
+from app.errors import ApiError
+from app.models import TaskCreate, TaskPatch
+from app.service.common import JSON_FIELDS, TASK_FIELDS, TODO, WAITING, check_version, dumps, now, ph, record
+from app.service.graph import (
+    check_same_project, pending_deps, sync_waiting, update, validate_dependents, validate_depends, write_depends,
+)
+from app.service.projects import require_project
+from app.service.queries import get_task, load
+
+
+def _resolve_project(conn: sqlite3.Connection, body: TaskCreate) -> str | None:
+    """The new task's project: given, or inherited from `dependents` (a blocker or
+    escalation belongs to the project of the task it unblocks)."""
+    if body.project_id is not None:
+        require_project(conn, body.project_id)
+        return body.project_id
+    if not body.dependents:
+        return None
+    projects = {r[0] for r in conn.execute(
+        f"SELECT project_id FROM tasks WHERE id IN ({ph(len(body.dependents))})", body.dependents,
+    )}
+    if len(projects) > 1:
+        raise ApiError(409, "CROSS_PROJECT_DEPENDENCY", "dependents belong to different projects; pass project_id", field="dependents")
+    return next(iter(projects), None)
+
+
+def create_task(conn: sqlite3.Connection, body: TaskCreate, actor: str | None) -> dict[str, Any]:
+    validate_depends(conn, None, body.depends)
+    validate_dependents(conn, body.depends, body.dependents)
+    project_id = _resolve_project(conn, body)
+    check_same_project(conn, project_id, body.depends, "depends")
+    check_same_project(conn, project_id, body.dependents, "dependents")
+    pending = pending_deps(conn, body.depends)
+
+    num = conn.execute("UPDATE counters SET value = value + 1 WHERE name = 'task' RETURNING value").fetchone()[0]
+    task_id, ts = f"TK-{num:04d}", now()
+    fields = body.model_dump(include={"priority", "assignee", "reviewer", "goal", "context", *JSON_FIELDS} - {"artifacts"})
+    values = {
+        "id": task_id, "num": num, "project_id": project_id, "status": (WAITING if pending else TODO).value,
+        **{k: dumps(v) if k in JSON_FIELDS else (v.value if isinstance(v, Enum) else v) for k, v in fields.items()},
+        "version": 1, "created_at": ts, "updated_at": ts,
+    }
+    conn.execute(f"INSERT INTO tasks ({', '.join(values)}) VALUES ({ph(len(values))})", list(values.values()))
+    write_depends(conn, task_id, body.depends)
+    task = load(conn, task_id)
+    changes = {f: [None, task[f]] for f in TASK_FIELDS}
+    if body.dependents:
+        changes["dependents"] = [None, body.dependents]
+    record(conn, task_id, "created", actor, 1, changes, {"pending": pending} if pending else None)
+
+    # Hook the new task in as a dependency of the requested tasks. They are not
+    # DONE (validated), so each becomes WAITING or PAUSED.
+    for dependent_id in body.dependents:
+        dependent = load(conn, dependent_id)
+        update(conn, dependent, {"depends": [*dependent["depends"], task_id]}, event="updated", actor=actor, meta={"trigger": task_id})
+        sync_waiting(conn, dependent_id, actor, trigger=task_id)
+    return get_task(conn, task_id)
+
+
+def update_task(conn: sqlite3.Connection, task_id: str, patch: TaskPatch, actor: str | None) -> dict[str, Any]:
+    task = load(conn, task_id)
+    check_version(task, patch.expected_version)
+    values = {
+        f: v.value if isinstance(v := getattr(patch, f), Enum) else v
+        for f in patch.model_fields_set - {"expected_version"}
+    }
+    if "depends" in values:
+        validate_depends(conn, task_id, values["depends"])
+        check_same_project(conn, task["project_id"], values["depends"], "depends")
+    if "depends" in update(conn, task, values, event="updated", actor=actor):
+        sync_waiting(conn, task_id, actor, trigger="depends_updated")
+    return get_task(conn, task_id)
+
+
+def delete_task(conn: sqlite3.Connection, task_id: str, expected_version: int | None, actor: str | None) -> None:
+    task = load(conn, task_id)
+    check_version(task, expected_version)
+    if task["dependents"]:
+        raise ApiError(409, "TASK_HAS_DEPENDENTS", f"task is a dependency of: {', '.join(task['dependents'])}", dependents=task["dependents"])
+    conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+    record(conn, task_id, "deleted", actor, task["version"], {f: [task[f], None] for f in TASK_FIELDS})

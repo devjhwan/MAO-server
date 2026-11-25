@@ -13,7 +13,9 @@ except ImportError:  # mcp 1.x
     from mcp.server.fastmcp.exceptions import ToolError  # type: ignore[no-redef]
 
 from mao_mcp.config import Settings
-from mao_mcp.core import OrchestratorCore, ToolFailure, WorkerCore
+from mao_mcp.common import ToolFailure
+from mao_mcp.orchestrator import OrchestratorCore
+from mao_mcp.worker import WorkerCore
 
 Priority = Literal["CRITICAL", "HIGH", "MEDIUM", "LOW"]
 Status = Literal["WAITING", "TODO", "IN_PROGRESS", "REVIEW", "PAUSED", "DONE"]

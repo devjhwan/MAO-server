@@ -1,6 +1,5 @@
 """WAITING/PAUSED states, claim-next, dependents, and change history."""
 
-import json
 import sqlite3
 
 from fastapi.testclient import TestClient
@@ -213,25 +212,6 @@ def test_startup_reconcile_fixes_invariant(tmp_path):
         conn.execute("UPDATE tasks SET status = 'TODO' WHERE id = 'TK-0002'")
     with TestClient(create_app(db)) as c:
         assert get(c, "TK-0002")["status"] == "WAITING"
-
-
-def test_startup_migrates_legacy_blocked(tmp_path):
-    db = tmp_path / "m.db"
-    with TestClient(create_app(db)) as c:
-        make(c)
-        make(c, depends=["TK-0001"])  # will become legacy BLOCKED from TODO
-        make(c, depends=["TK-0001"])  # will become legacy BLOCKED from IN_PROGRESS
-    with sqlite3.connect(db) as conn:
-        conn.execute("UPDATE tasks SET status = 'BLOCKED' WHERE id IN ('TK-0002', 'TK-0003')")
-        conn.execute("UPDATE tasks SET assignee = 'w3' WHERE id = 'TK-0003'")
-        conn.execute(
-            "INSERT INTO task_events (task_id, type, actor, version, changes, at) "
-            "VALUES ('TK-0003', 'blocked', NULL, 2, ?, '2026-01-01T00:00:00Z')",
-            (json.dumps({"status": ["IN_PROGRESS", "BLOCKED"]}),),
-        )
-    with TestClient(create_app(db)) as c:
-        assert get(c, "TK-0002")["status"] == "WAITING"
-        assert get(c, "TK-0003")["status"] == "PAUSED"
 
 
 # ---------- dependents (reverse direction) ----------

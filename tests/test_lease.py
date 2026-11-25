@@ -1,25 +1,15 @@
 """Leases (claim / heartbeat / expiry / fencing) and artifacts."""
 
-import sqlite3
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, service
+from app import config
+from app.service import common
 from app.main import create_app
-
-
-def make(client, **fields):
-    body = {"goal": "do something", "assignee": "w", **fields}
-    r = client.post("/tasks", json=body)
-    assert r.status_code == 201, r.text
-    return r.json()
-
-
-def status(client, task_id, to, **extra):
-    return client.post(f"/tasks/{task_id}/status", json={"to": to, **extra})
+from helpers import history, make, parse, status
 
 
 def claim(client, assignee="w", **extra):
@@ -30,34 +20,6 @@ def claim(client, assignee="w", **extra):
 
 def heartbeat(client, task_id, lease_id, **extra):
     return client.post(f"/tasks/{task_id}/heartbeat", json={"lease_id": lease_id, **extra})
-
-
-def history(client, task_id):
-    return client.get(f"/tasks/{task_id}/history").json()
-
-
-def parse(ts):
-    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
-
-
-class Clock:
-    """Controllable replacement for service._utcnow."""
-
-    def __init__(self):
-        self.now = datetime(2026, 1, 1, tzinfo=timezone.utc)
-
-    def __call__(self):
-        return self.now
-
-    def advance(self, seconds):
-        self.now += timedelta(seconds=seconds)
-
-
-@pytest.fixture
-def clock(monkeypatch):
-    c = Clock()
-    monkeypatch.setattr(service, "_utcnow", c)
-    return c
 
 
 # ---------- granting ----------
@@ -122,7 +84,7 @@ def test_heartbeat_extends_without_version_or_event(client, clock):
     assert r.json() == {
         "task_id": "TK-0001",
         "lease_id": t["lease_id"],
-        "lease_expires_at": service._fmt(clock.now + timedelta(seconds=60)),
+        "lease_expires_at": common.fmt_time(clock.now + timedelta(seconds=60)),
     }
     after = client.get("/tasks/TK-0001").json()
     assert after["version"] == t["version"]
@@ -308,22 +270,6 @@ def test_reclaim_after_release_gets_fresh_lease(client):
     second = claim(client)
     assert second["lease_id"] and second["lease_id"] != first["lease_id"]
     assert second["lease_expired_count"] == 0
-
-
-def test_startup_gives_legacy_in_progress_tasks_a_lease(tmp_path):
-    db = tmp_path / "legacy.db"
-    with TestClient(create_app(db)) as c:
-        make(c)
-        claim(c)
-    conn = sqlite3.connect(db)
-    conn.execute("UPDATE tasks SET lease_id = NULL, lease_expires_at = NULL")
-    conn.commit()
-    conn.close()
-    with TestClient(create_app(db)) as c:
-        t = c.get("/tasks/TK-0001").json()
-        assert t["status"] == "IN_PROGRESS"
-        assert t["lease_id"]
-        assert t["lease_expires_at"]
 
 
 # ---------- artifacts ----------

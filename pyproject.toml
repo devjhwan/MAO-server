@@ -25,7 +25,7 @@ mao-server = "app.__main__:main"
 mao-mcp = "mao_mcp.__main__:main"
 
 [tool.setuptools]
-packages = ["app", "app.api", "mao_mcp"]
+packages = ["app", "app.api", "app.service", "mao_mcp"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -5,29 +5,12 @@ import sqlite3
 from fastapi.testclient import TestClient
 
 from app.main import create_app
-
-
-def make(client, **fields):
-    r = client.post("/tasks", json={"goal": "do something", "assignee": "w", **fields})
-    assert r.status_code == 201, r.text
-    return r.json()
-
-
-def status(client, task_id, to, **extra):
-    return client.post(f"/tasks/{task_id}/status", json={"to": to, **extra})
-
-
-def get(client, task_id):
-    return client.get(f"/tasks/{task_id}").json()
+from helpers import claim, get, make, status
 
 
 def finish(client, task_id, worker="w"):
     assert status(client, task_id, "IN_PROGRESS", assignee=worker).status_code == 200
     assert status(client, task_id, "DONE").status_code == 200
-
-
-def claim(client, worker):
-    return client.post("/tasks/claim-next", json={"assignee": worker})
 
 
 # ---------- dependents on create ----------
@@ -282,14 +265,3 @@ def test_long_chain_does_not_overflow(tmp_path):
     with TestClient(create_app(db)) as c:
         assert eff(c, "TK-0001") == ("CRITICAL", f"TK-{n:04d}")
         assert get(c, "TK-0001")["status"] == "TODO"  # startup reconcile
-
-
-def test_priority_column_added_to_old_db(tmp_path):
-    db = tmp_path / "old.db"
-    with TestClient(create_app(db)) as c:
-        make(c)
-    with sqlite3.connect(db) as conn:
-        conn.execute("ALTER TABLE tasks DROP COLUMN priority")
-    with TestClient(create_app(db)) as c:
-        assert get(c, "TK-0001")["priority"] == "MEDIUM"
-        assert make(c, priority="LOW")["priority"] == "LOW"

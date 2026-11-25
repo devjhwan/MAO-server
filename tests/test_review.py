@@ -1,33 +1,12 @@
 """Review stage: IN_PROGRESS -> REVIEW -> DONE / back to TODO."""
 
-from datetime import datetime, timedelta, timezone
-
-import pytest
-
-from app import service
+from app import config
+from helpers import claim, get, history, status
+from helpers import make as _make
 
 
 def make(client, **fields):
-    body = {"goal": "do something", "assignee": "coder", **fields}
-    r = client.post("/tasks", json=body)
-    assert r.status_code == 201, r.text
-    return r.json()
-
-
-def status(client, task_id, to, **extra):
-    return client.post(f"/tasks/{task_id}/status", json={"to": to, **extra})
-
-
-def claim(client, assignee, **extra):
-    return client.post("/tasks/claim-next", json={"assignee": assignee, **extra})
-
-
-def get(client, task_id):
-    return client.get(f"/tasks/{task_id}").json()
-
-
-def history(client, task_id):
-    return client.get(f"/tasks/{task_id}/history").json()
+    return _make(client, **{"assignee": "coder", **fields})
 
 
 def to_review(client, task_id="TK-0001", artifacts=None):
@@ -37,24 +16,6 @@ def to_review(client, task_id="TK-0001", artifacts=None):
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "REVIEW"
     return r.json()
-
-
-class Clock:
-    def __init__(self):
-        self.now = datetime(2026, 1, 1, tzinfo=timezone.utc)
-
-    def __call__(self):
-        return self.now
-
-    def advance(self, seconds):
-        self.now += timedelta(seconds=seconds)
-
-
-@pytest.fixture
-def clock(monkeypatch):
-    c = Clock()
-    monkeypatch.setattr(service, "_utcnow", c)
-    return c
 
 
 # ---------- fields ----------
@@ -349,7 +310,6 @@ def test_release_review_does_not_count(client):
 
 # ---------- rejection circuit breaker ----------
 
-from app import config  # noqa: E402
 
 
 def cycle_reject(client, notes="fix it"):

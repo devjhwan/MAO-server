@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS task_depends (
     PRIMARY KEY (task_id, depends_on)
 );
 CREATE INDEX IF NOT EXISTS idx_task_depends_on ON task_depends(depends_on);
+CREATE INDEX IF NOT EXISTS idx_tasks_lease ON tasks(status, lease_expires_at);
+CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, status);
 
 -- Change history. No FK to tasks so history survives deletion.
 CREATE TABLE IF NOT EXISTS task_events (
@@ -80,31 +82,7 @@ class Database:
         with closing(self._connect()) as conn:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
-            self._migrate(conn)
             conn.execute("INSERT OR IGNORE INTO counters (name, value) VALUES ('task', 0)")
-
-    @staticmethod
-    def _migrate(conn: sqlite3.Connection) -> None:
-        """Add columns introduced after a DB file was first created."""
-        cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
-        added = {
-            "priority": "TEXT NOT NULL DEFAULT 'MEDIUM'",
-            "artifacts": "TEXT NOT NULL DEFAULT '[]'",
-            "lease_id": "TEXT",
-            "lease_expires_at": "TEXT",
-            "lease_expired_count": "INTEGER NOT NULL DEFAULT 0",
-            "reviewer": "TEXT",
-            "review_notes": "TEXT NOT NULL DEFAULT ''",
-            "review_rejected_count": "INTEGER NOT NULL DEFAULT 0",
-            "project_id": "TEXT",
-        }
-        for name, ddl in added.items():
-            if name not in cols:
-                conn.execute(f"ALTER TABLE tasks ADD COLUMN {name} {ddl}")
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_tasks_lease ON tasks(status, lease_expires_at)"
-        )
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, status)")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(

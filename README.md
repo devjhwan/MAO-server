@@ -13,7 +13,28 @@ python -m venv .venv
 ```
 
 환경 변수: `MAO_DB_PATH`(기본 `data/mao.db`), `MAO_HOST`, `MAO_PORT`, `MAO_LEASE_SWEEP_SECONDS`(기본 5), `MAO_REVIEW_MAX_REJECTIONS`(기본 3, 0이면 끔), `MAO_ESCALATION_ASSIGNEE`(기본 `human`).
-DB는 SQLite 파일이며 별도 DB 서버가 필요 없다.
+DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 스키마 마이그레이션은 없다: 스키마가 바뀌면 DB 파일을 지우고 새로 만든다.
+
+### 코드 구조
+
+```
+app/
+  main.py            앱 생성, 에러 응답, lease 정리 백그라운드 작업
+  config.py          포트·경로·필드 제한값
+  fields.py          검증되는 필드 타입 (바이트 제한, 한 줄, 절대경로 ...)
+  models.py          API 요청/응답 모델
+  db.py              SQLite 스키마, 트랜잭션
+  api/               HTTP 라우트 (deps.py: 트랜잭션·X-Actor, tasks.py, projects.py)
+  service/           도메인 로직
+    common.py        상태 상수, 시계, 공용 헬퍼
+    queries.py       조회 (실효 priority, 보드, 이력)
+    graph.py         행 쓰기, 의존성 검증, WAITING/PAUSED 규칙
+    projects.py      프로젝트
+    tasks.py         태스크 생성·수정·삭제
+    workflow.py      상태 전이, 리뷰, 차단기, claim, lease
+mao_mcp/             MCP 래퍼 (server.py 등록, worker.py, orchestrator.py, client.py, fmt.py)
+tests/               pytest (helpers.py: 공용 HTTP 헬퍼, conftest.py: fixture)
+```
 
 ### Docker
 
@@ -163,7 +184,7 @@ WAITING·PAUSED로 직접 바꾸려 하면 `INVALID_TRANSITION`, 이 상태에�
 - 계기: 생성, `depends` 수정, 의존 대상이 DONE이 되거나 DONE에서 벗어날 때(reopen)
 - DONE·REVIEW 태스크는 의존 대상이 reopen되거나 `depends`가 바뀌어도 그대로 둔다(작업은 끝났으므로). 다시 해야 하면 명시적으로 reopen·반려한다.
 - 반대로 REVIEW는 DONE이 **아니다**. REVIEW 태스크를 기다리는 태스크는 승인될 때까지 WAITING에 머문다.
-- 서버 시작 시 전체 태스크에 대해 규칙을 다시 맞춘다. 예전 `BLOCKED` 값은 IN_PROGRESS에서 왔으면 PAUSED, 아니면 WAITING으로 바뀐다.
+- 서버 시작 시 전체 태스크에 대해 규칙을 다시 맞춘다.
 
 ### claim-next
 

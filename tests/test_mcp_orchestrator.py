@@ -5,15 +5,9 @@ import pytest
 
 from mao_mcp.client import MaoClient, MaoError
 from mao_mcp.config import ConfigError, Settings
-from mao_mcp.core import OrchestratorCore, ToolFailure
+from mao_mcp.common import ToolFailure
+from mao_mcp.orchestrator import OrchestratorCore
 from mao_mcp.server import ORCHESTRATOR_TOOLS, WORKER_TOOLS, ToolError, build_server
-
-
-@pytest.fixture
-def orch(server_url):
-    o = OrchestratorCore(Settings(url=server_url, role="orchestrator", actor="boss"))
-    yield o
-    o.close()
 
 
 def test_create_list_board(orch):
