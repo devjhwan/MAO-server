@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     artifacts           TEXT NOT NULL DEFAULT '[]',  -- JSON array of result locations
     reviewer            TEXT,
     review_notes        TEXT NOT NULL DEFAULT '',
+    review_rejected_count INTEGER NOT NULL DEFAULT 0,
     lease_id            TEXT,
     lease_expires_at    TEXT,
     lease_expired_count INTEGER NOT NULL DEFAULT 0,
@@ -79,6 +80,7 @@ class Database:
             "lease_expired_count": "INTEGER NOT NULL DEFAULT 0",
             "reviewer": "TEXT",
             "review_notes": "TEXT NOT NULL DEFAULT ''",
+            "review_rejected_count": "INTEGER NOT NULL DEFAULT 0",
         }
         for name, ddl in added.items():
             if name not in cols:

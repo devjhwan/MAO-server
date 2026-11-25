@@ -179,3 +179,13 @@ def test_orchestrator_review_controls(orch):
 
     orch.update_task("TK-0002", reviewer="qa")
     assert '"reviewer": "qa"' in orch.get_task("TK-0002")
+
+
+def test_rejected_count_in_task_lines(orch):
+    orch.create_task("write parser", "coder", reviewer="reviewer")
+    assert "rejected" not in orch.list_tasks()
+    orch.change_status("TK-0001", "IN_PROGRESS")
+    orch.change_status("TK-0001", "DONE")
+    orch.change_status("TK-0001", "TODO", review_notes="needs tests")
+    assert orch.list_tasks() == "TK-0001 TODO [MEDIUM] coder: write parser (rejected 1x)"
+    assert "coder: write parser (rejected 1x)" in orch.get_board()

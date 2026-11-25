@@ -512,3 +512,18 @@ def test_review_lease_heartbeat_and_loss(api, make_worker, clock):
     with pytest.raises(ToolFailure) as e:
         rv.current_task()
     assert e.value.code == "LEASE_LOST"
+
+
+def test_rejected_count_shown_to_coder_after_rejection(api, make_worker):
+    coder_to_review(api, make_worker)
+    first_view = task_json(make_worker("reviewer").claim_next())
+    assert "review_rejected_count" not in first_view  # hidden while zero
+
+
+def test_rejected_count_visible_after_request_changes(api, make_worker):
+    coder_to_review(api, make_worker)
+    rv = make_worker("reviewer")
+    rv.claim_next()
+    rv.request_changes("x.py:1: bug -> fix")
+    view = task_json(make_worker("coder").claim_next())
+    assert view["review_rejected_count"] == 1

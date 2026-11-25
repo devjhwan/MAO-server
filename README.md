@@ -39,6 +39,7 @@ docker compose down -v           # 데이터(볼륨)까지 삭제
 | `assignee` | **필수**. 워커(에이전트 이름 또는 역할), ≤64B. 비울 수 없음 |
 | `reviewer` | 리뷰할 역할(≤64B). 있으면 complete가 DONE 대신 **REVIEW**로 간다. `null`이면 리뷰 없음 (아래 "리뷰 단계") |
 | `review_notes` | **읽기 전용**. 마지막 반려 사유(≤600B). 반려 시 설정, 승인 시 비워짐 |
+| `review_rejected_count` | **읽기 전용**. 리뷰에서 반려된 누적 횟수. 승인·reopen해도 초기화되지 않음 |
 | `goal` | 필수, 한 줄, ≤150B |
 | `context` | ≤600B |
 | `input_files` | 절대경로 리스트 |
@@ -235,7 +236,7 @@ orchestrator (`MAO_ROLE=orchestrator`, lease 없음):
 `change_status(task_id, to, assignee=None, expected_version=None, review_notes=None)`(lease_id 없이 reopen·재배정·release·승인·반려), `events(after=None, limit=50)`.
 `update_task`는 `null`을 "변경 없음"으로 취급하므로 reviewer를 지우려면 HTTP `PATCH {"reviewer": null}`을 쓴다.
 
-결과는 컨텍스트를 아끼도록 짧게 준다. 목록·보드는 한 줄씩 `TK-0003 [HIGH] coder: goal`(물려받은 priority는 `[HIGH via TK-0007]`), `events`는 마지막 줄에 다음 폴링용 `next: events(after=N)`.
+결과는 컨텍스트를 아끼도록 짧게 준다. 목록·보드는 한 줄씩 `TK-0003 [HIGH] coder: goal`(물려받은 priority는 `[HIGH via TK-0007]`, 반려된 적 있으면 끝에 `(rejected 2x)`), 워커 화면에는 반려된 적 있을 때만 `review_notes`·`review_rejected_count`가 나온다, `events`는 마지막 줄에 다음 폴링용 `next: events(after=N)`.
 
 ### lease 처리
 

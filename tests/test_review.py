@@ -309,3 +309,39 @@ def test_cannot_add_blocker_to_review_task(client):
     assert r.status_code == 409
     assert r.json()["error"]["code"] == "DEPENDENT_IN_REVIEW"
     assert client.get("/tasks").json()[-1]["id"] == "TK-0001"  # nothing created
+
+
+# ---------- rejection count ----------
+
+def reject(client, notes="fix it"):
+    rv = claim(client, "reviewer").json()
+    r = status(client, "TK-0001", "TODO", lease_id=rv["lease_id"], review_notes=notes)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_rejected_count_starts_at_zero(client):
+    assert make(client, reviewer="reviewer")["review_rejected_count"] == 0
+
+
+def test_rejected_count_increments_per_rejection_and_is_never_reset(client):
+    make(client, reviewer="reviewer")
+    to_review(client)
+    assert reject(client)["review_rejected_count"] == 1
+    to_review(client)
+    assert reject(client)["review_rejected_count"] == 2
+    ev = history(client, "TK-0001")[-1]
+    assert ev["changes"]["review_rejected_count"] == [1, 2]
+
+    to_review(client)
+    rv = claim(client, "reviewer").json()
+    done = status(client, "TK-0001", "DONE", lease_id=rv["lease_id"]).json()
+    assert done["review_rejected_count"] == 2  # approval keeps it
+    assert status(client, "TK-0001", "TODO").json()["review_rejected_count"] == 2  # reopen too
+
+
+def test_release_review_does_not_count(client):
+    make(client, reviewer="reviewer")
+    to_review(client)
+    rv = claim(client, "reviewer").json()
+    assert status(client, "TK-0001", "REVIEW", lease_id=rv["lease_id"]).json()["review_rejected_count"] == 0

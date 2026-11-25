@@ -8,8 +8,9 @@ STATUSES = ("WAITING", "TODO", "IN_PROGRESS", "REVIEW", "PAUSED", "DONE")
 # Fields an agent needs to do the work. lease_id is never shown to the LLM.
 WORKER_FIELDS = (
     "id", "status", "priority", "goal", "context", "input_files", "constraints",
-    "acceptance_criteria", "depends", "artifacts", "review_notes",
+    "acceptance_criteria", "depends", "artifacts", "review_notes", "review_rejected_count",
 )
+SHOWN_IF_SET = ("review_notes", "review_rejected_count")  # only after a rejection
 HIDDEN_FIELDS = ("lease_id",)
 
 
@@ -21,7 +22,8 @@ def priority_tag(t: dict[str, Any]) -> str:
 
 def task_line(t: dict[str, Any], with_status: bool = False) -> str:
     status = f" {t['status']}" if with_status else ""
-    return f"{t['id']}{status} {priority_tag(t)} {t.get('assignee')}: {t['goal']}"
+    rejected = f" (rejected {n}x)" if (n := t.get("review_rejected_count")) else ""
+    return f"{t['id']}{status} {priority_tag(t)} {t.get('assignee')}: {t['goal']}{rejected}"
 
 
 DEPENDENCY_FIELDS = ("id", "status", "assignee", "goal", "artifacts")
@@ -36,8 +38,8 @@ def worker_task(t: dict[str, Any], depends_results: list[dict[str, Any]] | None 
     (e.g. a reviewer needs the branch in the coder task's artifacts)."""
     view: dict[str, Any] = {}
     for k in WORKER_FIELDS:
-        if k == "review_notes" and not t.get(k):
-            continue  # only shown after a rejection
+        if k in SHOWN_IF_SET and not t.get(k):
+            continue
         if k == "priority":
             view[k] = t.get("effective_priority") or t.get("priority")
             if t.get("effective_priority_from"):

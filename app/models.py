@@ -229,6 +229,7 @@ class Task(BaseModel):
     assignee: str | None  # always set for tasks created by this version; null only in legacy rows
     reviewer: str | None  # role that reviews the work; null = complete goes straight to DONE
     review_notes: str  # feedback from the last rejection (REVIEW -> TODO); cleared on approval
+    review_rejected_count: int  # times a review sent this task back (never reset)
     goal: str
     context: str
     input_files: list[str]

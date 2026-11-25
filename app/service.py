@@ -712,6 +712,7 @@ def change_status(
         values.update(_new_lease(req.lease_seconds))
     if rejecting:
         values["review_notes"] = req.review_notes
+        values["review_rejected_count"] = task["review_rejected_count"] + 1
     elif src is REVIEW and final is DONE:
         values["review_notes"] = ""
     if req.artifacts is not None:
