@@ -41,8 +41,3 @@ LEASE_SWEEP_SECONDS = float(os.environ.get("MAO_LEASE_SWEEP_SECONDS", "5"))
 # adds an escalation task that the rejected task waits for. 0 disables it.
 REVIEW_MAX_REJECTIONS = int(os.environ.get("MAO_REVIEW_MAX_REJECTIONS", "3"))
 ESCALATION_ASSIGNEE = os.environ.get("MAO_ESCALATION_ASSIGNEE", "human")
-
-# Dispatcher (launcher process that starts workers): it reports every few seconds;
-# without a report for this long it is shown as not alive.
-DISPATCHER_STALE_SECONDS = 30
-DISPATCHER_MAX_WORKERS_LISTED = 50

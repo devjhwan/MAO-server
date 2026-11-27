@@ -1,5 +1,5 @@
-# The MAO board. Agent teams (Multi-Agent-Orchestration checkouts) join the `mao` network
-# and reach it at http://mao-server:8000. Keep the project name so the mao-data volume carries over.
+# The MAO board. Agent teams (Claude sessions on this host) reach it at http://127.0.0.1:8000.
+# Keep the project name so the mao-data volume carries over.
 name: mao-server
 
 services:
@@ -12,12 +12,7 @@ services:
       - "127.0.0.1:${MAO_PORT:-8000}:8000"
     volumes:
       - mao-data:/data
-    networks: [mao]
     restart: unless-stopped
-
-networks:
-  mao:
-    name: mao
 
 volumes:
   mao-data:

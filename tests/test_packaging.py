@@ -16,7 +16,7 @@ def test_dockerfile_copies_existing_paths_and_deps_match():
         assert f'"{dep}"' in dockerfile, dep
 
 
-def test_compose_publishes_the_shared_network():
+def test_compose_keeps_the_volume_and_loopback_port():
     compose = (REPO / "docker-compose.yml").read_text(encoding="utf-8")
     assert "name: mao-server" in compose and "- mao-data:/data" in compose
-    assert "networks:\n  mao:\n    name: mao\n" in compose
+    assert '"127.0.0.1:${MAO_PORT:-8000}:8000"' in compose

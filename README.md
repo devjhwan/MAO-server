@@ -1,26 +1,25 @@
 # MAO 보드 서버
 
 멀티 에이전트 오케스트레이션용 태스크 보드 서버 (FastAPI + SQLite).
-인증 없이 호스트 루프백(`127.0.0.1`)과 Docker 네트워크 `mao`에서만 동작한다.
+인증 없이 호스트 루프백(`127.0.0.1`)에서만 동작한다.
 
-보드 하나를 여러 에이전트 팀이 함께 쓴다. 에이전트 쪽(오케스트레이터, 디스패처, 워커, MCP 래퍼 `mao_mcp`)은 [Multi-Agent-Orchestration](https://github.com/devjhwan/Multi-Agent-Orchestration) 저장소에 있고, 체크아웃 하나가 팀 하나다.
+보드 하나를 여러 에이전트 팀이 함께 쓴다. 에이전트 쪽(오케스트레이터, coder·reviewer 서브에이전트, MCP 래퍼 `mao_mcp`)은 [Multi-Agent-Orchestration](https://github.com/devjhwan/Multi-Agent-Orchestration) 저장소에 있다. 오케스트레이터 세션 하나가 팀 하나이고, 태스크를 claim하면 그 세션이 살아 있는 동안 lease를 쥔다.
 
 ```
-MAO-server (이 저장소)          mao 네트워크              Multi-Agent-Orchestration (팀마다 하나)
-mao-server ── /data (SQLite) ◀── http://mao-server:8000 ──  mao-agent (팀 A), mao-agent-b (팀 B) ...
-   └─ 127.0.0.1:8000 (호스트)
+MAO-server (이 저장소, Docker)                 Multi-Agent-Orchestration (호스트의 Claude 세션)
+mao-server ── /data (SQLite) ◀── 127.0.0.1:8000 ── 오케스트레이터 (팀 A) ─▶ coder·reviewer 서브에이전트
+                                              └── 오케스트레이터 (팀 B) ...
 ```
 
 ## 실행
 
 ```powershell
-docker compose up -d --build     # 보드 + mao 네트워크. http://127.0.0.1:8000, API 문서: /docs
+docker compose up -d --build     # http://127.0.0.1:8000, API 문서: /docs
 docker compose logs -f
-docker compose down              # 데이터 유지 (에이전트 팀이 mao 네트워크에 붙어 있으면 먼저 내린다)
+docker compose down              # 데이터 유지
 docker compose down -v           # 데이터(볼륨)까지 삭제
 ```
 
-- 에이전트 팀보다 먼저 띄운다. 팀의 compose는 외부 네트워크 `mao`에 붙고, 없으면 시작하지 못한다.
 - 호스트의 `127.0.0.1`에만 포트를 연다 (인증이 없으므로 외부 노출 금지). 포트 변경: `$env:MAO_PORT=9000; docker compose up -d`
 - DB는 named volume `mao-data`(컨테이너 `/data/mao.db`)에 저장되어 재시작·재빌드 후에도 유지된다. compose 프로젝트 이름을 `mao-server`로 고정해 예전 볼륨을 그대로 쓴다.
 
@@ -44,7 +43,7 @@ board/
   fields.py          검증되는 필드 타입 (바이트 제한, 한 줄, 절대경로 ...)
   models.py          API 요청/응답 모델
   db.py              SQLite 스키마, 트랜잭션
-  api/               HTTP 라우트 (deps.py: 트랜잭션·X-Actor, tasks.py, projects.py, dispatcher.py)
+  api/               HTTP 라우트 (deps.py: 트랜잭션·X-Actor, tasks.py, projects.py)
   service/           도메인 로직
     common.py        상태 상수, 시계, 공용 헬퍼
     queries.py       조회 (실효 priority, 보드, 이력)
@@ -54,7 +53,7 @@ board/
     workflow.py      상태 전이, 리뷰, 차단기, claim, lease
 tests/               pytest (helpers.py: 공용 HTTP 헬퍼, board_fixtures.py: fixture)
 Dockerfile           보드 이미지 (board만 담는다)
-docker-compose.yml   mao-server + 공유 네트워크 mao
+docker-compose.yml   mao-server (127.0.0.1:8000, mao-data 볼륨)
 ```
 
 ### API 호환성
@@ -258,20 +257,6 @@ coder와 reviewer가 끝없이 주고받지 않도록, 반려가 `MAO_REVIEW_MAX
 - 에스컬레이션을 처리하는 쪽(오케스트레이터·사람)이 원인에 맞게 고른다: 스펙·수용 기준 보강(`update_task`), 쪼개기, 다른 역할로 재배정, 리뷰를 무시하고 승인. 그 뒤 에스컬레이션 태스크를 DONE으로.
 - 지금 결과물을 그대로 인정하는 경우: 에스컬레이션을 DONE으로 → 원래 태스크를 재제출(`TODO → REVIEW`) → 승인(`REVIEW → DONE`). 워커를 다시 돌리지 않는다. 재제출만 하고 승인하지 않으면 reviewer가 다시 본다.
 - `MAO_ESCALATION_ASSIGNEE`는 claim하는 워커가 아니어도 된다(`human`이면 오케스트레이터가 보드에서 보고 사용자에게 전달).
-
-### 디스패처 스위치
-
-워커를 자동으로 띄우는 디스패처(Multi-Agent-Orchestration의 `agent/launcher/dispatch.py`, `mao dispatch`)의 켜짐/꺼짐 스위치와 마지막 보고. 한 행만 있다.
-
-| Method | Path | 설명 |
-|---|---|---|
-| GET | `/dispatcher` | `{enabled, alive, last_seen, updated_at, updated_by, workers}` |
-| PUT | `/dispatcher` | `{"enabled": bool}`. 스위치 변경(`X-Actor`가 `updated_by`로 기록) |
-| POST | `/dispatcher/heartbeat` | 디스패처가 몇 초마다 보냄: `{"workers": [{instance, project_id, role, pid, started}]}` → 현재 상태(스위치 포함) |
-
-- 기본은 꺼짐. 서버를 재시작해도 스위치는 유지된다.
-- `alive`: 마지막 보고가 `DISPATCHER_STALE_SECONDS`(30초) 이내. 아니면 `workers`는 빈 목록으로 보인다.
-- 서버는 워커를 직접 띄우지 않는다. 스위치를 보고 띄우는 것은 디스패처다.
 
 ### 이력 이벤트
 
