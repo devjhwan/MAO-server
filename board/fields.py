@@ -6,7 +6,7 @@ from typing import Annotated, Any, Callable
 
 from pydantic import AfterValidator, Field
 
-from app import config
+from board import config
 
 
 def utf8_len(s: str) -> int:

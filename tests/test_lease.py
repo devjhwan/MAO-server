@@ -6,9 +6,9 @@ from datetime import timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config
-from app.service import common
-from app.main import create_app
+from board import config
+from board.service import common
+from board.main import create_app
 from helpers import history, make, parse, status
 
 

@@ -1,12 +1,9 @@
-"""Projects: registry, task scoping, project-aware claims, wrapper tools."""
+"""Projects: registry, task scoping, project-aware claims."""
 
 import json
 
 import pytest
 
-from mao_mcp.config import Settings
-from mao_mcp.common import ToolFailure
-from mao_mcp.worker import WorkerCore
 from helpers import error
 
 APP = {
@@ -176,7 +173,7 @@ def test_review_claim_is_scoped_to_project(client):
 def test_project_survives_restart(tmp_path):
     from fastapi.testclient import TestClient
 
-    from app.main import create_app
+    from board.main import create_app
 
     with TestClient(create_app(tmp_path / "db.sqlite")) as c:
         project(c)
@@ -187,72 +184,3 @@ def test_project_survives_restart(tmp_path):
 
 
 # ---------- wrapper ----------
-
-
-def test_orchestrator_project_tools(orch):
-    assert orch.list_projects() == "(no projects)"
-    out = orch.create_project("calc", "Calculator", "C:/work/calc", context="math", setup=["pip install pytest"])
-    assert out == "Created project calc: Calculator (C:/work/calc)"
-    assert orch.list_projects() == "calc: Calculator (C:/work/calc)"
-    assert json.loads(orch.get_project("calc"))["setup"] == ["pip install pytest"]
-    assert orch.update_project("calc", test_command="pytest") == "Updated project calc: Calculator (C:/work/calc) (version 2)"
-    with pytest.raises(ToolFailure, match="no fields"):
-        orch.update_project("calc")
-    with pytest.raises(ToolFailure, match="not updatable: id"):
-        orch.update_project("calc", id="x")
-    with pytest.raises(ToolFailure, match="PROJECT_EXISTS"):
-        orch.create_project("calc", "Again", "C:/x")
-
-
-def test_orchestrator_tasks_with_project(orch):
-    orch.create_project("calc", "Calculator", "C:/work/calc")
-    orch.create_project("web", "Web", "/srv/web")
-    assert orch.create_task("add multiply", "coder", project_id="calc") == \
-        "Created TK-0001 <calc> TODO [MEDIUM] coder: add multiply"
-    orch.create_task("add page", "coder", project_id="web")
-    assert orch.list_tasks(project_id="web") == "TK-0002 <web> TODO [MEDIUM] coder: add page"
-    board = orch.get_board(project_id="calc")
-    assert "TODO (1)" in board and "TK-0002" not in board
-    with pytest.raises(ToolFailure, match="UNKNOWN_PROJECT"):
-        orch.create_task("x", "coder", project_id="nope")
-
-
-def test_worker_claims_its_project_and_sees_context(server_url, orch):
-    orch.create_project("calc", **{k: v for k, v in APP.items() if k != "id"})
-    orch.create_project("web", "Web", "/srv/web")
-    orch.create_task("web work", "coder", project_id="web")
-    orch.create_task("calc work", "coder", project_id="calc")
-    s = Settings(url=server_url, role="worker", assignee="coder", project="calc", actor="coder-1")
-    w = WorkerCore(s, heartbeat_interval=1000.0)
-    try:
-        out = w.claim_next()
-        assert out.startswith("Claimed TK-0002.")
-        view = json.loads(out.split("\n", 1)[1])
-        assert view["project"] == {k: v for k, v in APP.items()}
-        assert "version" not in view["project"]
-        assert json.loads(w.current_task())["project"]["test_command"] == APP["test_command"]
-        w.release("test")
-        w2 = WorkerCore(Settings(url=server_url, role="worker", assignee="coder", project="calc"), heartbeat_interval=1000.0)
-        try:
-            w2.claim_next()
-            w2.complete(["/b"])
-            assert w2.claim_next() == "No task available for assignee 'coder' in project 'calc'."
-        finally:
-            w2.close()
-    finally:
-        w.close()
-
-
-def test_worker_view_without_project_has_no_project_block(server_url, orch):
-    orch.create_task("loose", "coder")
-    w = WorkerCore(Settings(url=server_url, role="worker", assignee="coder"), heartbeat_interval=1000.0)
-    try:
-        assert "project" not in json.loads(w.claim_next().split("\n", 1)[1])
-    finally:
-        w.close()
-
-
-def test_settings_read_mao_project():
-    s = Settings.from_env({"MAO_ROLE": "worker", "MAO_ASSIGNEE": "coder", "MAO_PROJECT": "calc"})
-    assert s.project == "calc"
-    assert Settings.from_env({"MAO_ROLE": "worker", "MAO_ASSIGNEE": "coder"}).project is None

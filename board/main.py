@@ -7,10 +7,10 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from app import config, service
-from app.api import dispatcher, projects, tasks
-from app.db import Database
-from app.errors import ApiError
+from board import config, service
+from board.api import dispatcher, projects, tasks
+from board.db import Database
+from board.errors import ApiError
 
 _LOC_PREFIXES = {"body", "query", "path"}
 log = logging.getLogger("mao")

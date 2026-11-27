@@ -5,9 +5,9 @@ from typing import Annotated, Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app import config
+from board import config
 
-from app.fields import (
+from board.fields import (
     AcceptanceCriteria, Artifacts, Assignee, Branch, Constraints, Context, Conventions, Depends, Goal,
     InputFiles, LeaseSeconds, ProjectContext, ProjectId, ProjectName, RepoPath, ReviewNotes,
     SetupCommands, TestCommand,

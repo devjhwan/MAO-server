@@ -2,7 +2,7 @@
 
 import pytest
 
-from app import config
+from board import config
 
 WORKER = {"instance": "coder-a1", "project_id": "calc", "role": "coder", "pid": 12, "started": "2026-01-01T00:00:00"}
 
@@ -58,7 +58,7 @@ def test_heartbeat_list_limit(client):
 def test_switch_survives_restart(tmp_path):
     from fastapi.testclient import TestClient
 
-    from app.main import create_app
+    from board.main import create_app
 
     with TestClient(create_app(tmp_path / "d.db")) as c:
         c.put("/dispatcher", json={"enabled": True})
@@ -67,19 +67,3 @@ def test_switch_survives_restart(tmp_path):
 
 
 # ---------- orchestrator tools ----------
-
-def test_orchestrator_dispatcher_tools(orch):
-    out = orch.get_dispatcher()
-    assert out.splitlines()[0] == "Dispatcher switch: OFF; process: NOT RUNNING (no dispatcher process reporting)"
-    assert "workers running: 0" in out
-    out = orch.set_dispatcher(True)
-    assert out.startswith("Dispatcher switch: ON;") and "by boss" in out
-
-
-def test_orchestrator_sees_running_workers(orch, server_url):
-    import httpx
-
-    httpx.post(f"{server_url}/dispatcher/heartbeat", json={"workers": [WORKER]})
-    out = orch.get_dispatcher()
-    assert "process: running" in out and "workers running: 1" in out
-    assert "  coder-a1 <calc> coder (pid 12)" in out

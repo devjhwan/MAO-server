@@ -4,14 +4,14 @@ import sqlite3
 from enum import Enum
 from typing import Any
 
-from app.errors import ApiError
-from app.models import TaskCreate, TaskPatch
-from app.service.common import JSON_FIELDS, TASK_FIELDS, TODO, WAITING, check_version, dumps, now, ph, record
-from app.service.graph import (
+from board.errors import ApiError
+from board.models import TaskCreate, TaskPatch
+from board.service.common import JSON_FIELDS, TASK_FIELDS, TODO, WAITING, check_version, dumps, now, ph, record
+from board.service.graph import (
     check_same_project, pending_deps, sync_waiting, update, validate_dependents, validate_depends, write_depends,
 )
-from app.service.projects import require_project
-from app.service.queries import get_task, load
+from board.service.projects import require_project
+from board.service.queries import get_task, load
 
 
 def _resolve_project(conn: sqlite3.Connection, body: TaskCreate) -> str | None:

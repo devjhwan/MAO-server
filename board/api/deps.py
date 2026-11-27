@@ -6,8 +6,8 @@ from typing import Annotated, Iterator
 
 from fastapi import Depends, Header, Request
 
-from app import service
-from app.errors import ApiError
+from board import service
+from board.errors import ApiError
 
 
 @contextmanager

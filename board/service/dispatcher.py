@@ -6,10 +6,10 @@ import sqlite3
 from datetime import datetime, timedelta
 from typing import Any
 
-from app import config
-from app.models import DispatcherHeartbeat, DispatcherUpdate
-from app.service import common
-from app.service.common import dumps, now
+from board import config
+from board.models import DispatcherHeartbeat, DispatcherUpdate
+from board.service import common
+from board.service.common import dumps, now
 
 
 def get_dispatcher(conn: sqlite3.Connection) -> dict[str, Any]:

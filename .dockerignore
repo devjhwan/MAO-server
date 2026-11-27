@@ -1,8 +1,4 @@
-.git
-.venv
-data
-tests
+# Send only the board.
+*
+!board
 **/__pycache__
-*.egg-info
-build
-.pytest_cache

@@ -1,6 +1,6 @@
 """Review stage: IN_PROGRESS -> REVIEW -> DONE / back to TODO."""
 
-from app import config
+from board import config
 from helpers import claim, get, history, status
 from helpers import make as _make
 

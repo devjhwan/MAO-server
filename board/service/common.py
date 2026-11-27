@@ -6,9 +6,9 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from app import config
-from app.errors import ApiError
-from app.models import Priority, Status
+from board import config
+from board.errors import ApiError
+from board.models import Priority, Status
 
 WAITING, TODO, IN_PROGRESS, REVIEW, PAUSED, DONE = (
     Status.WAITING, Status.TODO, Status.IN_PROGRESS, Status.REVIEW, Status.PAUSED, Status.DONE,

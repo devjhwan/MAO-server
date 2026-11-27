@@ -4,9 +4,9 @@ import json
 import sqlite3
 from typing import Any
 
-from app.errors import ApiError
-from app.models import Priority, Status
-from app.service.common import DONE, JSON_FIELDS, PRIORITIES, PRIORITY_RANK, ph
+from board.errors import ApiError
+from board.models import Priority, Status
+from board.service.common import DONE, JSON_FIELDS, PRIORITIES, PRIORITY_RANK, ph
 
 
 def effective_priorities(conn: sqlite3.Connection) -> dict[str, tuple[int, str | None]]:

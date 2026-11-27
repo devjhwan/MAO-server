@@ -10,14 +10,14 @@ never touched (the work is finished), but REVIEW is not DONE for dependents.
 import sqlite3
 from typing import Any
 
-from app import config
-from app.errors import ApiError
-from app.models import Status
-from app.service.common import (
+from board import config
+from board.errors import ApiError
+from board.models import Status
+from board.service.common import (
     AUTOMATIC, DONE, IN_PROGRESS, JSON_FIELDS, PAUSED, REVIEW, STARTED, TODO, WAITING,
     dumps, ph, record, set_columns,
 )
-from app.service.queries import load
+from board.service.queries import load
 
 
 def write_depends(conn: sqlite3.Connection, task_id: str, depends: list[str]) -> None:

@@ -9,12 +9,12 @@ workflow  status changes, review stage, breaker, claims, leases
 dispatcher  on/off switch and heartbeat of the worker dispatcher
 """
 
-from app.service.dispatcher import dispatcher_heartbeat, get_dispatcher, set_dispatcher
-from app.service.graph import reconcile
-from app.service.projects import create_project, delete_project, get_project, list_projects, update_project
-from app.service.queries import board, get_task, list_events, list_tasks, task_history
-from app.service.tasks import create_task, delete_task, update_task
-from app.service.workflow import change_status, claim_next, expire_leases, heartbeat
+from board.service.dispatcher import dispatcher_heartbeat, get_dispatcher, set_dispatcher
+from board.service.graph import reconcile
+from board.service.projects import create_project, delete_project, get_project, list_projects, update_project
+from board.service.queries import board, get_task, list_events, list_tasks, task_history
+from board.service.tasks import create_task, delete_task, update_task
+from board.service.workflow import change_status, claim_next, expire_leases, heartbeat
 
 __all__ = [
     "board", "change_status", "dispatcher_heartbeat", "get_dispatcher", "set_dispatcher", "claim_next", "create_project", "create_task", "delete_project",

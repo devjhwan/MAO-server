@@ -9,17 +9,17 @@ A TODO task that already has artifacts can be resubmitted (TODO -> REVIEW).
 import sqlite3
 from typing import Any
 
-from app import config
-from app.errors import ApiError
-from app.models import ClaimRequest, HeartbeatRequest, Status, StatusChange, TaskCreate
-from app.service.common import (
+from board import config
+from board.errors import ApiError
+from board.models import ClaimRequest, HeartbeatRequest, Status, StatusChange, TaskCreate
+from board.service.common import (
     AUTOMATIC, DONE, IN_PROGRESS, LEASED, PAUSED, REVIEW, TODO, WAITING,
     check_version, lease_lost, new_lease, now, ph, truncate_bytes,
 )
-from app.service.graph import pending_deps, sync_dependents, update
-from app.service.projects import require_project
-from app.service.queries import effective_priorities, get_task, hydrate, load
-from app.service.tasks import create_task
+from board.service.graph import pending_deps, sync_dependents, update
+from board.service.projects import require_project
+from board.service.queries import effective_priorities, get_task, hydrate, load
+from board.service.tasks import create_task
 
 # Manual transitions. Entering WAITING/PAUSED is automatic only; a `to: TODO`
 # lands in WAITING instead when dependencies are unfinished, and `to: DONE` from

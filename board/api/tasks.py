@@ -2,9 +2,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query, Request, Response
 
-from app import service
-from app.api.deps import Actor, read, write
-from app.models import (
+from board import service
+from board.api.deps import Actor, read, write
+from board.models import (
     Board, ClaimRequest, Event, HeartbeatRequest, Lease, Priority, Status, StatusChange, Task, TaskCreate, TaskPatch,
 )
 

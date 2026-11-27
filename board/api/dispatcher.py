@@ -1,8 +1,8 @@
 from fastapi import APIRouter, Request
 
-from app import service
-from app.api.deps import Actor, read, write
-from app.models import Dispatcher, DispatcherHeartbeat, DispatcherUpdate
+from board import service
+from board.api.deps import Actor, read, write
+from board.models import Dispatcher, DispatcherHeartbeat, DispatcherUpdate
 
 router = APIRouter()
 

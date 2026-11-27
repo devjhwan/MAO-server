@@ -1,30 +1,50 @@
-# MAO-server
+# MAO 보드 서버
 
-멀티 에이전트 오케스트레이션용 로컬 태스크 보드 서버 (FastAPI + SQLite).
-인증 없이 `127.0.0.1`에서만 동작한다.
+멀티 에이전트 오케스트레이션용 태스크 보드 서버 (FastAPI + SQLite).
+인증 없이 호스트 루프백(`127.0.0.1`)과 Docker 네트워크 `mao`에서만 동작한다.
+
+보드 하나를 여러 에이전트 팀이 함께 쓴다. 에이전트 쪽(오케스트레이터, 디스패처, 워커, MCP 래퍼 `mao_mcp`)은 [Multi-Agent-Orchestration](https://github.com/devjhwan/Multi-Agent-Orchestration) 저장소에 있고, 체크아웃 하나가 팀 하나다.
+
+```
+MAO-server (이 저장소)          mao 네트워크              Multi-Agent-Orchestration (팀마다 하나)
+mao-server ── /data (SQLite) ◀── http://mao-server:8000 ──  mao-agent (팀 A), mao-agent-b (팀 B) ...
+   └─ 127.0.0.1:8000 (호스트)
+```
 
 ## 실행
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\python.exe -m app          # http://127.0.0.1:8000, API 문서: /docs
-.\.venv\Scripts\python.exe -m pytest       # 테스트
+docker compose up -d --build     # 보드 + mao 네트워크. http://127.0.0.1:8000, API 문서: /docs
+docker compose logs -f
+docker compose down              # 데이터 유지 (에이전트 팀이 mao 네트워크에 붙어 있으면 먼저 내린다)
+docker compose down -v           # 데이터(볼륨)까지 삭제
 ```
+
+- 에이전트 팀보다 먼저 띄운다. 팀의 compose는 외부 네트워크 `mao`에 붙고, 없으면 시작하지 못한다.
+- 호스트의 `127.0.0.1`에만 포트를 연다 (인증이 없으므로 외부 노출 금지). 포트 변경: `$env:MAO_PORT=9000; docker compose up -d`
+- DB는 named volume `mao-data`(컨테이너 `/data/mao.db`)에 저장되어 재시작·재빌드 후에도 유지된다. compose 프로젝트 이름을 `mao-server`로 고정해 예전 볼륨을 그대로 쓴다.
 
 환경 변수: `MAO_DB_PATH`(기본 `data/mao.db`), `MAO_HOST`, `MAO_PORT`, `MAO_LEASE_SWEEP_SECONDS`(기본 5), `MAO_REVIEW_MAX_REJECTIONS`(기본 3, 0이면 끔), `MAO_ESCALATION_ASSIGNEE`(기본 `human`).
 DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 스키마 마이그레이션은 없다: 스키마가 바뀌면 DB 파일을 지우고 새로 만든다.
 
+### 테스트
+
+```powershell
+python -m venv .venv
+.venv\Scripts\pip install -e .[dev]
+.venv\Scripts\python -m pytest
+```
+
 ### 코드 구조
 
 ```
-app/
+board/
   main.py            앱 생성, 에러 응답, lease 정리 백그라운드 작업
   config.py          포트·경로·필드 제한값
   fields.py          검증되는 필드 타입 (바이트 제한, 한 줄, 절대경로 ...)
   models.py          API 요청/응답 모델
   db.py              SQLite 스키마, 트랜잭션
-  api/               HTTP 라우트 (deps.py: 트랜잭션·X-Actor, tasks.py, projects.py)
+  api/               HTTP 라우트 (deps.py: 트랜잭션·X-Actor, tasks.py, projects.py, dispatcher.py)
   service/           도메인 로직
     common.py        상태 상수, 시계, 공용 헬퍼
     queries.py       조회 (실효 priority, 보드, 이력)
@@ -32,21 +52,14 @@ app/
     projects.py      프로젝트
     tasks.py         태스크 생성·수정·삭제
     workflow.py      상태 전이, 리뷰, 차단기, claim, lease
-mao_mcp/             MCP 래퍼 (server.py 등록, worker.py, orchestrator.py, client.py, fmt.py)
-tests/               pytest (helpers.py: 공용 HTTP 헬퍼, conftest.py: fixture)
+tests/               pytest (helpers.py: 공용 HTTP 헬퍼, board_fixtures.py: fixture)
+Dockerfile           보드 이미지 (board만 담는다)
+docker-compose.yml   mao-server + 공유 네트워크 mao
 ```
 
-### Docker
+### API 호환성
 
-```powershell
-docker compose up -d --build     # http://127.0.0.1:8000
-docker compose logs -f
-docker compose down              # 데이터 유지
-docker compose down -v           # 데이터(볼륨)까지 삭제
-```
-
-- 호스트의 `127.0.0.1`에만 포트를 연다 (인증이 없으므로 외부 노출 금지). 포트 변경: `$env:MAO_PORT=9000; docker compose up -d`
-- DB는 named volume `mao-data`(컨테이너 `/data/mao.db`)에 저장되어 재시작·재빌드 후에도 유지된다.
+에이전트 팀은 HTTP API만 쓴다. 엔드포인트·필드·에러 코드를 바꾸면 Multi-Agent-Orchestration의 `agent/mao_mcp/`(MCP 래퍼)와 `agent/launcher/board.py`를 함께 고치고, 그쪽 `tests/integration`을 이 체크아웃에 대고 돌린다. 여러 팀이 보드를 공유하므로, 필드는 지우기보다 추가하는 쪽으로 바꾼다.
 
 ## Project
 
@@ -96,7 +109,7 @@ docker compose down -v           # 데이터(볼륨)까지 삭제
 | `version` | 변경마다 +1, 낙관적 잠금용 |
 | `created_at`, `updated_at` | UTC ISO-8601 |
 
-바이트는 UTF-8 기준(한글 1자 = 3B). 제한값은 `app/config.py`에 있다. 정의되지 않은 필드는 422로 거부한다.
+바이트는 UTF-8 기준(한글 1자 = 3B). 제한값은 `board/config.py`에 있다. 정의되지 않은 필드는 422로 거부한다.
 
 의존성은 `depends` 한 방향만 저장하고 `dependents`는 조회 시 역으로 계산한다. 양쪽을 따로 저장하면 서로 어긋날 수 있기 때문이다.
 
@@ -248,7 +261,7 @@ coder와 reviewer가 끝없이 주고받지 않도록, 반려가 `MAO_REVIEW_MAX
 
 ### 디스패처 스위치
 
-워커를 자동으로 띄우는 디스패처(Multi-Agent-Orchestration의 `launcher dispatch`)의 켜짐/꺼짐 스위치와 마지막 보고. 한 행만 있다.
+워커를 자동으로 띄우는 디스패처(Multi-Agent-Orchestration의 `agent/launcher/dispatch.py`, `mao dispatch`)의 켜짐/꺼짐 스위치와 마지막 보고. 한 행만 있다.
 
 | Method | Path | 설명 |
 |---|---|---|
@@ -274,89 +287,7 @@ lease 정보는 `changes`가 아니라 `meta`(`lease_id`, `lease_expires_at`)에
 
 ## MCP 래퍼
 
-`mao_mcp/`는 이 HTTP API를 MCP 도구로 감싼 stdio 서버다 (`python -m mao_mcp`, 공식 `mcp` SDK).
-워커 하나 = Claude Code 세션 하나 = 프로세스 하나이고, 각 세션이 `.mcp.json`으로 래퍼를 자식 프로세스로 띄운다.
-`pip install -e .`로 설치된 venv의 python을 쓰면 어느 폴더의 세션에서도 `mao_mcp`를 import할 수 있다.
-
-### 환경 변수
-
-설정은 환경 변수로만 받는다 (LLM이 바꿀 수 없음).
-
-| 변수 | 기본값 | 설명 |
-|---|---|---|
-| `MAO_URL` | `http://127.0.0.1:8000` | 서버 주소 |
-| `MAO_ROLE` | `worker` | `worker` / `orchestrator`. 노출되는 도구가 달라진다 |
-| `MAO_ASSIGNEE` | — | worker는 **필수**. claim-next에 쓰는 고정 assignee (LLM이 고를 수 없음) |
-| `MAO_PROJECT` | — | worker의 프로젝트 ID. claim-next에 `project_id`로 붙는다. 없으면 프로젝트 없는 태스크만 받는다 |
-| `MAO_ACTOR` | assignee (없으면 role 이름) | 모든 요청의 `X-Actor`. 같은 역할 인스턴스를 구분하려면 `coder-1`처럼 지정 |
-| `MAO_LEASE_SECONDS` | `300` | lease 길이(10~86400). heartbeat는 이 값의 1/3마다 |
-| `MAO_TOKEN` | — | 있으면 `Authorization: Bearer`로 보냄 (서버는 아직 무시, 배포 대비) |
-
-### 도구
-
-worker (`MAO_ROLE=worker`, 프로세스당 한 번에 태스크 하나):
-
-| 도구 | 동작 |
-|---|---|
-| `claim_next()` | 고정 assignee(+`MAO_PROJECT`)로 `claim-next`. 작업(IN_PROGRESS) 또는 리뷰(REVIEW, "Claimed TK-xxxx for REVIEW")를 받는다. 태스크(id, status, goal, context, input_files, constraints, acceptance_criteria, depends, `depends_results`, artifacts, priority, 반려된 적 있으면 `review_notes`, 프로젝트가 있으면 `project`) 또는 "No task available". 이미 들고 있으면 새로 claim하지 않고 현재 태스크를 돌려준다 |
-| `current_task()` | 들고 있는 태스크를 서버에서 새로 조회(`depends_results` 포함), 없으면 `No task held.` |
-| `complete(artifacts=[])` | 작업: `to: DONE` + `lease_id` (+ `artifacts`, 비어 있으면 안 보냄). reviewer가 있으면 REVIEW가 된다. 리뷰: **승인**(DONE), 기존 artifacts 유지 |
-| `request_changes(notes)` | 리뷰 전용. **반려**: `to: TODO` + `review_notes`. 리뷰가 아닌 태스크면 `NOT_REVIEWING` 에러 |
-| `release(reason)` | 작업: `to: TODO`. 리뷰: `to: REVIEW`(리뷰 대기열에 남김). 서버에 코멘트 필드가 없으므로 `reason`은 도구 결과와 래퍼 로그(stderr)에만 남는다 |
-| `add_blocker(goal, assignee, context="", priority=None, acceptance_criteria=[])` | `dependents=[들고 있는 태스크]`로 선행 태스크 생성. 들고 있던 태스크는 서버가 PAUSED로 바꾸고 lease를 지우므로, 래퍼도 상태를 비우고 heartbeat를 멈춘다. 결과: "your task TK-xxxx is paused until TK-yyyy is done; stop working on it". 리뷰 중에는 `IN_REVIEW` 에러 |
-
-`project`: 태스크의 프로젝트 컨텍스트(`id`, `name`, `repo_path`, `default_branch`, `context`, `setup`, `test_command`, `conventions` 중 값이 있는 것). 프로세스당 프로젝트마다 한 번 조회해 캐시한다. 조회 실패는 `{"id", "error"}`로 표시한다.
-
-`depends_results`: `depends`의 각 태스크를 `GET /tasks/{id}`로 조회한 요약(`id`, `status`, `assignee`, `goal`, `artifacts`), `depends` 순서대로. 조회에 실패한 항목은 `{"id", "error": <code>}`로 표시하고 도구 자체는 실패하지 않는다. `depends`가 없으면 키가 없다.
-
-orchestrator (`MAO_ROLE=orchestrator`, lease 없음):
-`create_task(goal, assignee, project_id=None, ..., reviewer=None)`, `list_tasks(status, assignee, priority, reviewer, project_id)`, `get_task(task_id)`, `get_board(project_id=None)`, `task_history(task_id)`,
-`update_task(task_id, goal/priority/context/assignee/reviewer/input_files/constraints/depends/acceptance_criteria/artifacts, expected_version)`,
-`change_status(task_id, to, assignee=None, expected_version=None, review_notes=None)`(lease_id 없이 reopen·재배정·release·승인·반려·재제출), `events(after=None, limit=50)`,
-`list_projects()`, `get_project(project_id)`, `create_project(id, name, repo_path, default_branch, context, setup, test_command, conventions)`, `update_project(project_id, ..., expected_version)`,
-`get_dispatcher()`, `set_dispatcher(enabled)`.
-`update_task`는 `null`을 "변경 없음"으로 취급하므로 reviewer를 지우려면 HTTP `PATCH {"reviewer": null}`을 쓴다.
-
-결과는 컨텍스트를 아끼도록 짧게 준다. 목록·보드는 한 줄씩 `TK-0003 <calc> [HIGH] coder: goal`(`<calc>`는 프로젝트, 없으면 생략)(물려받은 priority는 `[HIGH via TK-0007]`, 반려된 적 있으면 끝에 `(rejected 2x)`), 워커 화면에는 반려된 적 있을 때만 `review_notes`·`review_rejected_count`가 나온다, `events`는 마지막 줄에 다음 폴링용 `next: events(after=N)`.
-
-### lease 처리
-
-- lease는 LLM이 아니라 래퍼가 소유한다. `lease_id`는 래퍼만 알고 모든 쓰기에 자동으로 붙이며, LLM에게 보여주는 결과에서는 빠진다.
-- 태스크를 들고 있는 동안 백그라운드 스레드가 `lease_seconds/3`마다 heartbeat를 보낸다.
-- 래퍼는 세션의 자식 프로세스라 세션이 죽으면 heartbeat도 멈추고 lease가 자연히 만료된다. 프로세스 수명 = 생존 신호.
-- heartbeat가 `409 LEASE_LOST`나 404를 받으면(또는 `complete`/`release`가 `LEASE_LOST`를 받으면, `current_task`가 회수를 발견하면) lease를 잃은 것으로 표시한다. 그 뒤 **모든** worker 도구는 `ERROR LEASE_LOST: Task TK-xxxx was reclaimed (lease lost). Stop working on it, discard partial work, do not complete it.`를 돌려준다. 이 상태는 프로세스가 끝날 때까지 유지된다(세션당 태스크 하나이므로 세션을 끝내면 된다).
-- 네트워크 오류·5xx로 heartbeat가 실패하면 lease를 버리지 않고 다음 주기에 다시 보낸다. 그동안 만료됐다면 다음 heartbeat가 `LEASE_LOST`를 받는다.
-
-### 에러
-
-서버 에러 본문은 도구 에러 결과(`isError`)로 바뀐다. 트레이스백은 보내지 않는다.
-
-```
-ERROR DEPENDENCIES_NOT_DONE: task is PAUSED; dependencies not done: TK-0001
-pending: TK-0001
-```
-
-`field`, `pending`, `status`(LEASE_LOST의 현재 상태)가 있으면 줄을 추가한다. 서버에 닿지 못하면 `ERROR UNREACHABLE`.
-
-### `.mcp.json` 예시
-
-`examples/mcp.worker.json`, `examples/mcp.orchestrator.json`을 각 세션의 작업 폴더에 `.mcp.json`으로 복사하고 `command`를 실제 venv 경로로 바꾼다.
-
-```json
-{
-  "mcpServers": {
-    "mao": {
-      "command": "C:/path/to/MAO-server/.venv/Scripts/python.exe",
-      "args": ["-m", "mao_mcp"],
-      "env": { "MAO_ROLE": "worker", "MAO_ASSIGNEE": "coder", "MAO_PROJECT": "calc", "MAO_ACTOR": "coder-1", "MAO_LEASE_SECONDS": "300" }
-    }
-  }
-}
-```
-
-orchestrator는 `"env": { "MAO_ROLE": "orchestrator", "MAO_ACTOR": "orchestrator" }`.
-
-참고: `mcp` SDK 2.x에서는 `FastMCP`가 `MCPServer`로 이름이 바뀌었다. 래퍼는 2.x의 `MCPServer`를 쓰고, 1.x면 `FastMCP`로 대체한다.
+이 API를 MCP 도구로 감싼 stdio 서버(`mao_mcp`)는 Multi-Agent-Orchestration의 `agent/mao_mcp/`에 있다. 도구·환경 변수·lease 처리는 그쪽 `agent/docs/mcp.md`.
 
 ## 다음 작업
 
@@ -367,7 +298,7 @@ orchestrator는 `"env": { "MAO_ROLE": "orchestrator", "MAO_ACTOR": "orchestrator
 - [x] assignee 필수화
 - [x] 작업 임대(lease/heartbeat), 결과물 위치(artifacts) (`tests/test_lease.py`)
 - [ ] 역할(worker) 등록과 assignee 검증
-- [x] MCP 서버 래핑 (`mao_mcp/`, `tests/test_mcp_*.py`)
+- [x] MCP 서버 래핑 (Multi-Agent-Orchestration `agent/mao_mcp/`)
 - [x] 프로젝트 등록과 프로젝트별 태스크·claim (`tests/test_projects.py`)
 - [ ] claim-next long-poll/SSE
 - [ ] 웹 보드 UI
