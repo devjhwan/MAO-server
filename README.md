@@ -58,7 +58,7 @@ docker-compose.yml   mao-server (127.0.0.1:8000, mao-data 볼륨)
 
 ### API 호환성
 
-에이전트 팀은 HTTP API만 쓴다. 엔드포인트·필드·에러 코드를 바꾸면 Multi-Agent-Orchestration의 `agent/mao_mcp/`(MCP 래퍼)와 `agent/launcher/board.py`를 함께 고치고, 그쪽 `tests/integration`을 이 체크아웃에 대고 돌린다. 여러 팀이 보드를 공유하므로, 필드는 지우기보다 추가하는 쪽으로 바꾼다.
+에이전트 팀은 HTTP API만 쓴다. 엔드포인트·필드·에러 코드를 바꾸면 Multi-Agent-Orchestration의 `mao_mcp/`(MCP 래퍼)를 함께 고치고, 그쪽 `tests/integration`을 이 체크아웃에 대고 돌린다. 여러 팀이 보드를 공유하므로, 필드는 지우기보다 추가하는 쪽으로 바꾼다.
 
 ## Project
 
@@ -272,7 +272,7 @@ lease 정보는 `changes`가 아니라 `meta`(`lease_id`, `lease_expires_at`)에
 
 ## MCP 래퍼
 
-이 API를 MCP 도구로 감싼 stdio 서버(`mao_mcp`)는 Multi-Agent-Orchestration의 `agent/mao_mcp/`에 있다. 도구·환경 변수·lease 처리는 그쪽 `agent/docs/mcp.md`.
+이 API를 MCP 도구로 감싼 stdio 서버(`mao_mcp`)는 Multi-Agent-Orchestration의 `mao_mcp/`에 있다. 도구·환경 변수·lease 처리는 그쪽 `docs/mcp.md`.
 
 ## 다음 작업
 
@@ -283,7 +283,7 @@ lease 정보는 `changes`가 아니라 `meta`(`lease_id`, `lease_expires_at`)에
 - [x] assignee 필수화
 - [x] 작업 임대(lease/heartbeat), 결과물 위치(artifacts) (`tests/test_lease.py`)
 - [ ] 역할(worker) 등록과 assignee 검증
-- [x] MCP 서버 래핑 (Multi-Agent-Orchestration `agent/mao_mcp/`)
+- [x] MCP 서버 래핑 (Multi-Agent-Orchestration `mao_mcp/`)
 - [x] 프로젝트 등록과 프로젝트별 태스크·claim (`tests/test_projects.py`)
 - [ ] claim-next long-poll/SSE
 - [ ] 웹 보드 UI
