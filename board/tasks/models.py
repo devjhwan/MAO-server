@@ -122,7 +122,7 @@ class Board(BaseModel):
 class Event(BaseModel):
     id: int
     task_id: str
-    type: str  # created | updated | status_changed | claimed | waiting | paused | ready | lease_expired | deleted
+    type: str  # created | updated | status_changed | claimed | waiting | paused | ready | lease_expired | deleted | id_changed
     actor: str | None
     version: int  # task version after this event (last version for `deleted`)
     changes: dict[str, list[Any]]  # field -> [old, new]

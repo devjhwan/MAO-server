@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from board.core import config
 from board.core.db import Database
 from board.core.errors import ApiError
+from board.core.migrations import migrate
 from board.projects import api as projects
 from board.projects.inbox import ensure_inbox
 from board.projects.keys import backfill_keys
@@ -56,6 +57,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     with app.state.db.transaction(write=True) as conn:  # key column/index added by Database
         ensure_inbox(conn)
         backfill_keys(conn, config.PROJECT_KEYS)
+    migrate(app.state.db)  # TK- ids -> <KEY>-<n> once (needs inbox and keys)
     with app.state.db.transaction(write=True) as conn:
         reconcile(conn)
     app.include_router(tasks.router)
