@@ -24,7 +24,29 @@ docker compose down -v           # 데이터(볼륨)까지 삭제
 - DB는 named volume `mao-data`(컨테이너 `/data/mao.db`)에 저장되어 재시작·재빌드 후에도 유지된다. compose 프로젝트 이름을 `mao-server`로 고정해 예전 볼륨을 그대로 쓴다.
 
 환경 변수: `MAO_DB_PATH`(기본 `data/mao.db`), `MAO_HOST`, `MAO_PORT`, `MAO_LEASE_SWEEP_SECONDS`(기본 5), `MAO_REVIEW_MAX_REJECTIONS`(기본 3, 0이면 끔), `MAO_ESCALATION_ASSIGNEE`(기본 `human`), `MAO_PROJECT_KEYS`(기존 프로젝트의 키, 아래 "Project" 참고).
-DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 일반적인 스키마 마이그레이션 장치는 없다. 예외: 시작할 때 `projects.key` 컬럼·유일 인덱스가 없으면 더하고, 키가 없는 프로젝트의 키를 채운다(아래 "Project").
+DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 시작할 때 옛 DB를 지금 형식으로 맞춘다(아래 "마이그레이션과 업그레이드").
+
+### 마이그레이션과 업그레이드
+
+서버는 시작할 때마다 이 순서로 DB를 맞춘다: 스키마(`CREATE TABLE IF NOT EXISTS`, 없으면 `projects.key` 컬럼·유일 인덱스 추가) -> 예약 프로젝트 `inbox` 보장 -> 키 없는 프로젝트의 키 채우기(아래 "Project") -> 데이터 마이그레이션(`board/core/migrations.py`) -> WAITING 규칙 재정리.
+
+데이터 마이그레이션은 `PRAGMA user_version`으로 번호를 매긴다. `0` = 옛 형식, `1` = 태스크 ID 전환 완료. 이후 스키마 변경도 이 번호를 이어 쓴다. 새 DB는 옮길 것이 없어 `user_version = 1`만 쓴다.
+
+`0 -> 1` (태스크 ID 전환, 한 번만):
+
+- `TK-<nnnn>` 형식의 모든 태스크를 `num` 순으로 자기 프로젝트의 `<KEY>-<n>`으로 바꾼다. 프로젝트가 없던 태스크는 `inbox`로 옮겨 `INBOX-<n>`이 된다. `num`(생성 순서)은 그대로이고, 다음 새 태스크는 프로젝트마다 이어서 번호를 받는다.
+- 함께 바뀌는 것: `depends`, 그 태스크의 이력(옛 이벤트가 새 ID 아래로 모인다), 옛 ID -> 새 ID 별칭(`former_ids`, 옛 ID로 조회 가능), 태스크 `version` +1·`updated_at`.
+- 태스크마다 이력 항목 하나: type `id_changed`, actor `system`, `changes = {"id": [옛, 새]}`, 프로젝트가 바뀌었으면 `"project_id": [null, "inbox"]`도. `meta`는 null.
+- 바꾸지 않는 것: 지운 태스크의 이벤트(옛 ID 그대로, 그 ID로 이력 조회 가능), 옛 이벤트의 `changes`·`meta` 안 ID, goal·context 같은 자유 텍스트, `artifacts`(브랜치 URI 포함), 상태, lease. 기존 `mao/tk-*` 브랜치 이름도 그대로다.
+- lease가 걸린 태스크가 있으면 그 ID들을 `WARNING` 로그로 남긴다(막지는 않는다).
+- 하나의 쓰기 트랜잭션이다. 중간에 실패하면 전부 롤백되고 서버가 시작하지 않는다(DB는 옛 상태 그대로). 서버 두 개가 동시에 떠도 한 번만 실행된다.
+
+업그레이드 절차 (TK- ID를 쓰던 보드):
+
+1. 진행 중 작업(IN_PROGRESS, lease가 있는 REVIEW)을 끝내거나 돌려놓는다. MCP 세션을 닫는다.
+2. 서버를 멈추고 DB 파일을 복사해 둔다.
+3. `MAO_PROJECT_KEYS=mao-server=MS,multi-agent-orchestration=MAO`를 설정하고 새 서버를 띄운다. 시작 로그에서 키와 마이그레이션 결과(`task id migration: renamed N TK- tasks`)를 확인한다.
+4. MCP(Multi-Agent-Orchestration)를 프로젝트 `key`·`project_id`를 요구하는 버전으로 바꾼다.
 
 ### 테스트
 
@@ -61,6 +83,7 @@ board/                 도메인별 패키지 (각각 api.py: HTTP 라우트, mo
     clock.py           서버 시계 (utcnow, 시각 형식)
     helpers.py         공용 헬퍼 (버전 검사, 컬럼 갱신 ...)
     deps.py            요청 의존성: 읽기/쓰기 트랜잭션, X-Actor
+    migrations.py      시작 시 데이터 마이그레이션 (PRAGMA user_version, TK- ID 전환)
   projects/            프로젝트 (api, models, service)
     keys.py            기존 프로젝트의 키 채우기 (MAO_PROJECT_KEYS, 키 유도)
     inbox.py           예약 프로젝트 inbox (시작 시 생성, 읽기 전용)
@@ -120,7 +143,7 @@ docker-compose.yml     mao-server (127.0.0.1:8000, mao-data 볼륨)
 - 호환성: 예전처럼 `key` 없이 `POST /projects`를 보내면 이제 422다 (의도된 변경).
 - `key`가 생기기 전에 만든 프로젝트는 서버가 시작할 때 키를 한 번 채운다 (`created_at`, `id` 순). `MAO_PROJECT_KEYS`(형식 `id=KEY,id=KEY`)에 있으면 그 값, 없으면 id에서 유도한다: `-`로 나눈 조각이 둘 이상이면 각 첫 글자, 하나면 그 조각 전체를 대문자로 6자까지. 숫자로 시작하면 앞에 `P`, 1자면 뒤에 `X`. `TK`이거나 이미 쓰이면 `2, 3, ...`을 붙인다. 예: `mao-server` -> `MS`, `multi-agent-orchestration` -> `MAO`, `frontend` -> `FRONTE`, `3d-viewer` -> `P3V`. 유도한 키는 `WARNING` 로그로 남는다.
 - `MAO_PROJECT_KEYS`의 값이 형식·예약어·중복(`INBOX` 포함) 규칙을 어기면 서버가 시작하지 않는다(`RuntimeError`, DB는 바뀌지 않음). 없는 프로젝트 ID 항목은 경고만 남긴다. 키 채우기는 `version`·`updated_at`을 올리지 않는다. 한 번 채운 뒤에는 env를 무시한다(키는 불변).
-- 이 보드의 업그레이드: 서버를 멈추고 DB 파일을 복사해 둔 뒤 `MAO_PROJECT_KEYS=mao-server=MS,multi-agent-orchestration=MAO`로 새 서버를 띄우고 시작 로그에서 키를 확인한다.
+- 이 보드의 업그레이드: 위 "마이그레이션과 업그레이드"의 절차를 따른다 (`MAO_PROJECT_KEYS=mao-server=MS,multi-agent-orchestration=MAO`).
 
 ### 예약 프로젝트 `inbox`
 
@@ -310,7 +333,7 @@ coder와 reviewer가 끝없이 주고받지 않도록, 반려가 `MAO_REVIEW_MAX
 
 ### 이력 이벤트
 
-`created`, `updated`, `status_changed`, `claimed`, `waiting`, `paused`, `ready`(WAITING·PAUSED → TODO), `lease_expired`, `deleted`.
+`created`, `updated`, `status_changed`, `claimed`, `waiting`, `paused`, `ready`(WAITING·PAUSED → TODO), `lease_expired`, `deleted`, `id_changed`(시작 시 TK- ID 전환, 위 "마이그레이션과 업그레이드").
 lease 정보는 `changes`가 아니라 `meta`(`lease_id`, `lease_expires_at`)에 기록된다.
 `changes`는 `{필드: [이전, 이후]}`이고, `meta`에는 대기 원인(`trigger`: 계기가 된 태스크 등, `pending`: 미완료 의존성)이 담긴다.
 
