@@ -10,7 +10,7 @@ import uvicorn
 from fastapi.testclient import TestClient
 
 from board.main import create_app
-from board.service import common
+from board.core import clock as server_clock
 
 
 @pytest.fixture
@@ -41,7 +41,7 @@ def server_url(tmp_path):
 
 
 class Clock:
-    """Controllable replacement for the server clock (board.service.common.utcnow)."""
+    """Controllable replacement for the server clock (board.core.clock.utcnow)."""
 
     def __init__(self):
         self.now = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -56,5 +56,5 @@ class Clock:
 @pytest.fixture
 def clock(monkeypatch):
     c = Clock()
-    monkeypatch.setattr(common, "utcnow", c)
+    monkeypatch.setattr(server_clock, "utcnow", c)
     return c

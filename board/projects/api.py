@@ -1,8 +1,8 @@
 from fastapi import APIRouter, Request, Response
 
-from board import service
-from board.api.deps import read, write
-from board.models import Project, ProjectCreate, ProjectPatch
+from board.core.deps import read, write
+from board.projects import service
+from board.projects.models import Project, ProjectCreate, ProjectPatch
 
 router = APIRouter()
 

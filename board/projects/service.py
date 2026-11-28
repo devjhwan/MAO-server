@@ -4,9 +4,10 @@ import json
 import sqlite3
 from typing import Any
 
-from board.errors import ApiError
-from board.models import ProjectCreate, ProjectPatch
-from board.service.common import check_version, dumps, now, set_columns
+from board.core.clock import now
+from board.core.errors import ApiError
+from board.core.helpers import check_version, dumps, set_columns
+from board.projects.models import ProjectCreate, ProjectPatch
 
 JSON_FIELDS = ("setup", "conventions")
 

@@ -7,19 +7,21 @@ A TODO task that already has artifacts can be resubmitted (TODO -> REVIEW).
 """
 
 import sqlite3
+import uuid
+from datetime import timedelta
 from typing import Any
 
-from board import config
-from board.errors import ApiError
-from board.models import ClaimRequest, HeartbeatRequest, Status, StatusChange, TaskCreate
-from board.service.common import (
-    AUTOMATIC, DONE, IN_PROGRESS, LEASED, PAUSED, REVIEW, TODO, WAITING,
-    check_version, lease_lost, new_lease, now, ph, truncate_bytes,
-)
-from board.service.graph import pending_deps, sync_dependents, update
-from board.service.projects import require_project
-from board.service.queries import effective_priorities, get_task, hydrate, load
-from board.service.tasks import create_task
+from board.core import clock, config
+from board.core.errors import ApiError
+from board.core.helpers import check_version, ph, truncate_bytes
+from board.projects.service import require_project
+from board.tasks.graph import pending_deps, sync_dependents, update
+from board.tasks.models import AUTOMATIC, DONE, IN_PROGRESS, PAUSED, REVIEW, TODO, WAITING, Status, TaskCreate
+from board.tasks.queries import effective_priorities, get_task, hydrate, load
+from board.tasks.service import create_task
+from board.workflow.models import ClaimRequest, HeartbeatRequest, StatusChange
+
+LEASED = (IN_PROGRESS, REVIEW)  # statuses in which a worker can hold a lease
 
 # Manual transitions. Entering WAITING/PAUSED is automatic only; a `to: TODO`
 # lands in WAITING instead when dependencies are unfinished, and `to: DONE` from
@@ -35,6 +37,15 @@ ALLOWED_TRANSITIONS = {
     (REVIEW, REVIEW),      # release a claimed review (drops the lease, stays queued)
     (TODO, REVIEW),        # resubmit existing work for review (needs reviewer + artifacts)
 }
+
+
+def new_lease(seconds: int | None) -> dict[str, str]:
+    expires = clock.utcnow() + timedelta(seconds=seconds or config.LEASE_DEFAULT_SECONDS)
+    return {"lease_id": uuid.uuid4().hex, "lease_expires_at": clock.fmt_time(expires)}
+
+
+def lease_lost(status: str) -> ApiError:
+    return ApiError(409, "LEASE_LOST", "lease is no longer held; stop working on this task", status=status)
 
 
 def _check_transition(task: dict[str, Any], src: Status, dst: Status, req: StatusChange, pending: list[str]) -> None:
@@ -150,7 +161,7 @@ def expire_leases(conn: sqlite3.Connection) -> int:
     assignee's queue); a claimed REVIEW stays REVIEW for another reviewer."""
     rows = conn.execute(
         f"SELECT * FROM tasks WHERE status IN ({ph(len(LEASED))}) AND lease_expires_at <= ? ORDER BY num",
-        (*[s.value for s in LEASED], now()),
+        (*[s.value for s in LEASED], clock.now()),
     ).fetchall()
     for task in hydrate(conn, rows, with_effective=False):
         values: dict[str, Any] = {"lease_expired_count": task["lease_expired_count"] + 1}

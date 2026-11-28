@@ -3,7 +3,7 @@
 import tomllib
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(__file__).resolve().parents[2]
 
 
 def test_dockerfile_copies_existing_paths_and_deps_match():

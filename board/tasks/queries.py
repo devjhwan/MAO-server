@@ -1,12 +1,12 @@
-"""Reading tasks, the board and history."""
+"""Reading tasks and the board (effective priority)."""
 
 import json
 import sqlite3
 from typing import Any
 
-from board.errors import ApiError
-from board.models import Priority, Status
-from board.service.common import DONE, JSON_FIELDS, PRIORITIES, PRIORITY_RANK, ph
+from board.core.errors import ApiError
+from board.core.helpers import ph
+from board.tasks.models import DONE, JSON_FIELDS, PRIORITIES, PRIORITY_RANK, Priority, Status
 
 
 def effective_priorities(conn: sqlite3.Connection) -> dict[str, tuple[int, str | None]]:
@@ -119,24 +119,3 @@ def board(conn: sqlite3.Connection, project_id: str | None = None) -> dict[str, 
         columns[task["status"]].append(task)
     return columns
 
-
-def _event(row: sqlite3.Row) -> dict[str, Any]:
-    ev = dict(row)
-    ev["changes"] = json.loads(ev["changes"])
-    ev["meta"] = json.loads(ev["meta"]) if ev["meta"] else None
-    return ev
-
-
-def task_history(conn: sqlite3.Connection, task_id: str) -> list[dict[str, Any]]:
-    rows = conn.execute("SELECT * FROM task_events WHERE task_id = ? ORDER BY id", (task_id,)).fetchall()
-    if not rows:
-        load(conn, task_id)  # 404 if the task never existed
-    return [_event(r) for r in rows]
-
-
-def list_events(conn: sqlite3.Connection, after: int = 0, task_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
-    sql, params = "SELECT * FROM task_events WHERE id > ?", [after]
-    if task_id is not None:
-        sql += " AND task_id = ?"
-        params.append(task_id)
-    return [_event(r) for r in conn.execute(sql + " ORDER BY id LIMIT ?", [*params, limit])]

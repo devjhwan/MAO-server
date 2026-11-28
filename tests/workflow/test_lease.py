@@ -6,8 +6,8 @@ from datetime import timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from board import config
-from board.service import common
+from board.core import config
+from board.core import clock as server_clock
 from board.main import create_app
 from helpers import history, make, parse, status
 
@@ -84,7 +84,7 @@ def test_heartbeat_extends_without_version_or_event(client, clock):
     assert r.json() == {
         "task_id": "TK-0001",
         "lease_id": t["lease_id"],
-        "lease_expires_at": common.fmt_time(clock.now + timedelta(seconds=60)),
+        "lease_expires_at": server_clock.fmt_time(clock.now + timedelta(seconds=60)),
     }
     after = client.get("/tasks/TK-0001").json()
     assert after["version"] == t["version"]

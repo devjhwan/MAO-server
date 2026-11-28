@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parents[2]  # repository root: data/ stays where it was
+_ROOT = Path(__file__).resolve().parents[3]  # parent of the directory holding board/ (as before the core/ move)
 
 DB_PATH = Path(os.environ.get("MAO_DB_PATH", _ROOT / "data" / "mao.db"))
 HOST = os.environ.get("MAO_HOST", "127.0.0.1")

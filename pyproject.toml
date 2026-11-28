@@ -22,7 +22,7 @@ dev = [
 mao-server = "board.__main__:main"
 
 [tool.setuptools]
-packages = ["board", "board.api", "board.service"]
+packages = ["board", "board.core", "board.projects", "board.tasks", "board.workflow"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

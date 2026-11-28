@@ -1,17 +1,15 @@
-"""API request/response models. Field types and limits live in app/fields.py."""
+"""Task statuses, priorities and request/response models. Field types and limits
+live in board/core/fields.py."""
 
 from enum import Enum
-from typing import Annotated, Any, ClassVar
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel
 
-from board import config
-
-from board.fields import (
-    AcceptanceCriteria, Artifacts, Assignee, Branch, Constraints, Context, Conventions, Depends, Goal,
-    InputFiles, LeaseSeconds, ProjectContext, ProjectId, ProjectName, RepoPath, ReviewNotes,
-    SetupCommands, TestCommand,
+from board.core.fields import (
+    AcceptanceCriteria, Artifacts, Assignee, Constraints, Context, Depends, Goal, InputFiles, ProjectId,
 )
+from board.core.models import Patch, Strict
 
 
 class Status(str, Enum):
@@ -30,64 +28,22 @@ class Priority(str, Enum):
     LOW = "LOW"
 
 
-class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")  # unknown fields are rejected
+WAITING, TODO, IN_PROGRESS, REVIEW, PAUSED, DONE = (
+    Status.WAITING, Status.TODO, Status.IN_PROGRESS, Status.REVIEW, Status.PAUSED, Status.DONE,
+)
+AUTOMATIC = (WAITING, PAUSED)
+STARTED = (IN_PROGRESS, PAUSED)
+
+JSON_FIELDS = ("input_files", "constraints", "acceptance_criteria", "artifacts")
+TASK_FIELDS = (
+    "project_id", "status", "priority", "assignee", "reviewer", "goal", "context", "input_files",
+    "constraints", "depends", "acceptance_criteria", "artifacts",
+)
+PRIORITIES = list(Priority)
+PRIORITY_RANK = {p.value: i for i, p in enumerate(PRIORITIES)}  # CRITICAL=0 ... LOW=3
 
 
-class _Patch(_Strict):
-    """Partial update: omitted = unchanged; fields in NON_NULL can't be set to null."""
-    NON_NULL: ClassVar[tuple[str, ...]] = ()
-    expected_version: int | None = None
-
-    @model_validator(mode="after")
-    def _reject_null(self) -> "_Patch":
-        for name in self.NON_NULL:
-            if name in self.model_fields_set and getattr(self, name) is None:
-                raise ValueError(f"{name} cannot be null")
-        return self
-
-
-# ---------- projects ----------
-
-class ProjectCreate(_Strict):
-    id: ProjectId  # short slug used everywhere (tasks, workers, launcher)
-    name: ProjectName
-    repo_path: RepoPath  # absolute path of the git repository workers check out
-    default_branch: Branch | None = None  # base for worker branches; null = repo HEAD
-    context: ProjectContext = ""  # what it is, layout, where things live
-    setup: SetupCommands = []  # commands that prepare a fresh checkout (deps, venv)
-    test_command: TestCommand = ""
-    conventions: Conventions = []  # rules every change must follow
-
-
-class ProjectPatch(_Patch):
-    NON_NULL = ("name", "repo_path", "context", "setup", "test_command", "conventions")
-    name: ProjectName | None = None
-    repo_path: RepoPath | None = None
-    default_branch: Branch | None = None  # null = repo HEAD
-    context: ProjectContext | None = None
-    setup: SetupCommands | None = None
-    test_command: TestCommand | None = None
-    conventions: Conventions | None = None
-
-
-class Project(BaseModel):
-    id: str
-    name: str
-    repo_path: str
-    default_branch: str | None
-    context: str
-    setup: list[str]
-    test_command: str
-    conventions: list[str]
-    version: int
-    created_at: str
-    updated_at: str
-
-
-# ---------- tasks ----------
-
-class TaskCreate(_Strict):
+class TaskCreate(Strict):
     goal: Goal
     # Omitted: inherited from `dependents` (blockers, escalations), else unscoped.
     project_id: ProjectId | None = None
@@ -106,7 +62,7 @@ class TaskCreate(_Strict):
     acceptance_criteria: AcceptanceCriteria = []
 
 
-class TaskPatch(_Patch):
+class TaskPatch(Patch):
     NON_NULL = (
         "goal", "context", "assignee", "priority",
         "input_files", "constraints", "depends", "acceptance_criteria", "artifacts",
@@ -121,33 +77,6 @@ class TaskPatch(_Patch):
     depends: Depends | None = None
     acceptance_criteria: AcceptanceCriteria | None = None
     artifacts: Artifacts | None = None
-
-
-class StatusChange(_Strict):
-    to: Status
-    assignee: Assignee | None = None  # optional reassignment; omitted/null keeps the current one
-    expected_version: int | None = None
-    lease_id: str | None = None  # if given, must match the current lease (fencing)
-    lease_seconds: LeaseSeconds | None = None  # lease length when entering IN_PROGRESS
-    artifacts: Artifacts | None = None  # e.g. sent together with to=DONE
-    review_notes: ReviewNotes | None = None  # required when rejecting (REVIEW -> TODO)
-
-
-class ClaimRequest(_Strict):
-    assignee: Assignee
-    project_id: ProjectId | None = None  # omitted: only unscoped tasks (never another project's)
-    lease_seconds: LeaseSeconds | None = None
-
-
-class HeartbeatRequest(_Strict):
-    lease_id: str
-    lease_seconds: LeaseSeconds | None = None
-
-
-class Lease(BaseModel):
-    task_id: str
-    lease_id: str
-    lease_expires_at: str
 
 
 class Task(BaseModel):

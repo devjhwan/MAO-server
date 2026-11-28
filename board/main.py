@@ -7,10 +7,14 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from board import config, service
-from board.api import projects, tasks
-from board.db import Database
-from board.errors import ApiError
+from board.core import config
+from board.core.db import Database
+from board.core.errors import ApiError
+from board.projects import api as projects
+from board.tasks import api as tasks
+from board.tasks.graph import reconcile
+from board.workflow import api as workflow
+from board.workflow.service import expire_leases
 
 _LOC_PREFIXES = {"body", "query", "path"}
 log = logging.getLogger("mao")
@@ -19,7 +23,7 @@ log = logging.getLogger("mao")
 def _sweep(db: Database) -> None:
     try:
         with db.transaction(write=True) as conn:
-            service.expire_leases(conn)
+            expire_leases(conn)
     except Exception:
         log.exception("lease sweep failed")
 
@@ -46,9 +50,11 @@ async def _lifespan(app: FastAPI):
 def create_app(db_path: str | Path | None = None) -> FastAPI:
     app = FastAPI(title="MAO Server", version="0.1.0", lifespan=_lifespan)
     app.state.db = Database(db_path or config.DB_PATH)
+    app.state.before_write = expire_leases  # every write sees expired leases (board.core.deps.write)
     with app.state.db.transaction(write=True) as conn:
-        service.reconcile(conn)
+        reconcile(conn)
     app.include_router(tasks.router)
+    app.include_router(workflow.router)
     app.include_router(projects.router)
 
     @app.get("/health")

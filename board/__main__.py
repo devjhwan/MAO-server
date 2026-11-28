@@ -1,6 +1,6 @@
 import uvicorn
 
-from board import config
+from board.core import config
 
 
 def main() -> None:

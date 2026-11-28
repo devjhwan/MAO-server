@@ -6,8 +6,7 @@ from typing import Annotated, Iterator
 
 from fastapi import Depends, Header, Request
 
-from board import service
-from board.errors import ApiError
+from board.core.errors import ApiError
 
 
 @contextmanager
@@ -18,7 +17,8 @@ def read(request: Request) -> Iterator[sqlite3.Connection]:
 
 @contextmanager
 def write(request: Request) -> Iterator[sqlite3.Connection]:
-    """Write transaction that first expires stale leases, so every write sees them.
+    """Write transaction that first runs the app's `before_write` hook (create_app
+    sets it to expire stale leases, so every write sees them).
 
     The request body runs inside a savepoint: if it fails with an ApiError (e.g. a
     late heartbeat getting LEASE_LOST), only its own changes are undone and the
@@ -26,7 +26,7 @@ def write(request: Request) -> Iterator[sqlite3.Connection]:
     """
     error: ApiError | None = None
     with request.app.state.db.transaction(write=True) as conn:
-        service.expire_leases(conn)
+        request.app.state.before_write(conn)
         conn.execute("SAVEPOINT request")
         try:
             yield conn

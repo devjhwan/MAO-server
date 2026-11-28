@@ -1,4 +1,4 @@
-"""Validated field types for the API models (limits from app/config.py, bytes = UTF-8)."""
+"""Validated field types for the API models (limits from board/core/config.py, bytes = UTF-8)."""
 
 import re
 from pathlib import PurePosixPath, PureWindowsPath
@@ -6,7 +6,7 @@ from typing import Annotated, Any, Callable
 
 from pydantic import AfterValidator, Field
 
-from board import config
+from board.core import config
 
 
 def utf8_len(s: str) -> int:
