@@ -158,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{len(changed)} changed file(s); no domain test dirs for {sorted(selected)}, full suite")
     else:
         print(f"{len(changed)} changed file(s); domains: {', '.join(sorted(selected))}")
-    print("Selected:", " ".join(targets) if targets else "tests (full suite)")
+    print("Selected:", " ".join(targets) if targets else "tests (full suite)", flush=True)
     if args.dry_run:
         return 0
 
