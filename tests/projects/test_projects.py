@@ -7,7 +7,7 @@ import pytest
 from helpers import error
 
 APP = {
-    "id": "calc", "name": "Calculator", "repo_path": "C:/work/calc",
+    "id": "calc", "key": "CALC", "name": "Calculator", "repo_path": "C:/work/calc",
     "default_branch": "main", "context": "Tiny math library. Code in calc.py.",
     "setup": ["python -m venv .venv", ".venv/Scripts/pip install pytest"],
     "test_command": ".venv/Scripts/python -m pytest", "conventions": ["type hints everywhere"],
@@ -32,13 +32,13 @@ def test_create_get_list_project(client):
     p = project(client)
     assert p["version"] == 1 and p["setup"] == APP["setup"] and p["default_branch"] == "main"
     assert client.get("/projects/calc").json() == p
-    project(client, id="web", name="Web", repo_path="/srv/web", default_branch=None)
-    assert [x["id"] for x in client.get("/projects").json()] == ["calc", "web"]
+    project(client, id="web", key="WEB", name="Web", repo_path="/srv/web", default_branch=None)
+    assert [x["id"] for x in client.get("/projects").json()] == ["calc", "inbox", "web"]
     assert client.get("/projects/web").json()["default_branch"] is None
 
 
 def test_project_defaults(client):
-    r = client.post("/projects", json={"id": "min", "name": "Minimal", "repo_path": "/srv/min"})
+    r = client.post("/projects", json={"id": "min", "key": "MIN", "name": "Minimal", "repo_path": "/srv/min"})
     p = r.json()
     assert (p["context"], p["setup"], p["test_command"], p["conventions"]) == ("", [], "", [])
 
@@ -73,7 +73,7 @@ def test_update_project(client):
 
 def test_delete_project(client):
     project(client)
-    project(client, id="web", repo_path="/srv/web")
+    project(client, id="web", key="WEB", repo_path="/srv/web")
     task(client, project_id="calc")
     assert error(client.delete("/projects/calc")) == (409, "PROJECT_HAS_TASKS")
     assert client.delete("/projects/web").status_code == 204
@@ -118,7 +118,7 @@ def test_escalation_inherits_project(client):
 
 def test_dependencies_never_cross_projects(client):
     project(client)
-    project(client, id="web", repo_path="/srv/web")
+    project(client, id="web", key="WEB", repo_path="/srv/web")
     task(client, project_id="calc")  # TK-0001
     task(client, project_id="web")   # TK-0002
     task(client)                     # TK-0003 unscoped
@@ -134,7 +134,7 @@ def test_dependencies_never_cross_projects(client):
 
 def test_list_and_board_filter_by_project(client):
     project(client)
-    project(client, id="web", repo_path="/srv/web")
+    project(client, id="web", key="WEB", repo_path="/srv/web")
     task(client, project_id="calc")
     task(client, project_id="web")
     assert [t["id"] for t in client.get("/tasks", params={"project_id": "web"}).json()] == ["TK-0002"]
@@ -147,7 +147,7 @@ def test_list_and_board_filter_by_project(client):
 
 def test_claim_is_scoped_to_project(client):
     project(client)
-    project(client, id="web", repo_path="/srv/web")
+    project(client, id="web", key="WEB", repo_path="/srv/web")
     task(client, project_id="web")   # TK-0001, oldest
     task(client, project_id="calc")  # TK-0002
     task(client)                     # TK-0003 unscoped
@@ -162,7 +162,7 @@ def test_claim_is_scoped_to_project(client):
 
 def test_review_claim_is_scoped_to_project(client):
     project(client)
-    project(client, id="web", repo_path="/srv/web")
+    project(client, id="web", key="WEB", repo_path="/srv/web")
     task(client, project_id="web", reviewer="reviewer")
     t = client.post("/tasks/claim-next", json={"assignee": "coder", "project_id": "web"}).json()
     client.post("/tasks/TK-0001/status", json={"to": "DONE", "lease_id": t["lease_id"], "artifacts": ["/b"]})

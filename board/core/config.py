@@ -26,6 +26,10 @@ PROJECT_SETUP_MAX_BYTES = 500
 PROJECT_TEST_COMMAND_MAX_BYTES = 200
 PROJECT_CONVENTIONS_MAX_BYTES = 600
 
+# Keys for projects that predate `key`, filled once at startup: "id=KEY,id=KEY".
+# Projects not listed get a derived key (board/projects/keys.py).
+PROJECT_KEYS = os.environ.get("MAO_PROJECT_KEYS", "")
+
 LIST_MAX_ITEMS = 20
 INPUT_FILES_MAX_ITEMS = 50
 ARTIFACTS_MAX_ITEMS = 50

@@ -23,8 +23,8 @@ docker compose down -v           # 데이터(볼륨)까지 삭제
 - 호스트의 `127.0.0.1`에만 포트를 연다 (인증이 없으므로 외부 노출 금지). 포트 변경: `$env:MAO_PORT=9000; docker compose up -d`
 - DB는 named volume `mao-data`(컨테이너 `/data/mao.db`)에 저장되어 재시작·재빌드 후에도 유지된다. compose 프로젝트 이름을 `mao-server`로 고정해 예전 볼륨을 그대로 쓴다.
 
-환경 변수: `MAO_DB_PATH`(기본 `data/mao.db`), `MAO_HOST`, `MAO_PORT`, `MAO_LEASE_SWEEP_SECONDS`(기본 5), `MAO_REVIEW_MAX_REJECTIONS`(기본 3, 0이면 끔), `MAO_ESCALATION_ASSIGNEE`(기본 `human`).
-DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 스키마 마이그레이션은 없다: 스키마가 바뀌면 DB 파일을 지우고 새로 만든다.
+환경 변수: `MAO_DB_PATH`(기본 `data/mao.db`), `MAO_HOST`, `MAO_PORT`, `MAO_LEASE_SWEEP_SECONDS`(기본 5), `MAO_REVIEW_MAX_REJECTIONS`(기본 3, 0이면 끔), `MAO_ESCALATION_ASSIGNEE`(기본 `human`), `MAO_PROJECT_KEYS`(기존 프로젝트의 키, 아래 "Project" 참고).
+DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 일반적인 스키마 마이그레이션 장치는 없다. 예외: 시작할 때 `projects.key` 컬럼·유일 인덱스가 없으면 더하고, 키가 없는 프로젝트의 키를 채운다(아래 "Project").
 
 ### 테스트
 
@@ -62,6 +62,8 @@ board/                 도메인별 패키지 (각각 api.py: HTTP 라우트, mo
     helpers.py         공용 헬퍼 (버전 검사, 컬럼 갱신 ...)
     deps.py            요청 의존성: 읽기/쓰기 트랜잭션, X-Actor
   projects/            프로젝트 (api, models, service)
+    keys.py            기존 프로젝트의 키 채우기 (MAO_PROJECT_KEYS, 키 유도)
+    inbox.py           예약 프로젝트 inbox (시작 시 생성, 읽기 전용)
   tasks/               태스크
     api.py             태스크 CRUD, 이력, /events, /board 라우트
     models.py          Status·Priority, 태스크·보드·이벤트 모델
@@ -93,6 +95,7 @@ docker-compose.yml     mao-server (127.0.0.1:8000, mao-data 볼륨)
 | 필드 | 설명 |
 |---|---|
 | `id` | **필수**, 사람이 정하는 slug `[a-z0-9-]`(≤32자, 첫 글자는 영숫자). 바꿀 수 없음 |
+| `key` | **필수**, 짧은 코드 `^[A-Z][A-Z0-9]{1,5}$`(영문 대문자로 시작하는 2~6자). 소문자로 보내면 대문자로 바꿔 저장(`ms` -> `MS`). 보드 안에서 유일, 바꿀 수 없음(PATCH에 넣으면 422). `TK`는 예약어 |
 | `name` | 필수, 한 줄, ≤100B |
 | `repo_path` | 필수, git 저장소 절대경로(≤1024B). 워커 worktree가 여기서 만들어진다 |
 | `default_branch` | 워커 브랜치의 기준(≤100B). `null`이면 저장소의 현재 HEAD |
@@ -106,6 +109,21 @@ docker-compose.yml     mao-server (127.0.0.1:8000, mao-data 볼륨)
 - 의존성은 프로젝트를 넘지 않는다. 다른 프로젝트의 태스크를 `depends`·`dependents`로 걸면 `409 CROSS_PROJECT_DEPENDENCY`(`other`에 해당 ID).
 - 없는 프로젝트를 쓰면 `422 UNKNOWN_PROJECT`, 같은 ID로 다시 만들면 `409 PROJECT_EXISTS`, 태스크가 남은 프로젝트를 지우면 `409 PROJECT_HAS_TASKS`.
 - 프로젝트 변경은 이력(task_events)에 남지 않는다.
+
+### `key`
+
+- `POST /projects`에 `key`가 없거나 형식이 틀리면 `422 VALIDATION_ERROR`(field `key`). `TK`는 `422 VALIDATION_ERROR`(`key TK is reserved`). 다른 프로젝트가 쓰는 키면 `409 PROJECT_KEY_EXISTS`(field `key`, `project_id`에 그 키를 가진 프로젝트). `INBOX`는 `inbox`가 쓰므로 이 규칙으로 막힌다.
+- 호환성: 예전처럼 `key` 없이 `POST /projects`를 보내면 이제 422다 (의도된 변경).
+- `key`가 생기기 전에 만든 프로젝트는 서버가 시작할 때 키를 한 번 채운다 (`created_at`, `id` 순). `MAO_PROJECT_KEYS`(형식 `id=KEY,id=KEY`)에 있으면 그 값, 없으면 id에서 유도한다: `-`로 나눈 조각이 둘 이상이면 각 첫 글자, 하나면 그 조각 전체를 대문자로 6자까지. 숫자로 시작하면 앞에 `P`, 1자면 뒤에 `X`. `TK`이거나 이미 쓰이면 `2, 3, ...`을 붙인다. 예: `mao-server` -> `MS`, `multi-agent-orchestration` -> `MAO`, `frontend` -> `FRONTE`, `3d-viewer` -> `P3V`. 유도한 키는 `WARNING` 로그로 남는다.
+- `MAO_PROJECT_KEYS`의 값이 형식·예약어·중복(`INBOX` 포함) 규칙을 어기면 서버가 시작하지 않는다(`RuntimeError`, DB는 바뀌지 않음). 없는 프로젝트 ID 항목은 경고만 남긴다. 키 채우기는 `version`·`updated_at`을 올리지 않는다. 한 번 채운 뒤에는 env를 무시한다(키는 불변).
+- 이 보드의 업그레이드: 서버를 멈추고 DB 파일을 복사해 둔 뒤 `MAO_PROJECT_KEYS=mao-server=MS,multi-agent-orchestration=MAO`로 새 서버를 띄우고 시작 로그에서 키를 확인한다.
+
+### 예약 프로젝트 `inbox`
+
+- 서버가 시작할 때마다 없으면 만든다: `id` `inbox`, `key` `INBOX`, `name` `Inbox`, `repo_path` `""`(저장소 없음), `default_branch` `null`. 어느 프로젝트에도 맞지 않는 태스크용이며 **쓰지 않기를 권한다** (프로젝트를 등록해 거기에 만든다).
+- 읽기 전용: `PATCH /projects/inbox`, `DELETE /projects/inbox`는 `409 PROJECT_RESERVED`. `id: "inbox"`로 `POST /projects`하면 `409 PROJECT_EXISTS`.
+- `GET /projects` 목록에도 나온다. `repo_path == ""`인 프로젝트는 `inbox`뿐이다 (API는 절대경로만 받는다).
+- 사용자가 만든 `inbox` 프로젝트가 있거나 다른 프로젝트가 키 `INBOX`를 쓰고 있으면 서버가 시작하지 않는다(`RuntimeError`). 그 프로젝트를 먼저 옮기거나 지운다.
 
 ## Task
 
@@ -164,11 +182,11 @@ CRITICAL 태스크가 LOW 선행 작업을 기다리면, 그 선행 작업은 CR
 
 | Method | Path | 설명 |
 |---|---|---|
-| POST | `/projects` | 프로젝트 등록 (`id`, `name`, `repo_path` 필수) |
+| POST | `/projects` | 프로젝트 등록 (`id`, `key`, `name`, `repo_path` 필수) |
 | GET | `/projects` | 프로젝트 목록 (ID 순) |
 | GET | `/projects/{id}` | 조회 |
-| PATCH | `/projects/{id}` | 부분 수정 (`id` 제외, `expected_version` 지원) |
-| DELETE | `/projects/{id}?expected_version=` | 삭제. 태스크가 남아 있으면 409 |
+| PATCH | `/projects/{id}` | 부분 수정 (`id`·`key` 제외, `expected_version` 지원). `inbox`는 409 |
+| DELETE | `/projects/{id}?expected_version=` | 삭제. 태스크가 남아 있거나 `inbox`면 409 |
 | POST | `/tasks` | 생성 (`goal`, `assignee` 필수, `project_id` 권장). TODO, 미완료 의존성이 있으면 WAITING. `dependents`로 기존 태스크의 선행 작업 지정 가능 |
 | GET | `/tasks?status=&assignee=&priority=&reviewer=&project_id=` | 목록 (ID 순) |
 | GET | `/tasks/{id}` | 조회 |

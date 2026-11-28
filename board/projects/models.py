@@ -2,12 +2,13 @@
 
 from pydantic import BaseModel
 
-from board.core.fields import Branch, Conventions, ProjectContext, ProjectId, ProjectName, RepoPath, SetupCommands, TestCommand
+from board.core.fields import Branch, Conventions, ProjectContext, ProjectId, ProjectKey, ProjectName, RepoPath, SetupCommands, TestCommand
 from board.core.models import Patch, Strict
 
 
 class ProjectCreate(Strict):
     id: ProjectId  # short slug used everywhere (tasks, workers, launcher)
+    key: ProjectKey  # immutable unique code, e.g. MS (uppercased on input)
     name: ProjectName
     repo_path: RepoPath  # absolute path of the git repository workers check out
     default_branch: Branch | None = None  # base for worker branches; null = repo HEAD
@@ -30,6 +31,7 @@ class ProjectPatch(Patch):
 
 class Project(BaseModel):
     id: str
+    key: str
     name: str
     repo_path: str
     default_branch: str | None

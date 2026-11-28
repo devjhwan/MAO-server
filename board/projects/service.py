@@ -7,6 +7,7 @@ from typing import Any
 from board.core.clock import now
 from board.core.errors import ApiError
 from board.core.helpers import check_version, dumps, set_columns
+from board.projects.inbox import check_not_reserved
 from board.projects.models import ProjectCreate, ProjectPatch
 
 JSON_FIELDS = ("setup", "conventions")
@@ -42,6 +43,12 @@ def list_projects(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 def create_project(conn: sqlite3.Connection, body: ProjectCreate) -> dict[str, Any]:
     if _exists(conn, body.id):
         raise ApiError(409, "PROJECT_EXISTS", f"project {body.id} already exists", field="id")
+    owner = conn.execute("SELECT id FROM projects WHERE key = ?", (body.key,)).fetchone()
+    if owner is not None:
+        raise ApiError(
+            409, "PROJECT_KEY_EXISTS", f"key {body.key} is already used by project {owner['id']}",
+            field="key", project_id=owner["id"],
+        )
     values = {k: dumps(v) if k in JSON_FIELDS else v for k, v in body.model_dump().items()}
     ts = now()
     values.update(version=1, created_at=ts, updated_at=ts)
@@ -50,6 +57,7 @@ def create_project(conn: sqlite3.Connection, body: ProjectCreate) -> dict[str, A
 
 
 def update_project(conn: sqlite3.Connection, project_id: str, patch: ProjectPatch) -> dict[str, Any]:
+    check_not_reserved(project_id)
     project = get_project(conn, project_id)
     check_version(project, patch.expected_version)
     cols = {
@@ -64,6 +72,7 @@ def update_project(conn: sqlite3.Connection, project_id: str, patch: ProjectPatc
 
 
 def delete_project(conn: sqlite3.Connection, project_id: str, expected_version: int | None) -> None:
+    check_not_reserved(project_id)
     check_version(get_project(conn, project_id), expected_version)
     n = conn.execute("SELECT COUNT(*) FROM tasks WHERE project_id = ?", (project_id,)).fetchone()[0]
     if n:

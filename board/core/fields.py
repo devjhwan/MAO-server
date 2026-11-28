@@ -4,7 +4,7 @@ import re
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Annotated, Any, Callable
 
-from pydantic import AfterValidator, Field
+from pydantic import AfterValidator, BeforeValidator, Field
 
 from board.core import config
 
@@ -91,6 +91,22 @@ def text_list(total: int, *, one_line: bool = False) -> Any:
 
 TaskId = Annotated[str, Field(pattern=r"^TK-\d{4,}$")]
 ProjectId = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,31}$")]
+# Project key: 2-6 chars, uppercase letter first. Input is uppercased before checks.
+PROJECT_KEY_PATTERN = r"^[A-Z][A-Z0-9]{1,5}$"
+RESERVED_PROJECT_KEYS = frozenset({"TK"})  # legacy task ID prefix
+
+
+def _upper(v: Any) -> Any:
+    return v.upper() if isinstance(v, str) else v
+
+
+def _not_reserved_key(v: str) -> str:
+    if v in RESERVED_PROJECT_KEYS:
+        raise ValueError(f"key {v} is reserved")
+    return v
+
+
+ProjectKey = Annotated[str, BeforeValidator(_upper), Field(pattern=PROJECT_KEY_PATTERN), AfterValidator(_not_reserved_key)]
 LeaseSeconds = Annotated[int, Field(ge=config.LEASE_MIN_SECONDS, le=config.LEASE_MAX_SECONDS)]
 
 # Tasks

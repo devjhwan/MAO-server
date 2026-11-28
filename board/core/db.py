@@ -53,6 +53,7 @@ CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, id);
 
 CREATE TABLE IF NOT EXISTS projects (
     id             TEXT PRIMARY KEY,
+    key            TEXT,  -- immutable short code, unique (index added in Database.__init__)
     name           TEXT NOT NULL,
     repo_path      TEXT NOT NULL,
     default_branch TEXT,
@@ -76,6 +77,15 @@ CREATE TABLE IF NOT EXISTS counters (
 """
 
 
+def _add_project_key(conn: sqlite3.Connection) -> None:
+    """Older DBs lack projects.key: add the column, then its unique index (the index
+    can't live in SCHEMA because the script would fail on such a DB)."""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(projects)")}
+    if "key" not in cols:
+        conn.execute("ALTER TABLE projects ADD COLUMN key TEXT")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_key ON projects(key)")
+
+
 class Database:
     """Embedded SQLite file. One connection per transaction."""
 
@@ -86,6 +96,7 @@ class Database:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
             conn.execute("INSERT OR IGNORE INTO counters (name, value) VALUES ('task', 0)")
+            _add_project_key(conn)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(

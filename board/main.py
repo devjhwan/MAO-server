@@ -11,6 +11,8 @@ from board.core import config
 from board.core.db import Database
 from board.core.errors import ApiError
 from board.projects import api as projects
+from board.projects.inbox import ensure_inbox
+from board.projects.keys import backfill_keys
 from board.tasks import api as tasks
 from board.tasks.graph import reconcile
 from board.workflow import api as workflow
@@ -51,6 +53,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     app = FastAPI(title="MAO Server", version="0.1.0", lifespan=_lifespan)
     app.state.db = Database(db_path or config.DB_PATH)
     app.state.before_write = expire_leases  # every write sees expired leases (board.core.deps.write)
+    with app.state.db.transaction(write=True) as conn:  # key column/index added by Database
+        ensure_inbox(conn)
+        backfill_keys(conn, config.PROJECT_KEYS)
     with app.state.db.transaction(write=True) as conn:
         reconcile(conn)
     app.include_router(tasks.router)
