@@ -68,7 +68,7 @@ board/                 도메인별 패키지 (각각 api.py: HTTP 라우트, mo
     api.py             태스크 CRUD, 이력, /events, /board 라우트
     models.py          Status·Priority, 태스크·보드·이벤트 모델
     service.py         태스크 생성·수정·삭제
-    ids.py             태스크 ID 발급 (<KEY>-<n>, 키별 카운터)
+    ids.py             태스크 ID 발급 (<KEY>-<n>, 키별 카운터), 해석 (대소문자, 옛 ID 별칭)
     queries.py         조회 (실효 priority, 보드)
     graph.py           행 쓰기, 의존성 검증, WAITING/PAUSED 규칙
     events.py          변경 이력 기록·조회
@@ -109,6 +109,7 @@ docker-compose.yml     mao-server (127.0.0.1:8000, mao-data 볼륨)
 - 모든 태스크는 프로젝트에 속한다. 태스크의 `project_id`는 생성 시에만 정하고 바꿀 수 없다. 생략하면 `dependents`의 프로젝트를 물려받는다(blocker, 에스컬레이션 태스크). `project_id`도 `dependents`도 없으면 `422 PROJECT_REQUIRED`(field `project_id`). 맞는 프로젝트가 없을 때만 `inbox`를 쓴다(비권장).
 - 호환성: 예전처럼 `project_id`·`dependents` 없이 `POST /tasks`를 보내면 이제 422다 (의도된 변경). `claim-next`에서 `project_id` 생략은 예전 "프로젝트 없는 태스크만" 대신 `inbox`를 뜻한다.
 - 태스크 ID는 `<KEY>-<n>`이다(아래 Task `id`). 번호는 프로젝트 키마다 1부터 따로 센다.
+- 태스크 ID는 대소문자를 가리지 않는다(`ms-12` = `MS-12`). 바뀐 태스크의 옛 ID(`task_aliases` 테이블)도 새 ID로 해석된다. 적용 지점: 경로 `GET/PATCH/DELETE /tasks/{id}`, `GET /tasks/{id}/history`, `POST /tasks/{id}/status`, `POST /tasks/{id}/heartbeat`, 쿼리 `GET /events?task_id=`, 본문 `depends`·`dependents`(생성), `depends`(PATCH). 응답과 저장에는 항상 정식 ID(대문자, 새 ID)만 쓴다. 해석 결과 같은 태스크가 두 번 나오면(`["TK-0008", "MS-8"]`) `422 INVALID_DEPENDS`(field는 입력 필드, message `duplicate task after id resolution: MS-8`). 태스크를 지워도 별칭은 남아 옛 ID로 이력을 볼 수 있다.
 - 의존성은 프로젝트를 넘지 않는다. 다른 프로젝트의 태스크를 `depends`·`dependents`로 걸면 `409 CROSS_PROJECT_DEPENDENCY`(`other`에 해당 ID).
 - 없는 프로젝트를 쓰면 `422 UNKNOWN_PROJECT`, 같은 ID로 다시 만들면 `409 PROJECT_EXISTS`, 태스크가 남은 프로젝트를 지우면 `409 PROJECT_HAS_TASKS`.
 - 프로젝트 변경은 이력(task_events)에 남지 않는다.
@@ -133,6 +134,7 @@ docker-compose.yml     mao-server (127.0.0.1:8000, mao-data 볼륨)
 | 필드 | 설명 |
 |---|---|
 | `id` | 서버 발급 `<KEY>-<n>`(프로젝트 키 + 그 키 안의 번호, 0 채움 없음). 예: `MS-1`, `MAO-103`, `INBOX-2`. 삭제돼도 재사용 안 함. 번호는 키에 묶여 있어 프로젝트를 지우고 같은 키로 다시 만들어도 이어서 센다. 입력 형식은 `^[A-Za-z][A-Za-z0-9]{1,5}-\d+$` |
+| `former_ids` | **읽기 전용**. 이 태스크로 해석되는 옛 ID 목록(`task_aliases`, ID 순). 보통 `[]` |
 | `project_id` | 속한 프로젝트(항상 있음, `null`이 아님). 생성 시에만 지정(위 참고) |
 | `status` | `WAITING` / `TODO` / `IN_PROGRESS` / `REVIEW` / `PAUSED` / `DONE` |
 | `priority` | `CRITICAL` / `HIGH` / `MEDIUM` / `LOW`, 기본 `MEDIUM` |
