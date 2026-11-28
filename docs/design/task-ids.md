@@ -132,7 +132,7 @@
   - 유도로 정한 키는 프로젝트마다 `WARNING` 로그 (`project <id> got derived key <KEY>; set MAO_PROJECT_KEYS to choose`).
   - env 값이 형식·예약어·중복(`INBOX` 포함) 규칙을 어기면 시작을 실패시킨다 (`RuntimeError`, 메시지에 프로젝트와 이유). DB는 바뀌지 않는다. 없는 프로젝트 ID 항목은 경고 로그만.
   - 키 채우기는 `version`·`updated_at`을 올리지 않는다 (스키마 보충이지 사용자 변경이 아니다).
-- 이 보드의 업그레이드 값: `MAO_PROJECT_KEYS=mao-server=MS,multi-agent-orchestration=MAO` (Q2. 두 번째 프로젝트의 실제 `id`는 7장 Q8에서 확인). 유도해도 같은 값이 나온다.
+- 이 보드의 업그레이드 값: `MAO_PROJECT_KEYS=mao-server=MS,multi-agent-orchestration=MAO` (Q2. 두 번째 프로젝트의 `id`가 `multi-agent-orchestration`임은 확인됨, Q8). 유도해도 같은 값이 나온다.
 - 채운 뒤에는 `key`가 NULL인 프로젝트가 없다. 이후 env는 무시된다 (키는 불변).
 
 ### 5.3 예약 프로젝트 `inbox`
@@ -153,7 +153,7 @@
 - `repo_path`가 빈 문자열인 프로젝트는 `inbox`뿐이다 (API의 `RepoPath`는 절대경로만 받는다). 클라이언트는 `repo_path == ""`를 "저장소 없음"으로 읽는다.
 - 목록: `GET /projects`에 `inbox`도 나온다 (ID 순).
 - `inbox` 태스크도 다른 태스크와 똑같이 상태·의존성·리뷰·lease 규칙을 따른다. 의존성은 inbox 안에서만 (`check_same_project` 그대로).
-- `project_id`는 생성 뒤 바꿀 수 없으므로 inbox 태스크를 제 프로젝트로 옮기려면 그 프로젝트에 새로 만들고 inbox 것을 지운다. 이동 기능은 범위 밖 (7장 Q9).
+- `project_id`는 생성 뒤 바꿀 수 없으므로 inbox 태스크를 제 프로젝트로 옮기려면 그 프로젝트에 새로 만들고 inbox 것을 지운다. 이동 API는 만들지 않는다 (Q9 a로 결정: 새로 만들고 지운다).
 
 ### 5.4 `project_id` 필수와 claim
 
@@ -335,7 +335,7 @@
 
 ## 7. 열린 질문
 
-1판의 질문은 모두 답을 받았다.
+1판과 2판 초안의 질문(Q1-Q10)은 모두 답을 받았다.
 
 | 질문 | 답 | 반영 |
 |---|---|---|
@@ -346,9 +346,8 @@
 | Q5 옛 브랜치 | `mao/tk-*` 이름 유지 | 5.9, Step 6 |
 | Q6 업그레이드 시점 | 유휴 때 (권장) | 5.8 경고 로그, 5.10 |
 | Q7 옛 이벤트 안의 ID | 그대로 | 5.8 |
+| Q8 Multi-Agent-Orchestration 프로젝트의 `id` | `multi-agent-orchestration` (확인됨) | 5.2, 5.10 (`MAO_PROJECT_KEYS` 값), Step 4 README 예시 |
+| Q9 inbox 태스크를 다른 프로젝트로 옮기기 | (a) 이동 API 없음. 제 프로젝트에 새로 만들고 inbox 것을 지운다 | 5.3 |
+| Q10 `project_id` 필수의 범위 (3.4) | (a) `dependents` 상속 허용 (MCP `block_work`와 에스컬레이션이 그대로 동작) | 4, 5.4, Step 2, Step 5 |
 
-새 질문:
-
-8. **Multi-Agent-Orchestration 프로젝트의 실제 `id`**: 이 문서는 `multi-agent-orchestration`으로 가정했다. 다르면 5.10의 `MAO_PROJECT_KEYS` 값만 바뀐다 (유도 결과는 다를 수 있으므로 env를 꼭 쓴다). 권장: 업그레이드 전에 `GET /projects`로 확인. Step 4의 README 업그레이드 예시가 이 값을 쓴다.
-9. **inbox 태스크를 다른 프로젝트로 옮기는 기능**: (a) 없음, 새로 만들고 지운다 (권장: `project_id` 불변 규칙과 ID 체계가 그대로다) (b) "move" API: 새 ID 발급 + 별칭 추가. 쓸모는 있지만 권장하지 않는 inbox를 위해 범위를 키운다. 이 설계는 (a)이며 어느 Step도 기다리지 않는다.
-10. **`project_id` 필수의 범위** (3.4): (a) `dependents` 상속 허용 (권장: MCP `block_work`와 에스컬레이션이 그대로 동작) (b) 요청마다 `project_id` 필수: Step 2가 상속을 지우고 Step 5가 `block_work`에 보유 태스크의 `project_id`를 넣어야 한다. Step 2와 5가 이 답을 따른다 (문서는 (a)).
+남은 열린 질문은 없다.
