@@ -37,24 +37,34 @@ python -m venv .venv
 ### 코드 구조
 
 ```
-board/
-  main.py            앱 생성, 에러 응답, lease 정리 백그라운드 작업
-  config.py          포트·경로·필드 제한값
-  fields.py          검증되는 필드 타입 (바이트 제한, 한 줄, 절대경로 ...)
-  models.py          API 요청/응답 모델
-  db.py              SQLite 스키마, 트랜잭션
-  api/               HTTP 라우트 (deps.py: 트랜잭션·X-Actor, tasks.py, projects.py)
-  service/           도메인 로직
-    common.py        상태 상수, 시계, 공용 헬퍼
-    queries.py       조회 (실효 priority, 보드, 이력)
-    graph.py         행 쓰기, 의존성 검증, WAITING/PAUSED 규칙
-    projects.py      프로젝트
-    tasks.py         태스크 생성·수정·삭제
-    workflow.py      상태 전이, 리뷰, 차단기, claim, lease
-tests/               pytest (helpers.py: 공용 HTTP 헬퍼, board_fixtures.py: fixture)
-Dockerfile           보드 이미지 (board만 담는다)
-docker-compose.yml   mao-server (127.0.0.1:8000, mao-data 볼륨)
+board/                 도메인별 패키지 (각각 api.py: HTTP 라우트, models.py: 요청/응답 모델, service.py: 로직)
+  main.py              앱 생성, 에러 응답, lease 정리 백그라운드 작업
+  core/                공용 기반
+    config.py          포트·경로·필드 제한값
+    db.py              SQLite 스키마, 트랜잭션
+    errors.py          ApiError (에러 응답 형식)
+    fields.py          검증되는 필드 타입 (바이트 제한, 한 줄, 절대경로 ...)
+    models.py          요청 모델 기반 클래스 (알 수 없는 필드 거부, 부분 수정)
+    clock.py           서버 시계 (utcnow, 시각 형식)
+    helpers.py         공용 헬퍼 (버전 검사, 컬럼 갱신 ...)
+    deps.py            요청 의존성: 읽기/쓰기 트랜잭션, X-Actor
+  projects/            프로젝트 (api, models, service)
+  tasks/               태스크
+    api.py             태스크 CRUD, 이력, /events, /board 라우트
+    models.py          Status·Priority, 태스크·보드·이벤트 모델
+    service.py         태스크 생성·수정·삭제
+    queries.py         조회 (실효 priority, 보드)
+    graph.py           행 쓰기, 의존성 검증, WAITING/PAUSED 규칙
+    events.py          변경 이력 기록·조회
+  workflow/            상태 전이, 리뷰, 차단기, claim, lease, heartbeat (api, models, service)
+tests/                 pytest, 도메인별 폴더 (core/, projects/, tasks/, workflow/)
+  helpers.py           공용 HTTP 헬퍼
+  board_fixtures.py    fixture (client, server_url, clock)
+Dockerfile             보드 이미지 (board만 담는다)
+docker-compose.yml     mao-server (127.0.0.1:8000, mao-data 볼륨)
 ```
+
+테스트의 `clock` fixture는 서버 시계 `board.core.clock.utcnow`를 바꿔 끼운다 (예전 경로: `board.service.common.utcnow`). Multi-Agent-Orchestration이 가진 `board_fixtures.py` 사본도 이 경로로 맞춰야 한다. 서버 코드는 시계를 `clock.utcnow()`처럼 모듈을 거쳐 불러야 이 교체가 먹힌다.
 
 ### API 호환성
 
@@ -108,7 +118,7 @@ docker-compose.yml   mao-server (127.0.0.1:8000, mao-data 볼륨)
 | `version` | 변경마다 +1, 낙관적 잠금용 |
 | `created_at`, `updated_at` | UTC ISO-8601 |
 
-바이트는 UTF-8 기준(한글 1자 = 3B). 제한값은 `board/config.py`에 있다. 정의되지 않은 필드는 422로 거부한다.
+바이트는 UTF-8 기준(한글 1자 = 3B). 제한값은 `board/core/config.py`에 있다. 정의되지 않은 필드는 422로 거부한다.
 
 의존성은 `depends` 한 방향만 저장하고 `dependents`는 조회 시 역으로 계산한다. 양쪽을 따로 저장하면 서로 어긋날 수 있기 때문이다.
 
