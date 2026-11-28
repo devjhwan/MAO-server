@@ -371,6 +371,31 @@ def _seed_item(insert, conn: sqlite3.Connection, item, *args) -> None:
         raise ValueError(f"{item.id}{field}: {e.code}: {e.message}") from e
 
 
+def reset_statuses(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Replace both tables with the defaults file (design 7.2): delete everything and
+    re-run the startup seed. Never touches tasks: if a task uses a status the file
+    does not define, raise 409 STATUS_IN_USE (the caller's savepoint undoes the delete).
+    An invalid file gives 500 INVALID_STATUS_DEFAULTS and also changes nothing."""
+    conn.execute("DELETE FROM transitions")
+    conn.execute("DELETE FROM statuses")
+    try:
+        seed_statuses(conn)
+    except RuntimeError as e:
+        raise ApiError(500, "INVALID_STATUS_DEFAULTS", str(e)) from e
+    missing = [
+        r["status"] for r in conn.execute(
+            "SELECT DISTINCT status FROM tasks WHERE status NOT IN (SELECT id FROM statuses) ORDER BY status"
+        )
+    ]
+    if missing:
+        raise ApiError(
+            409, "STATUS_IN_USE",
+            f"tasks use statuses missing from the defaults file: {', '.join(missing)}",
+            statuses=missing,
+        )
+    return {"statuses": list_statuses(conn), "transitions": list_transitions(conn)}
+
+
 def check_task_statuses(conn: sqlite3.Connection) -> None:
     """Every tasks.status must be a known status (there is no FK); RuntimeError if not."""
     rows = conn.execute(

@@ -110,6 +110,12 @@ class Transition(BaseModel):
     updated_at: str
 
 
+class StatusReset(BaseModel):
+    """POST /statuses/reset response: both tables after the reset."""
+    statuses: list[Status]
+    transitions: list[Transition]
+
+
 class StatusDefaults(Strict):
     """The defaults file (board/statuses/defaults.json)."""
     statuses: list[StatusCreate]

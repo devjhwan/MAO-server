@@ -226,6 +226,7 @@ CRITICAL 태스크가 LOW 선행 작업을 기다리면, 그 선행 작업은 CR
 | DELETE | `/projects/{id}?expected_version=` | 삭제. 태스크가 남아 있거나 `inbox`면 409 |
 | GET | `/statuses` | 상태 목록 (`position`, `id` 순) |
 | POST | `/statuses` | 상태 추가 `{"id", "kind", "label"?, "description"?, "position"?, "default"?}` → 201 |
+| POST | `/statuses/reset` | 본문 없음. 상태·전이를 기본값 파일로 되돌림 → 200 `{"statuses", "transitions"}`. 파일에 없는 상태를 태스크가 쓰면 409 |
 | GET | `/statuses/{id}` | 조회 |
 | PATCH | `/statuses/{id}` | `{"label"?, "description"?, "position"?, "default"?, "expected_version"?}` (`id`·`kind`는 못 바꿈) |
 | DELETE | `/statuses/{id}?expected_version=` | 삭제. 기본 상태거나 태스크가 쓰면 409. 그 상태의 전이도 함께 지워짐 |
@@ -269,6 +270,7 @@ CRITICAL 태스크가 LOW 선행 작업을 기다리면, 그 선행 작업은 CR
 - `default: true`로 만들거나 고치면 같은 kind의 이전 기본 상태가 `default: false`가 된다 (그 행도 version +1). 기본 상태에 `default: false`를 주면 `422 DEFAULT_REQUIRED` (다른 상태를 `true`로 만들어 바꾼다).
 - 상태 삭제 순서: 없으면 `404 STATUS_NOT_FOUND` → `expected_version` → 기본 상태면 `409 STATUS_IS_DEFAULT` → 그 상태의 태스크가 있으면 `409 STATUS_IN_USE`(`tasks`에 개수) → 삭제. 그 상태를 쓰는 전이도 함께 지워진다.
 - 같은 id의 상태: `409 STATUS_EXISTS`.
+- 기본값 되돌리기 `POST /statuses/reset` (본문 없음): 한 쓰기 트랜잭션에서 두 테이블을 비우고 시작 시 시드와 같은 파일(`MAO_STATUS_DEFAULTS`)·검증으로 다시 넣는다 (모두 version 1). 태스크는 옮기거나 고치지 않는다. 파일에 없는 상태를 쓰는 태스크가 있으면 `409 STATUS_IN_USE`(`statuses`에 그 상태 id 목록), 파일이 잘못되었으면 `500 INVALID_STATUS_DEFAULTS`이고 둘 다 아무것도 바꾸지 않는다. 응답은 `{"statuses": [...], "transitions": [...]}` (목록 API와 같은 순서).
 - 전이: `id`(`^[a-z][a-z0-9_-]{0,31}$`), `from_status`, `to_status`(같아도 됨), `rules`(`review_gate`, `approve`, `reject`, `resubmit`), `description`. 없는 상태면 `422 UNKNOWN_STATUS`(field, `status`에 값), 없는 전이면 `404 TRANSITION_NOT_FOUND`, 같은 `id`나 같은 `(from_status, to_status)`가 있으면 `409 TRANSITION_EXISTS`.
 - kind `waiting`/`paused`로 들어가거나 `waiting`에서 나가는 전이, `paused`에서 `ready`가 아닌 kind로 가는 전이는 `422 AUTOMATIC_STATUS` (서버가 자동으로 옮기는 상태). 규칙이 맞지 않는 kind 사이에 있으면 `422 RULE_NOT_APPLICABLE`(`rule`에 이름; `review_gate`는 active→done, `approve`는 review→done, `reject`는 review→ready, `resubmit`은 ready→review).
 - 개수 상한: 상태 32개(`422 TOO_MANY_STATUSES`), 전이 128개(`422 TOO_MANY_TRANSITIONS`).

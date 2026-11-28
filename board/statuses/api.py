@@ -2,7 +2,9 @@ from fastapi import APIRouter, Request, Response
 
 from board.core.deps import read, write
 from board.statuses import service
-from board.statuses.models import Status, StatusCreate, StatusPatch, Transition, TransitionCreate, TransitionPatch
+from board.statuses.models import (
+    Status, StatusCreate, StatusPatch, StatusReset, Transition, TransitionCreate, TransitionPatch,
+)
 
 router = APIRouter()
 
@@ -17,6 +19,12 @@ def list_statuses(request: Request):
 def create_status(body: StatusCreate, request: Request):
     with write(request) as conn:
         return service.create_status(conn, body)
+
+
+@router.post("/statuses/reset", response_model=StatusReset)
+def reset_statuses(request: Request):
+    with write(request) as conn:
+        return service.reset_statuses(conn)
 
 
 @router.get("/statuses/{status_id}", response_model=Status)

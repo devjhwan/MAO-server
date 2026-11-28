@@ -39,9 +39,9 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 
 ## board/statuses/ (task statuses and transitions)
 
-- `board/statuses/api.py` - routes `/statuses` and `/transitions` CRUD.
-- `board/statuses/models.py` - `Kind`, `Rule` enums, `RULE_KINDS`, `StatusCreate`/`StatusPatch`/`Status`, `TransitionCreate`/`TransitionPatch`/`Transition`, `StatusDefaults` (defaults file).
-- `board/statuses/service.py` - `StatusSet` (kinds/defaults read per transaction), `check_*` definition checks (ApiError), `insert_status`, `insert_transition`, `find_transition`, status/transition CRUD (default switching, delete checks), `seed_statuses`, `check_task_statuses`.
+- `board/statuses/api.py` - routes `/statuses` and `/transitions` CRUD, `POST /statuses/reset`.
+- `board/statuses/models.py` - `Kind`, `Rule` enums, `RULE_KINDS`, `StatusCreate`/`StatusPatch`/`Status`, `TransitionCreate`/`TransitionPatch`/`Transition`, `StatusReset`, `StatusDefaults` (defaults file).
+- `board/statuses/service.py` - `StatusSet` (kinds/defaults read per transaction), `check_*` definition checks (ApiError), `insert_status`, `insert_transition`, `find_transition`, status/transition CRUD (default switching, delete checks), `seed_statuses`, `reset_statuses`, `check_task_statuses`.
 - `board/statuses/defaults.json` - default 6 statuses and 9 transitions seeded into an empty DB (`MAO_STATUS_DEFAULTS`).
 
 ## board/tasks/
@@ -79,6 +79,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `tests/projects/test_projects.py` - project CRUD, validation, task scoping, project-aware claims.
 - `tests/projects/test_project_keys.py` - project key rules, startup backfill, inbox project.
 - `tests/statuses/test_api.py` - `/statuses` and `/transitions` CRUD, every 5.6 error code, default switch, cascade delete.
+- `tests/statuses/test_reset.py` - `POST /statuses/reset`: restores the defaults, 409 STATUS_IN_USE, invalid file, tasks untouched.
 - `tests/statuses/test_seed.py` - status/transition seeding, invalid defaults files, unknown task statuses at startup, `StatusSet`, checks.
 - `tests/tasks/test_tasks.py` - task CRUD, list filters, board, field validation.
 - `tests/tasks/test_task_ids.py` - lowercase IDs and old-ID aliases across endpoints.
