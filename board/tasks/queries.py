@@ -6,15 +6,18 @@ from typing import Any
 
 from board.core.errors import ApiError
 from board.core.helpers import ph
-from board.tasks.models import DONE, JSON_FIELDS, PRIORITIES, PRIORITY_RANK, Priority, Status
+from board.statuses.models import Kind
+from board.statuses.service import StatusSet
+from board.tasks.models import JSON_FIELDS, PRIORITIES, PRIORITY_RANK, Priority
 
 
 def effective_priorities(conn: sqlite3.Connection) -> dict[str, tuple[int, str | None]]:
     """task id -> (effective priority rank, id of the task it was inherited from or None).
 
-    A task not DONE inherits the highest priority of any unfinished task that
-    waits on it, transitively. The graph is acyclic (enforced on write).
+    A task not of kind `done` inherits the highest priority of any unfinished
+    task that waits on it, transitively. The graph is acyclic (enforced on write).
     """
+    done = set(StatusSet.load(conn).ids(Kind.DONE))
     info = {
         r["id"]: (r["status"], PRIORITY_RANK[r["priority"]])
         for r in conn.execute("SELECT id, status, priority FROM tasks")
@@ -29,7 +32,7 @@ def effective_priorities(conn: sqlite3.Connection) -> dict[str, tuple[int, str |
     memo: dict[str, tuple[int, str]] = {}
     result: dict[str, tuple[int, str | None]] = {}
     for tid, (status, own) in info.items():
-        if status == DONE.value:
+        if status in done:
             result[tid] = (own, None)
             continue
         # Iterative post-order DFS over the waiter graph (no recursion limit).
@@ -38,7 +41,7 @@ def effective_priorities(conn: sqlite3.Connection) -> dict[str, tuple[int, str |
             cur, expanded = stack.pop()
             if cur in memo:
                 continue
-            live = [w for w in waiters.get(cur, []) if info[w][0] != DONE.value]
+            live = [w for w in waiters.get(cur, []) if info[w][0] not in done]
             if not expanded:
                 stack.append((cur, True))
                 stack.extend((w, False) for w in live if w not in memo)
@@ -55,6 +58,7 @@ def hydrate(conn: sqlite3.Connection, rows: list[sqlite3.Row], with_effective: b
     if not rows:
         return []
     effective = effective_priorities(conn) if with_effective else {}
+    statuses = StatusSet.load(conn)
     ids = [r["id"] for r in rows]
     depends: dict[str, list[str]] = {i: [] for i in ids}
     dependents: dict[str, list[str]] = {i: [] for i in ids}
@@ -82,6 +86,7 @@ def hydrate(conn: sqlite3.Connection, rows: list[sqlite3.Row], with_effective: b
             task[f] = json.loads(task[f])
         task["depends"], task["dependents"] = depends[task["id"]], dependents[task["id"]]
         task["former_ids"] = former[task["id"]]
+        task["status_kind"] = statuses.kind(task["status"]).value
         if with_effective:
             rank, src = effective[task["id"]]
             task["effective_priority"], task["effective_priority_from"] = PRIORITIES[rank].value, src
@@ -103,24 +108,40 @@ def get_task(conn: sqlite3.Connection, task_id: str) -> dict[str, Any]:
 
 def list_tasks(
     conn: sqlite3.Connection,
-    status: Status | None = None,
+    status: str | None = None,
     assignee: str | None = None,
     priority: Priority | None = None,
     reviewer: str | None = None,
     project_id: str | None = None,
+    kind: Kind | None = None,
 ) -> list[dict[str, Any]]:
+    """Tasks matching every given filter, oldest first. `status` must be a known
+    status id (422 VALIDATION_ERROR otherwise); `kind` matches any status of that kind."""
+    statuses = StatusSet.load(conn)
+    if status is not None and status not in statuses:
+        message = f"unknown status {status!r}; see GET /statuses"
+        raise ApiError(
+            422, "VALIDATION_ERROR", f"status: {message}",
+            details=[{"field": "status", "type": "unknown_status", "message": message}],
+        )
     filters = {
         "project_id": project_id, "reviewer": reviewer, "assignee": assignee,
-        "status": status.value if status else None, "priority": priority.value if priority else None,
+        "status": status, "priority": priority.value if priority else None,
     }
     given = {k: v for k, v in filters.items() if v is not None}
-    where = " WHERE " + " AND ".join(f"{k} = ?" for k in given) if given else ""
-    return hydrate(conn, conn.execute(f"SELECT * FROM tasks{where} ORDER BY num", list(given.values())).fetchall())
+    clauses, params = [f"{k} = ?" for k in given], list(given.values())
+    if kind is not None:
+        ids = statuses.ids(kind)
+        clauses.append(f"status IN ({ph(len(ids))})")
+        params.extend(ids)
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    return hydrate(conn, conn.execute(f"SELECT * FROM tasks{where} ORDER BY num", params).fetchall())
 
 
 def board(conn: sqlite3.Connection, project_id: str | None = None) -> dict[str, list[dict[str, Any]]]:
-    """Columns by status; within a column, highest effective priority first, then oldest."""
-    columns: dict[str, list[dict[str, Any]]] = {s.value: [] for s in Status}
+    """One column per status in board order (position, id), empty ones included;
+    within a column, highest effective priority first, then oldest."""
+    columns: dict[str, list[dict[str, Any]]] = {s: [] for s in StatusSet.load(conn).ids()}
     for task in sorted(list_tasks(conn, project_id=project_id), key=lambda t: PRIORITY_RANK[t["effective_priority"]]):
         columns[task["status"]].append(task)
     return columns

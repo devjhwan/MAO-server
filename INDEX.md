@@ -48,9 +48,9 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 
 - `board/tasks/api.py` - routes `/tasks` CRUD, `/tasks/{id}/history`, `/events`, `/board`.
 - `board/tasks/service.py` - create/update/delete tasks (project resolution, depends/dependents).
-- `board/tasks/models.py` - `Status`, `Priority` enums; `TaskCreate`, `TaskPatch`, `Task`, `Board`, `Event`.
-- `board/tasks/queries.py` - reading tasks: `effective_priorities`, `hydrate`, `load`, `list_tasks`, `board`.
-- `board/tasks/graph.py` - dependency writes and validation (cycles, same project), waiting invariant: `sync_waiting`, `sync_dependents`, `reconcile`.
+- `board/tasks/models.py` - `Priority` enum, default `Status` enum/constants (workflow); `TaskCreate`, `TaskPatch`, `Task` (`status_kind`), `Board` (status id -> tasks), `Event`.
+- `board/tasks/queries.py` - reading tasks by status kind: `effective_priorities`, `hydrate` (`status_kind`), `load`, `list_tasks` (`status`/`kind` filters), `board` (one column per status).
+- `board/tasks/graph.py` - dependency writes and validation (cycles, same project), waiting invariant by status kind: `sync_waiting`, `sync_dependents`, `reconcile`.
 - `board/tasks/ids.py` - `<KEY>-<n>` allocation per project key (`allocate`), case-insensitive/alias lookup (`resolve`, `resolve_many`).
 - `board/tasks/events.py` - change history: `record`, `task_history`, `list_events`.
 
@@ -83,6 +83,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `tests/tasks/test_tasks.py` - task CRUD, list filters, board, field validation.
 - `tests/tasks/test_task_ids.py` - lowercase IDs and old-ID aliases across endpoints.
 - `tests/tasks/test_task_numbering.py` - per-key numbering, inbox fallback, concurrent creates.
+- `tests/tasks/test_status_kinds.py` - tasks with DB statuses: `status_kind`, new ready default, `?status=`/`?kind=` filters, dynamic board, dependency sync.
 - `tests/tasks/test_priority_dependents.py` - priority field/filter/sort, creating a task via `dependents`.
 - `tests/workflow/test_workflow.py` - WAITING/PAUSED, claim-next, dependents, history events.
 - `tests/workflow/test_review.py` - review stage, reviewer claims, rejections, escalation.

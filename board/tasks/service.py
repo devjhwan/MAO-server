@@ -13,7 +13,9 @@ from board.tasks.graph import (
     check_same_project, pending_deps, sync_waiting, update, validate_dependents, validate_depends, write_depends,
 )
 from board.tasks.ids import allocate, resolve_many
-from board.tasks.models import JSON_FIELDS, TASK_FIELDS, TODO, WAITING, TaskCreate, TaskPatch
+from board.statuses.models import Kind
+from board.statuses.service import StatusSet
+from board.tasks.models import JSON_FIELDS, TASK_FIELDS, TaskCreate, TaskPatch
 from board.tasks.queries import get_task, load
 
 
@@ -45,11 +47,14 @@ def create_task(conn: sqlite3.Connection, body: TaskCreate, actor: str | None) -
     check_same_project(conn, project_id, body.dependents, "dependents")
     pending = pending_deps(conn, body.depends)
 
+    statuses = StatusSet.load(conn)
+    status = statuses.waiting if pending else statuses.default(Kind.READY)  # K1
+
     task_id, num = allocate(conn, project_id)
     ts = now()
     fields = body.model_dump(include={"priority", "assignee", "reviewer", "goal", "context", *JSON_FIELDS} - {"artifacts"})
     values = {
-        "id": task_id, "num": num, "project_id": project_id, "status": (WAITING if pending else TODO).value,
+        "id": task_id, "num": num, "project_id": project_id, "status": status,
         **{k: dumps(v) if k in JSON_FIELDS else (v.value if isinstance(v, Enum) else v) for k, v in fields.items()},
         "version": 1, "created_at": ts, "updated_at": ts,
     }
@@ -62,7 +67,7 @@ def create_task(conn: sqlite3.Connection, body: TaskCreate, actor: str | None) -
     record(conn, task_id, "created", actor, 1, changes, {"pending": pending} if pending else None)
 
     # Hook the new task in as a dependency of the requested tasks. They are not
-    # DONE (validated), so each becomes WAITING or PAUSED.
+    # of kind `done` or `review` (validated), so each becomes `waiting` or `paused`.
     for dependent_id in body.dependents:
         dependent = load(conn, dependent_id)
         update(conn, dependent, {"depends": [*dependent["depends"], task_id]}, event="updated", actor=actor, meta={"trigger": task_id})

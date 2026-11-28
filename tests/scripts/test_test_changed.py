@@ -23,7 +23,7 @@ def test_graph_matches_board_imports():
         "core": set(),
         "projects": {"core"},
         "statuses": {"core"},
-        "tasks": {"core", "projects"},
+        "tasks": {"core", "projects", "statuses"},
         "workflow": {"core", "projects", "tasks"},
     }
 

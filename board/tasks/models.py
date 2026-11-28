@@ -1,5 +1,6 @@
-"""Task statuses, priorities and request/response models. Field types and limits
-live in board/core/fields.py."""
+"""Task priorities and request/response models. Field types and limits live in
+board/core/fields.py. Statuses are rows of the `statuses` table (board/statuses/);
+the `Status` enum and constants below are the defaults, still used by workflow/."""
 
 from enum import Enum
 from typing import Any
@@ -10,6 +11,7 @@ from board.core.fields import (
     AcceptanceCriteria, Artifacts, Assignee, Constraints, Context, Depends, Goal, InputFiles, ProjectId,
 )
 from board.core.models import Patch, Strict
+from board.statuses.models import Kind
 
 
 class Status(str, Enum):
@@ -84,7 +86,8 @@ class Task(BaseModel):
     id: str  # <KEY>-<n>, numbered per project key, never reused
     former_ids: list[str]  # old IDs that still resolve to this task (task_aliases); usually []
     project_id: str  # set at creation, never changes ("inbox" if no project fits)
-    status: Status
+    status: str  # id of a row in `statuses` (GET /statuses)
+    status_kind: Kind  # kind of `status` (read-only)
     priority: Priority
     # Highest priority among this task and every unfinished task that
     # (transitively) waits on it. Used for claim-next and board order.
@@ -110,13 +113,8 @@ class Task(BaseModel):
     updated_at: str
 
 
-class Board(BaseModel):
-    WAITING: list[Task]
-    TODO: list[Task]
-    IN_PROGRESS: list[Task]
-    REVIEW: list[Task]
-    PAUSED: list[Task]
-    DONE: list[Task]
+# GET /board: status id -> tasks, one key per status in board order (position, id).
+Board = dict[str, list[Task]]
 
 
 class Event(BaseModel):

@@ -30,7 +30,7 @@ DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 시작할 때 옛 D
 
 서버는 시작할 때마다 이 순서로 DB를 맞춘다: 스키마(`CREATE TABLE IF NOT EXISTS`, 없으면 `projects.key` 컬럼·유일 인덱스 추가) -> 예약 프로젝트 `inbox` 보장 -> 키 없는 프로젝트의 키 채우기(아래 "Project") -> 데이터 마이그레이션(`board/core/migrations.py`) -> 상태·전이 시드와 검사 -> WAITING 규칙 재정리.
 
-상태·전이 시드: `statuses` 테이블이 비어 있을 때만(새 DB, 이 기능 이전의 DB) `MAO_STATUS_DEFAULTS` 파일의 상태 6개·전이 9개를 넣는다. 그 뒤로는 파일을 다시 읽지 않는다 (`transitions`만 비어 있어도 다시 넣지 않는다). 파일이 잘못되었으면(kind 누락, 한 kind에 기본 상태 둘, 규칙과 kind 불일치 ...) `RuntimeError("invalid status defaults ...")`로 서버가 뜨지 않는다. 태스크가 `statuses`에 없는 상태를 쓰고 있어도(`tasks use unknown statuses: ...`) 서버가 뜨지 않는다. 설계: `docs/design/statuses.md`. 상태·전이는 `/statuses`, `/transitions` API로 고칠 수 있다 (아래 "상태와 전이 정의"). 태스크 쪽 동작은 아직 고정된 6개 상태 그대로다.
+상태·전이 시드: `statuses` 테이블이 비어 있을 때만(새 DB, 이 기능 이전의 DB) `MAO_STATUS_DEFAULTS` 파일의 상태 6개·전이 9개를 넣는다. 그 뒤로는 파일을 다시 읽지 않는다 (`transitions`만 비어 있어도 다시 넣지 않는다). 파일이 잘못되었으면(kind 누락, 한 kind에 기본 상태 둘, 규칙과 kind 불일치 ...) `RuntimeError("invalid status defaults ...")`로 서버가 뜨지 않는다. 태스크가 `statuses`에 없는 상태를 쓰고 있어도(`tasks use unknown statuses: ...`) 서버가 뜨지 않는다. 설계: `docs/design/statuses.md`. 상태·전이는 `/statuses`, `/transitions` API로 고칠 수 있다 (아래 "상태와 전이 정의"). 태스크 생성·의존성 동기화·목록 필터·보드는 DB의 상태와 kind를 따르고, 상태 변경·claim-next·lease·리뷰는 아직 고정된 6개 상태 그대로다.
 
 데이터 마이그레이션은 `PRAGMA user_version`으로 번호를 매긴다. `0` = 옛 형식, `1` = 태스크 ID 전환 완료. 이후 스키마 변경도 이 번호를 이어 쓴다. 새 DB는 옮길 것이 없어 `user_version = 1`만 쓴다.
 
@@ -166,7 +166,8 @@ docker-compose.yml     mao-server (127.0.0.1:8000, mao-data 볼륨)
 | `id` | 서버 발급 `<KEY>-<n>`(프로젝트 키 + 그 키 안의 번호, 0 채움 없음). 예: `MS-1`, `MAO-103`, `INBOX-2`. 삭제돼도 재사용 안 함. 번호는 키에 묶여 있어 프로젝트를 지우고 같은 키로 다시 만들어도 이어서 센다. 입력 형식은 `^[A-Za-z][A-Za-z0-9]{1,5}-\d+$` |
 | `former_ids` | **읽기 전용**. 이 태스크로 해석되는 옛 ID 목록(`task_aliases`, ID 순). 보통 `[]` |
 | `project_id` | 속한 프로젝트(항상 있음, `null`이 아님). 생성 시에만 지정(위 참고) |
-| `status` | `WAITING` / `TODO` / `IN_PROGRESS` / `REVIEW` / `PAUSED` / `DONE` |
+| `status` | `statuses` 테이블의 상태 id (기본값: `WAITING` / `TODO` / `IN_PROGRESS` / `REVIEW` / `PAUSED` / `DONE`). 목록은 `GET /statuses` |
+| `status_kind` | **읽기 전용**. `status`의 kind (`waiting` / `ready` / `active` / `review` / `paused` / `done`) |
 | `priority` | `CRITICAL` / `HIGH` / `MEDIUM` / `LOW`, 기본 `MEDIUM` |
 | `effective_priority` | **읽기 전용**. 실제 순서에 쓰이는 priority (아래 참고) |
 | `effective_priority_from` | **읽기 전용**. priority를 물려준 태스크 ID, 자기 값이면 `null` |
@@ -234,7 +235,7 @@ CRITICAL 태스크가 LOW 선행 작업을 기다리면, 그 선행 작업은 CR
 | PATCH | `/transitions/{id}` | `{"rules"?, "description"?, "expected_version"?}` (`from_status`·`to_status`는 못 바꿈: 지우고 새로 만든다) |
 | DELETE | `/transitions/{id}?expected_version=` | 삭제 |
 | POST | `/tasks` | 생성 (`goal`, `assignee` 필수, `project_id` 필수(`dependents`가 있으면 생략 시 상속), 없으면 422 `PROJECT_REQUIRED`). TODO, 미완료 의존성이 있으면 WAITING. `dependents`로 기존 태스크의 선행 작업 지정 가능 |
-| GET | `/tasks?status=&assignee=&priority=&reviewer=&project_id=` | 목록 (생성 순) |
+| GET | `/tasks?status=&kind=&assignee=&priority=&reviewer=&project_id=` | 목록 (생성 순, 필터는 AND). `status`가 `statuses`에 없으면 `422 VALIDATION_ERROR`(`details[0].type = unknown_status`). `kind`는 그 kind의 모든 상태 (예: `?kind=ready&assignee=coder`는 그 워커의 claim 대상) |
 | GET | `/tasks/{id}` | 조회 |
 | PATCH | `/tasks/{id}` | 부분 수정 (status 제외, assignee는 다른 워커로 변경만 가능) |
 | DELETE | `/tasks/{id}?expected_version=` | 삭제. dependents가 있으면 409 |
@@ -242,7 +243,7 @@ CRITICAL 태스크가 LOW 선행 작업을 기다리면, 그 선행 작업은 CR
 | POST | `/tasks/claim-next` | `{"assignee", "project_id"?}`(생략하면 `inbox`) → 그 프로젝트에서 그 워커의 다음 작업(TODO → IN_PROGRESS) 또는 리뷰(REVIEW, lease만)를 원자적으로 가져감. 없으면 204 |
 | GET | `/tasks/{id}/history` | 변경 이력 (삭제된 태스크도 조회 가능) |
 | GET | `/events?after=&task_id=&limit=` | 전체 이벤트 피드 (`after`로 폴링) |
-| GET | `/board?project_id=` | 컬럼별 보기 (컬럼 안은 effective_priority 높은 순, 같으면 생성 순). `project_id`로 한 프로젝트만 |
+| GET | `/board?project_id=` | 상태 id → 태스크 목록. 키는 모든 상태(빈 컬럼 포함), `position` 다음 `id` 순 (기본값: `WAITING, TODO, IN_PROGRESS, REVIEW, PAUSED, DONE`). 컬럼 안은 effective_priority 높은 순, 같으면 생성 순. `project_id`로 한 프로젝트만. 컬럼 label·kind는 `GET /statuses` |
 | GET | `/health` | 헬스 체크 |
 
 - `PATCH`, `DELETE`, 상태 변경 모두 `expected_version`을 주면 버전이 다를 때 `409 VERSION_CONFLICT`.
@@ -261,7 +262,7 @@ CRITICAL 태스크가 LOW 선행 작업을 기다리면, 그 선행 작업은 CR
 
 #### 상태와 전이 정의 (`/statuses`, `/transitions`)
 
-상태와 전이는 DB(`statuses`, `transitions` 테이블)에 있고 API로 고친다. 이 단계에서는 정의만 바뀌고, 태스크 엔드포인트는 아직 위의 고정된 상태·전이로 동작한다. 상태·전이 변경은 이력(`task_events`)에 남지 않는다 (프로젝트와 같음).
+상태와 전이는 DB(`statuses`, `transitions` 테이블)에 있고 API로 고친다. 태스크 생성(kind `ready`의 기본 상태 또는 `waiting` 상태), 의존성 자동 전이(아래, 목표는 kind의 기본 상태), 목록 필터, 보드는 kind를 따른다. 상태 변경·claim-next·lease·리뷰는 아직 위의 고정된 상태·전이로 동작한다. 상태·전이 변경은 이력(`task_events`)에 남지 않는다 (프로젝트와 같음).
 
 - 상태: `id`(`^[A-Z][A-Z0-9_]{0,31}$`), `kind`(`waiting`, `ready`, `active`, `review`, `paused`, `done` 중 하나), `label`(생략하면 `id`), `description`, `position`(생략하면 최댓값 + 10), `default`. `id`·`kind`는 생성 후 못 바꾼다.
 - kind마다 기본 상태가 정확히 하나다 (서버의 자동 이동 목표). `waiting`·`paused`는 상태가 하나뿐이라 더 추가하면 `409 KIND_IS_SINGLETON`.
@@ -295,6 +296,7 @@ WAITING·PAUSED로 직접 바꾸려 하면 `INVALID_TRANSITION`, 이 상태에�
 - IN_PROGRESS·PAUSED이던 태스크는 **PAUSED**
 
 이 되고, 모두 DONE이 되면 **TODO**로 돌아가 같은 워커의 `claim-next` 대기열에 들어간다.
+(정확히는 kind 기준이다: DONE은 kind `done`의 모든 상태, TODO는 kind `ready`의 기본 상태, WAITING·PAUSED는 kind `waiting`·`paused`의 상태. 새 태스크도 미완료 의존성이 없으면 kind `ready`의 기본 상태로 만들어진다.)
 
 - 계기: 생성, `depends` 수정, 의존 대상이 DONE이 되거나 DONE에서 벗어날 때(reopen)
 - DONE·REVIEW 태스크는 의존 대상이 reopen되거나 `depends`가 바뀌어도 그대로 둔다(작업은 끝났으므로). 다시 해야 하면 명시적으로 reopen·반려한다.

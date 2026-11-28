@@ -3,9 +3,10 @@ from typing import Annotated
 from fastapi import APIRouter, Query, Request, Response
 
 from board.core.deps import Actor, read, write
+from board.statuses.models import Kind
 from board.tasks import events, queries, service
 from board.tasks.ids import resolve
-from board.tasks.models import Board, Event, Priority, Status, Task, TaskCreate, TaskPatch
+from board.tasks.models import Board, Event, Priority, Task, TaskCreate, TaskPatch
 
 router = APIRouter()
 
@@ -18,11 +19,12 @@ def create_task(body: TaskCreate, request: Request, actor: Actor):
 
 @router.get("/tasks", response_model=list[Task])
 def list_tasks(
-    request: Request, status: Status | None = None, assignee: str | None = None,
+    request: Request, status: str | None = None, assignee: str | None = None,
     priority: Priority | None = None, reviewer: str | None = None, project_id: str | None = None,
+    kind: Kind | None = None,
 ):
     with read(request) as conn:
-        return queries.list_tasks(conn, status, assignee, priority, reviewer, project_id)
+        return queries.list_tasks(conn, status, assignee, priority, reviewer, project_id, kind)
 
 
 @router.get("/tasks/{task_id}", response_model=Task)

@@ -1,10 +1,12 @@
 """Writing task rows, dependency validation and the waiting invariant.
 
-Invariant: a task that is not DONE (or REVIEW) is waiting on dependencies iff at
-least one of its `depends` is not DONE. WAITING (never started) and PAUSED
-(was started; assignee kept) express that; clients never set either directly.
-Both return to TODO once every dependency is DONE. DONE and REVIEW tasks are
-never touched (the work is finished), but REVIEW is not DONE for dependents.
+Statuses are read by kind (board/statuses/, `StatusSet`). Invariant: a task whose
+status is not of kind `done` (or `review`) is waiting on dependencies iff at least
+one of its `depends` is not of kind `done`. The `waiting` status (never started)
+and the `paused` status (was started; assignee kept) express that; clients never
+set either directly. Both return to the default `ready` status once every
+dependency is done. Tasks of kind `done` and `review` are never touched (the work
+is finished), but `review` does not satisfy dependents.
 """
 
 import sqlite3
@@ -14,7 +16,9 @@ from board.core import config
 from board.core.errors import ApiError
 from board.core.helpers import dumps, ph, set_columns
 from board.tasks.events import record
-from board.tasks.models import AUTOMATIC, DONE, IN_PROGRESS, JSON_FIELDS, PAUSED, REVIEW, STARTED, TODO, WAITING, Status
+from board.statuses.models import Kind
+from board.statuses.service import StatusSet
+from board.tasks.models import JSON_FIELDS
 from board.tasks.queries import load
 
 
@@ -32,11 +36,11 @@ def update(
 ) -> dict[str, list[Any]]:
     """Apply changed fields, bump version, record one event. No-op if nothing changed.
 
-    Any status write other than IN_PROGRESS drops the lease (including a review
-    release, REVIEW -> REVIEW; a review claim sets only lease fields). Lease fields
+    Any write of a status not of kind `active` drops the lease (including a review
+    release, review -> review; a review claim sets only lease fields). Lease fields
     stay out of the event's `changes`; a newly granted lease goes into `meta`.
     """
-    if "status" in new_values and new_values["status"] != IN_PROGRESS.value:
+    if "status" in new_values and StatusSet.load(conn).kind(new_values["status"]) is not Kind.ACTIVE:
         new_values = {**new_values, "lease_id": None, "lease_expires_at": None}
     changes = {k: [task[k], v] for k, v in new_values.items() if task[k] != v}
     if not changes:
@@ -57,12 +61,20 @@ def update(
 
 # ---------- dependency checks ----------
 
+def _not_done(conn: sqlite3.Connection) -> tuple[str, list[str]]:
+    """SQL condition (and its params) for a task status not of kind `done`."""
+    done = StatusSet.load(conn).ids(Kind.DONE)
+    return f"status NOT IN ({ph(len(done))})", done
+
+
 def pending_deps(conn: sqlite3.Connection, depends: list[str]) -> list[str]:
+    """Dependencies not yet of kind `done`."""
     if not depends:
         return []
+    cond, params = _not_done(conn)
     return [r[0] for r in conn.execute(
-        f"SELECT id FROM tasks WHERE id IN ({ph(len(depends))}) AND status != ? ORDER BY num",
-        [*depends, DONE.value],
+        f"SELECT id FROM tasks WHERE id IN ({ph(len(depends))}) AND {cond} ORDER BY num",
+        [*depends, *params],
     )]
 
 
@@ -112,10 +124,11 @@ def validate_dependents(conn: sqlite3.Connection, depends: list[str], dependents
     looped = [d for d in dependents if d in upstream]
     if looped:
         raise ApiError(409, "DEPENDENCY_CYCLE", f"dependents would create a dependency cycle: {', '.join(looped)}", field="dependents")
-    done = [d for d in dependents if found[d] == DONE.value]
+    statuses = StatusSet.load(conn)
+    done = [d for d in dependents if statuses.kind(found[d]) is Kind.DONE]
     if done:
         raise ApiError(409, "DEPENDENT_DONE", f"cannot add a dependency to DONE tasks: {', '.join(done)}; reopen them first", field="dependents", done=done)
-    in_review = [d for d in dependents if found[d] == REVIEW.value]
+    in_review = [d for d in dependents if statuses.kind(found[d]) is Kind.REVIEW]
     if in_review:
         raise ApiError(
             409, "DEPENDENT_IN_REVIEW",
@@ -143,18 +156,21 @@ def check_same_project(conn: sqlite3.Connection, project_id: str | None, ids: li
 # ---------- waiting invariant ----------
 
 def sync_waiting(conn: sqlite3.Connection, task_id: str, actor: str | None, trigger: str) -> None:
+    """Move a task between `waiting`/`paused` and the default `ready` status to
+    match its dependencies (K7). Event types are the kind names."""
     task = load(conn, task_id)
-    status = Status(task["status"])
-    if status in (DONE, REVIEW):
+    statuses = StatusSet.load(conn)
+    kind = statuses.kind(task["status"])
+    if kind in (Kind.DONE, Kind.REVIEW):
         return
     pending = pending_deps(conn, task["depends"])
     if pending:
-        target = PAUSED if status in STARTED else WAITING
-        if status is not target:
-            update(conn, task, {"status": target.value}, event=target.value.lower(), actor=actor,
+        target = Kind.PAUSED if kind in (Kind.ACTIVE, Kind.PAUSED) else Kind.WAITING
+        if kind is not target:
+            update(conn, task, {"status": statuses.default(target)}, event=target.value, actor=actor,
                    meta={"trigger": trigger, "pending": pending})
-    elif status in AUTOMATIC:
-        update(conn, task, {"status": TODO.value}, event="ready", actor=actor, meta={"trigger": trigger})
+    elif kind in (Kind.WAITING, Kind.PAUSED):
+        update(conn, task, {"status": statuses.default(Kind.READY)}, event="ready", actor=actor, meta={"trigger": trigger})
 
 
 def sync_dependents(conn: sqlite3.Connection, task_id: str, actor: str | None) -> None:
@@ -163,6 +179,7 @@ def sync_dependents(conn: sqlite3.Connection, task_id: str, actor: str | None) -
 
 
 def reconcile(conn: sqlite3.Connection) -> None:
-    """Re-establish the waiting invariant for every unfinished task (run at startup)."""
-    for (task_id,) in conn.execute("SELECT id FROM tasks WHERE status != ? ORDER BY num", (DONE.value,)).fetchall():
+    """Re-establish the waiting invariant for every task not of kind `done` (run at startup)."""
+    cond, params = _not_done(conn)
+    for (task_id,) in conn.execute(f"SELECT id FROM tasks WHERE {cond} ORDER BY num", params).fetchall():
         sync_waiting(conn, task_id, "system", trigger="startup")
