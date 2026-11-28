@@ -1,0 +1,82 @@
+# INDEX
+
+Map of the repo for agents: read this first, then grep. One line per file: `path` - purpose.
+Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite DB at runtime).
+
+## Root
+
+- `README.md` - Korean user doc: run, migrations, tests, code layout, API compatibility, Project/Task fields, endpoints, status transitions, claim-next, leases, review stage, error format.
+- `pyproject.toml` - package `mao-server` (fastapi, uvicorn; dev: pytest, httpx), `mao-server` script, pytest `pythonpath = tests`.
+- `Dockerfile` - python:3.13-slim image that copies `board/` only, `/data` volume, healthcheck on `/health`.
+- `docker-compose.yml` - `mao-server` service on host loopback port, `mao-data` volume.
+- `.dockerignore` - sends only `board/` to the Docker build.
+- `.gitattributes` - LF line endings, binary types.
+
+## board/ (FastAPI app)
+
+- `board/main.py` - `create_app(db_path)`: wires routers, ApiError handler, `/health`, lifespan with lease sweep loop (`_sweep`).
+- `board/__main__.py` - `main()`: runs uvicorn with config HOST/PORT (`python -m board`).
+
+## board/core/ (shared infrastructure)
+
+- `board/core/config.py` - env settings (`MAO_DB_PATH`, `MAO_HOST`, `MAO_PORT`, `MAO_PROJECT_KEYS`, `MAO_LEASE_SWEEP_SECONDS`, `MAO_REVIEW_MAX_REJECTIONS`, `MAO_ESCALATION_ASSIGNEE`), field byte limits, lease bounds.
+- `board/core/db.py` - SQLite `SCHEMA` (tasks, task_depends, task_events, projects, task_aliases, counters) and `Database` (connections, transactions).
+- `board/core/migrations.py` - startup data migrations by `PRAGMA user_version`; `migrate(db)` renames legacy TK- ids to `<KEY>-<n>`.
+- `board/core/deps.py` - request dependencies: `read`/`write` transactions, `Actor` from the X-Actor header.
+- `board/core/errors.py` - `ApiError` rendered as `{"error": {code, message, field?}}`.
+- `board/core/fields.py` - validated pydantic field types (`text`, `text_list`, byte limits, one-line, absolute paths, artifact refs, project key).
+- `board/core/models.py` - request model bases `Strict` (no extra fields) and `Patch`.
+- `board/core/helpers.py` - service helpers: `ph`, `dumps`, `check_version`, `set_columns`, `truncate_bytes`.
+- `board/core/clock.py` - `utcnow`/`now`/`fmt_time`; call via module so tests can patch.
+
+## board/projects/
+
+- `board/projects/api.py` - routes `/projects` CRUD.
+- `board/projects/service.py` - project CRUD logic, `require_project`, `get_project`.
+- `board/projects/models.py` - `ProjectCreate`, `ProjectPatch`, `Project`.
+- `board/projects/keys.py` - `derive_key`, `parse_project_keys`, `backfill_keys` for projects created before `key`.
+- `board/projects/inbox.py` - reserved read-only `inbox` project (key INBOX): `ensure_inbox`, `check_not_reserved`.
+
+## board/tasks/
+
+- `board/tasks/api.py` - routes `/tasks` CRUD, `/tasks/{id}/history`, `/events`, `/board`.
+- `board/tasks/service.py` - create/update/delete tasks (project resolution, depends/dependents).
+- `board/tasks/models.py` - `Status`, `Priority` enums; `TaskCreate`, `TaskPatch`, `Task`, `Board`, `Event`.
+- `board/tasks/queries.py` - reading tasks: `effective_priorities`, `hydrate`, `load`, `list_tasks`, `board`.
+- `board/tasks/graph.py` - dependency writes and validation (cycles, same project), waiting invariant: `sync_waiting`, `sync_dependents`, `reconcile`.
+- `board/tasks/ids.py` - `<KEY>-<n>` allocation per project key (`allocate`), case-insensitive/alias lookup (`resolve`, `resolve_many`).
+- `board/tasks/events.py` - change history: `record`, `task_history`, `list_events`.
+
+## board/workflow/ (status changes, review, claims, leases)
+
+- `board/workflow/api.py` - routes `/tasks/claim-next`, `/tasks/{id}/status`, `/tasks/{id}/heartbeat`.
+- `board/workflow/service.py` - `change_status` (allowed transitions, review gate), `_escalate_rejections` (circuit breaker), `claim_next`, `expire_leases`, `heartbeat`, `new_lease`.
+- `board/workflow/models.py` - `StatusChange`, `ClaimRequest`, `HeartbeatRequest`, `Lease`.
+
+## docs/design/ (Korean design notes)
+
+- `docs/design/statuses.md` - proposal: user-defined task statuses and transitions (status kinds).
+- `docs/design/task-ids.md` - design of per-project task IDs `<KEY>-<n>`, inbox project, TK- migration.
+
+## scripts/
+
+- `scripts/test_changed.py` - run pytest only for board domains changed vs a base branch (`import_graph`, `select`, `changed_files`, `main`).
+
+## tests/ (pytest over HTTP TestClient)
+
+- `tests/board_fixtures.py` - fixtures `client`, `server_url` (real server thread), `clock`; copied by Multi-Agent-Orchestration.
+- `tests/conftest.py` - imports the fixtures from board_fixtures.
+- `tests/helpers.py` - HTTP helpers `make`, `status`, `claim`, `get`, `history`, `error`, `parse`.
+- `tests/core/test_migration.py` - TK- to `<KEY>-<n>` startup migration (history, aliases, rollback, idempotence).
+- `tests/core/test_packaging.py` - Dockerfile/compose agree with code and pyproject.
+- `tests/projects/test_projects.py` - project CRUD, validation, task scoping, project-aware claims.
+- `tests/projects/test_project_keys.py` - project key rules, startup backfill, inbox project.
+- `tests/tasks/test_tasks.py` - task CRUD, list filters, board, field validation.
+- `tests/tasks/test_task_ids.py` - lowercase IDs and old-ID aliases across endpoints.
+- `tests/tasks/test_task_numbering.py` - per-key numbering, inbox fallback, concurrent creates.
+- `tests/tasks/test_priority_dependents.py` - priority field/filter/sort, creating a task via `dependents`.
+- `tests/workflow/test_workflow.py` - WAITING/PAUSED, claim-next, dependents, history events.
+- `tests/workflow/test_review.py` - review stage, reviewer claims, rejections, escalation.
+- `tests/workflow/test_lease.py` - lease claim/heartbeat/expiry/fencing, artifacts.
+- `tests/workflow/test_concurrency.py` - simultaneous claims and status changes on a real server.
+- `tests/scripts/test_test_changed.py` - domain selection in scripts/test_changed.py.
