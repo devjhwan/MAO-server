@@ -4,17 +4,16 @@ from pydantic import BaseModel
 
 from board.core.fields import Artifacts, Assignee, LeaseSeconds, ProjectId, ReviewNotes
 from board.core.models import Strict
-from board.tasks.models import Status
 
 
 class StatusChange(Strict):
-    to: Status
+    to: str  # id of a row in `statuses`; unknown ids give 422 VALIDATION_ERROR
     assignee: Assignee | None = None  # optional reassignment; omitted/null keeps the current one
     expected_version: int | None = None
     lease_id: str | None = None  # if given, must match the current lease (fencing)
-    lease_seconds: LeaseSeconds | None = None  # lease length when entering IN_PROGRESS
+    lease_seconds: LeaseSeconds | None = None  # lease length when entering an `active` status
     artifacts: Artifacts | None = None  # e.g. sent together with to=DONE
-    review_notes: ReviewNotes | None = None  # required when rejecting (REVIEW -> TODO)
+    review_notes: ReviewNotes | None = None  # required on transitions with the `reject` rule
 
 
 class ClaimRequest(Strict):

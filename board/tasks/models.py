@@ -1,6 +1,6 @@
 """Task priorities and request/response models. Field types and limits live in
-board/core/fields.py. Statuses are rows of the `statuses` table (board/statuses/);
-the `Status` enum and constants below are the defaults, still used by workflow/."""
+board/core/fields.py. Statuses are rows of the `statuses` table (board/statuses/),
+read by kind through `StatusSet`."""
 
 from enum import Enum
 from typing import Any
@@ -14,27 +14,12 @@ from board.core.models import Patch, Strict
 from board.statuses.models import Kind
 
 
-class Status(str, Enum):
-    WAITING = "WAITING"  # not started, waiting on dependencies (automatic)
-    TODO = "TODO"
-    IN_PROGRESS = "IN_PROGRESS"
-    REVIEW = "REVIEW"  # work finished, waiting for (or under) review by `reviewer`
-    PAUSED = "PAUSED"  # was started, then a dependency became unfinished (automatic)
-    DONE = "DONE"
-
-
 class Priority(str, Enum):
     CRITICAL = "CRITICAL"
     HIGH = "HIGH"
     MEDIUM = "MEDIUM"
     LOW = "LOW"
 
-
-WAITING, TODO, IN_PROGRESS, REVIEW, PAUSED, DONE = (
-    Status.WAITING, Status.TODO, Status.IN_PROGRESS, Status.REVIEW, Status.PAUSED, Status.DONE,
-)
-AUTOMATIC = (WAITING, PAUSED)
-STARTED = (IN_PROGRESS, PAUSED)
 
 JSON_FIELDS = ("input_files", "constraints", "acceptance_criteria", "artifacts")
 TASK_FIELDS = (
@@ -105,7 +90,7 @@ class Task(BaseModel):
     dependents: list[str]  # tasks whose `depends` include this task
     acceptance_criteria: list[str]
     artifacts: list[str]
-    lease_id: str | None  # set while IN_PROGRESS or a claimed REVIEW
+    lease_id: str | None  # set while `active` or a claimed `review` status
     lease_expires_at: str | None
     lease_expired_count: int  # times this task was reclaimed after a missed heartbeat
     version: int

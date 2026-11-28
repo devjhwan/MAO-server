@@ -283,6 +283,14 @@ def get_transition(conn: sqlite3.Connection, transition_id: str) -> dict[str, An
     return _transition_row(row)
 
 
+def find_transition(conn: sqlite3.Connection, from_status: str, to_status: str) -> dict[str, Any] | None:
+    """The transition from one status to another, or None if there is none."""
+    row = conn.execute(
+        "SELECT * FROM transitions WHERE from_status = ? AND to_status = ?", (from_status, to_status),
+    ).fetchone()
+    return None if row is None else _transition_row(row)
+
+
 def list_transitions(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
         "SELECT t.* FROM transitions t"

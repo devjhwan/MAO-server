@@ -41,14 +41,14 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 
 - `board/statuses/api.py` - routes `/statuses` and `/transitions` CRUD.
 - `board/statuses/models.py` - `Kind`, `Rule` enums, `RULE_KINDS`, `StatusCreate`/`StatusPatch`/`Status`, `TransitionCreate`/`TransitionPatch`/`Transition`, `StatusDefaults` (defaults file).
-- `board/statuses/service.py` - `StatusSet` (kinds/defaults read per transaction), `check_*` definition checks (ApiError), `insert_status`, `insert_transition`, status/transition CRUD (default switching, delete checks), `seed_statuses`, `check_task_statuses`.
+- `board/statuses/service.py` - `StatusSet` (kinds/defaults read per transaction), `check_*` definition checks (ApiError), `insert_status`, `insert_transition`, `find_transition`, status/transition CRUD (default switching, delete checks), `seed_statuses`, `check_task_statuses`.
 - `board/statuses/defaults.json` - default 6 statuses and 9 transitions seeded into an empty DB (`MAO_STATUS_DEFAULTS`).
 
 ## board/tasks/
 
 - `board/tasks/api.py` - routes `/tasks` CRUD, `/tasks/{id}/history`, `/events`, `/board`.
 - `board/tasks/service.py` - create/update/delete tasks (project resolution, depends/dependents).
-- `board/tasks/models.py` - `Priority` enum, default `Status` enum/constants (workflow); `TaskCreate`, `TaskPatch`, `Task` (`status_kind`), `Board` (status id -> tasks), `Event`.
+- `board/tasks/models.py` - `Priority` enum; `TaskCreate`, `TaskPatch`, `Task` (`status_kind`), `Board` (status id -> tasks), `Event`.
 - `board/tasks/queries.py` - reading tasks by status kind: `effective_priorities`, `hydrate` (`status_kind`), `load`, `list_tasks` (`status`/`kind` filters), `board` (one column per status).
 - `board/tasks/graph.py` - dependency writes and validation (cycles, same project), waiting invariant by status kind: `sync_waiting`, `sync_dependents`, `reconcile`.
 - `board/tasks/ids.py` - `<KEY>-<n>` allocation per project key (`allocate`), case-insensitive/alias lookup (`resolve`, `resolve_many`).
@@ -57,7 +57,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 ## board/workflow/ (status changes, review, claims, leases)
 
 - `board/workflow/api.py` - routes `/tasks/claim-next`, `/tasks/{id}/status`, `/tasks/{id}/heartbeat`.
-- `board/workflow/service.py` - `change_status` (allowed transitions, review gate), `_escalate_rejections` (circuit breaker), `claim_next`, `expire_leases`, `heartbeat`, `new_lease`.
+- `board/workflow/service.py` - `change_status` (transitions table, kind checks K2-K6/K13, rules review_gate/approve/reject/resubmit), `_escalate_rejections` (circuit breaker), `claim_next`, `expire_leases`, `heartbeat`, `new_lease`.
 - `board/workflow/models.py` - `StatusChange`, `ClaimRequest`, `HeartbeatRequest`, `Lease`.
 
 ## docs/design/ (Korean design notes)
@@ -88,5 +88,6 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `tests/workflow/test_workflow.py` - WAITING/PAUSED, claim-next, dependents, history events.
 - `tests/workflow/test_review.py` - review stage, reviewer claims, rejections, escalation.
 - `tests/workflow/test_lease.py` - lease claim/heartbeat/expiry/fencing, artifacts.
+- `tests/workflow/test_custom_transitions.py` - custom statuses/transitions: active->active lease, missing transition, 2nd ready claim, expiry to ready default, custom reject, 2nd done status.
 - `tests/workflow/test_concurrency.py` - simultaneous claims and status changes on a real server.
 - `tests/scripts/test_test_changed.py` - domain selection in scripts/test_changed.py.

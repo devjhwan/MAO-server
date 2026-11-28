@@ -262,7 +262,7 @@ CRITICAL 태스크가 LOW 선행 작업을 기다리면, 그 선행 작업은 CR
 
 #### 상태와 전이 정의 (`/statuses`, `/transitions`)
 
-상태와 전이는 DB(`statuses`, `transitions` 테이블)에 있고 API로 고친다. 태스크 생성(kind `ready`의 기본 상태 또는 `waiting` 상태), 의존성 자동 전이(아래, 목표는 kind의 기본 상태), 목록 필터, 보드는 kind를 따른다. 상태 변경·claim-next·lease·리뷰는 아직 위의 고정된 상태·전이로 동작한다. 상태·전이 변경은 이력(`task_events`)에 남지 않는다 (프로젝트와 같음).
+상태와 전이는 DB(`statuses`, `transitions` 테이블)에 있고 API로 고친다. 태스크 생성(kind `ready`의 기본 상태 또는 `waiting` 상태), 의존성 자동 전이(아래, 목표는 kind의 기본 상태), 목록 필터, 보드, 상태 변경, claim-next, lease, 리뷰는 모두 kind와 전이 표를 따른다. 위 표와 아래 설명은 기본값(`board/statuses/defaults.json`)이다. 상태·전이 변경은 이력(`task_events`)에 남지 않는다 (프로젝트와 같음).
 
 - 상태: `id`(`^[A-Z][A-Z0-9_]{0,31}$`), `kind`(`waiting`, `ready`, `active`, `review`, `paused`, `done` 중 하나), `label`(생략하면 `id`), `description`, `position`(생략하면 최댓값 + 10), `default`. `id`·`kind`는 생성 후 못 바꾼다.
 - kind마다 기본 상태가 정확히 하나다 (서버의 자동 이동 목표). `waiting`·`paused`는 상태가 하나뿐이라 더 추가하면 `409 KIND_IS_SINGLETON`.
@@ -273,7 +273,29 @@ CRITICAL 태스크가 LOW 선행 작업을 기다리면, 그 선행 작업은 CR
 - kind `waiting`/`paused`로 들어가거나 `waiting`에서 나가는 전이, `paused`에서 `ready`가 아닌 kind로 가는 전이는 `422 AUTOMATIC_STATUS` (서버가 자동으로 옮기는 상태). 규칙이 맞지 않는 kind 사이에 있으면 `422 RULE_NOT_APPLICABLE`(`rule`에 이름; `review_gate`는 active→done, `approve`는 review→done, `reject`는 review→ready, `resubmit`은 ready→review).
 - 개수 상한: 상태 32개(`422 TOO_MANY_STATUSES`), 전이 128개(`422 TOO_MANY_TRANSITIONS`).
 
-수동 전이 (`POST /tasks/{id}/status`):
+수동 전이 (`POST /tasks/{id}/status`)는 `transitions` 표에 `(현재 상태, to)` 행이 있어야 한다. 처리 순서:
+
+1. `expected_version`, `lease_id` 펜싱
+2. `to`가 없는 상태면 `422 VALIDATION_ERROR` (`details[0] = {"field": "to", "type": "unknown_status", ...}`)
+3. `to`의 kind가 `waiting`/`paused`면 `409 INVALID_TRANSITION`
+4. 현재 kind가 `waiting`이거나, `paused`인데 `to`가 kind `ready`가 아니면 `409 DEPENDENCIES_NOT_DONE`(`pending` 포함)
+5. 표에 행이 없으면 `409 INVALID_TRANSITION`
+6. kind `review`가 아닌 상태에서 kind `review` 상태로 가는데 `reviewer`가 없으면 `409 NO_REVIEWER`
+7. 규칙 검사(아래), 최종 상태 결정(`review_gate`, 그리고 목표 kind가 `ready`인데 미완료 의존성이 있으면 `waiting` 상태로), 값 반영
+
+전이 규칙(`rules`):
+
+| 규칙 | kind | 검사 | 효과 |
+|---|---|---|---|
+| `review_gate` | active → done | | `reviewer`가 있으면 kind `review`의 기본 상태로 간다 (이벤트 `meta.reviewer`) |
+| `approve` | review → done | | `review_notes`를 비움 |
+| `reject` | review → ready | `review_notes` 필수(`422 REVIEW_NOTES_REQUIRED`) | `review_notes` 저장, `review_rejected_count` +1, 차단기(아래) |
+| `resubmit` | ready → review | `artifacts` 없으면 `409 NOTHING_TO_REVIEW` | `review_notes`를 비움, `meta = {"resubmitted": true, "reviewer": ...}` |
+
+`review_notes`는 `reject` 규칙이 있는 전이에서만 보낼 수 있다(`422 REVIEW_NOTES_NOT_ALLOWED`).
+kind `active`가 아닌 상태에서 `active` 상태로 들어가면 새 lease가 생긴다. `active` 상태끼리 옮기면 lease를 유지하고, `lease_seconds`를 주면 만료 시각만 다시 잡는다. kind `done` 경계를 넘으면 이 태스크를 기다리는 태스크의 대기 상태를 다시 맞춘다.
+
+기본 전이 9개:
 
 - `TODO → IN_PROGRESS`: start
 - `IN_PROGRESS → DONE`: complete. `reviewer`가 있으면 **REVIEW**가 된다
@@ -285,7 +307,7 @@ CRITICAL 태스크가 LOW 선행 작업을 기다리면, 그 선행 작업은 CR
 - `REVIEW → REVIEW`: 잡은 리뷰를 반납(lease만 지우고 리뷰 대기열에 남음)
 - `TODO → REVIEW`: 재제출. 이미 한 작업을 워커 없이 다시 리뷰에 올린다. `reviewer`(없으면 `409 NO_REVIEWER`)와 `artifacts`(없으면 `409 NOTHING_TO_REVIEW`)가 있어야 한다. 마지막 반려의 `review_notes`를 비운다(이력에는 남음). 이벤트 `meta`에 `{"resubmitted": true}`
 
-그 밖에는 REVIEW로 직접 바꿀 수 없다(`INVALID_TRANSITION`). `review_notes`는 반려 외에는 보낼 수 없다(`422 REVIEW_NOTES_NOT_ALLOWED`).
+그 밖에는 REVIEW로 직접 바꿀 수 없다(`INVALID_TRANSITION`).
 
 어떤 전이에서도 assignee는 비워지지 않는다(재배정은 가능). `to: TODO`는 "시작 전 상태로"라는 뜻이며, 의존성이 남아 있으면 서버가 WAITING으로 보낸다.
 WAITING·PAUSED로 직접 바꾸려 하면 `INVALID_TRANSITION`, 이 상태에서 다른 상태로 가려 하면 `DEPENDENCIES_NOT_DONE`(`pending` 포함).
@@ -305,7 +327,7 @@ WAITING·PAUSED로 직접 바꾸려 하면 `INVALID_TRANSITION`, 이 상태에�
 
 ### claim-next
 
-- 대상: `status = TODO`이고 `assignee`가 요청한 값과 같은 태스크, 그리고 `status = REVIEW`이고 `reviewer`가 요청한 값과 같으며 아직 아무도 잡지 않은(lease 없음) 태스크. 다른 워커의 태스크는 절대 주지 않는다.
+- 대상: kind `ready`인 상태(기본값 `TODO`, 어느 것이든)이고 `assignee`가 요청한 값과 같은 태스크(→ kind `active`의 기본 상태 + lease), 그리고 kind `review`인 상태(기본값 `REVIEW`)이고 `reviewer`가 요청한 값과 같으며 아직 아무도 잡지 않은(lease 없음) 태스크. 다른 워커의 태스크는 절대 주지 않는다.
 - 프로젝트: `project_id`를 주면 그 프로젝트의 태스크만, 생략하면 `inbox` 프로젝트의 태스크만 준다. 다른 프로젝트의 태스크는 절대 주지 않는다(워커 worktree는 한 저장소의 것이므로). 없는 프로젝트면 `422 UNKNOWN_PROJECT`.
 - 리뷰를 가져가면 상태는 REVIEW 그대로이고 lease만 생긴다(`claimed` 이벤트, `meta.stage = "review"`). assignee는 바뀌지 않는다.
 - 순서: effective_priority 높은 것 → 오래된 것(생성 순. ID 문자열 순이 아니다)
@@ -322,12 +344,12 @@ POST /tasks/{id}/heartbeat    {"lease_id": "...", "lease_seconds": 300}     → 
 POST /tasks/{id}/status       {"to": "DONE", "lease_id": "...", "artifacts": ["C:/out/report.md"]}
 ```
 
-- 만료되면 서버가 TODO로 돌리고(assignee 유지, `lease_expired_count` +1, `lease_expired` 이벤트) 같은 역할의 다른 인스턴스가 가져갈 수 있다. 리뷰 중 만료되면 REVIEW 그대로 lease만 지워져 다른 reviewer가 가져갈 수 있다.
+- 만료되면 서버가 kind `active` 상태의 태스크를 kind `ready`의 기본 상태(기본값 TODO)로 돌리고(assignee 유지, `lease_expired_count` +1, `lease_expired` 이벤트) 같은 역할의 다른 인스턴스가 가져갈 수 있다. 리뷰 중(kind `review`) 만료되면 상태 그대로 lease만 지워져 다른 reviewer가 가져갈 수 있다.
 - 만료 검사: 모든 쓰기 요청 직전 + 백그라운드 주기(`MAO_LEASE_SWEEP_SECONDS`, 기본 5초). 쓰기 요청이 에러로 실패해도(예: 늦은 heartbeat의 `LEASE_LOST`) 만료 처리는 반영된다.
 - `lease_id`는 펜싱 토큰이다. 회수된 뒤 늦게 돌아온 인스턴스가 heartbeat나 상태 변경에 옛 `lease_id`를 보내면 `409 LEASE_LOST` → 작업을 중단해야 한다.
 - 상태 변경에서 `lease_id`는 선택이다(사람·오케스트레이터는 생략 가능). 에이전트는 항상 보내는 것을 권장한다.
-- heartbeat는 version을 올리지 않고 이력도 남기지 않는다.
-- 상태가 바뀌면 lease는 사라진다(IN_PROGRESS → DONE·REVIEW·TODO·PAUSED, REVIEW → DONE·TODO·REVIEW).
+- heartbeat는 kind `active`/`review` 상태에서 `lease_id`가 맞을 때만 된다. version을 올리지 않고 이력도 남기지 않는다.
+- kind `active`가 아닌 상태로 바뀌면 lease는 사라진다(IN_PROGRESS → DONE·REVIEW·TODO·PAUSED, REVIEW → DONE·TODO·REVIEW).
 
 ### 리뷰 단계
 

@@ -35,7 +35,7 @@ INPUT_FILES_MAX_ITEMS = 50
 ARTIFACTS_MAX_ITEMS = 50
 ARTIFACT_MAX_BYTES = 1024
 
-# Leases: an IN_PROGRESS task returns to TODO if not heartbeated in time.
+# Leases: an `active` task returns to the default `ready` status if not heartbeated in time.
 LEASE_DEFAULT_SECONDS = 600
 LEASE_MIN_SECONDS = 10
 LEASE_MAX_SECONDS = 86400
