@@ -45,7 +45,8 @@ PRIORITY_RANK = {p.value: i for i, p in enumerate(PRIORITIES)}  # CRITICAL=0 ...
 
 class TaskCreate(Strict):
     goal: Goal
-    # Omitted: inherited from `dependents` (blockers, escalations), else unscoped.
+    # Omitted: inherited from `dependents` (blockers, escalations); with neither,
+    # creation fails with PROJECT_REQUIRED. Use "inbox" only if no project fits.
     project_id: ProjectId | None = None
     context: Context = ""
     # Every task is routed to a specific worker (agent name or role).
@@ -80,8 +81,8 @@ class TaskPatch(Patch):
 
 
 class Task(BaseModel):
-    id: str
-    project_id: str | None  # set at creation, never changes; null = unscoped
+    id: str  # <KEY>-<n>, numbered per project key, never reused
+    project_id: str  # set at creation, never changes ("inbox" if no project fits)
     status: Status
     priority: Priority
     # Highest priority among this task and every unfinished task that

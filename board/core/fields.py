@@ -89,7 +89,8 @@ def text_list(total: int, *, one_line: bool = False) -> Any:
     return Annotated[(list[str], Field(max_length=config.LIST_MAX_ITEMS), *map(AfterValidator, [*checks, _items_total_bytes(total)]))]
 
 
-TaskId = Annotated[str, Field(pattern=r"^TK-\d{4,}$")]
+# Task ID input: `<KEY>-<n>` (e.g. MS-12; legacy TK-0001 and lowercase also pass the format).
+TaskId = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9]{1,5}-\d+$")]
 ProjectId = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,31}$")]
 # Project key: 2-6 chars, uppercase letter first. Input is uppercased before checks.
 PROJECT_KEY_PATTERN = r"^[A-Z][A-Z0-9]{1,5}$"

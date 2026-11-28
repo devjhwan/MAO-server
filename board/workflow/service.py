@@ -14,6 +14,7 @@ from typing import Any
 from board.core import clock, config
 from board.core.errors import ApiError
 from board.core.helpers import check_version, ph, truncate_bytes
+from board.projects.inbox import INBOX_ID
 from board.projects.service import require_project
 from board.tasks.graph import pending_deps, sync_dependents, update
 from board.tasks.models import AUTOMATIC, DONE, IN_PROGRESS, PAUSED, REVIEW, TODO, WAITING, Status, TaskCreate
@@ -134,15 +135,15 @@ def claim_next(conn: sqlite3.Connection, req: ClaimRequest, actor: str | None) -
 
     Candidates: TODO tasks assigned to it (-> IN_PROGRESS), and unclaimed REVIEW
     tasks whose reviewer it is (stay REVIEW, get a lease), all within
-    `req.project_id` (none: unscoped tasks only). Order: highest effective priority,
+    `req.project_id` (omitted: the inbox project). Order: highest effective priority,
     then oldest. Must run inside a write (BEGIN IMMEDIATE) transaction.
     """
-    if req.project_id is not None:
-        require_project(conn, req.project_id)
+    project_id = INBOX_ID if req.project_id is None else req.project_id
+    require_project(conn, project_id)
     rows = conn.execute(
-        "SELECT * FROM tasks WHERE project_id IS ? AND ((status = ? AND assignee = ?) "
+        "SELECT * FROM tasks WHERE project_id = ? AND ((status = ? AND assignee = ?) "
         "OR (status = ? AND reviewer = ? AND lease_id IS NULL)) ORDER BY num",
-        (req.project_id, TODO.value, req.assignee, REVIEW.value, req.assignee),
+        (project_id, TODO.value, req.assignee, REVIEW.value, req.assignee),
     ).fetchall()
     if not rows:
         return None

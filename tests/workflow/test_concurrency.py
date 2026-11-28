@@ -32,7 +32,7 @@ def test_two_simultaneous_claims_on_one_task(server_url):
     # Repeat to make a lucky interleaving unlikely to hide a race.
     with httpx.Client(base_url=server_url) as c:
         for _ in range(30):
-            task_id = c.post("/tasks", json={"goal": "race", "assignee": "coder"}).json()["id"]
+            task_id = c.post("/tasks", json={"goal": "race", "assignee": "coder", "project_id": "inbox"}).json()["id"]
 
             results = _fire_together(
                 2,
@@ -59,9 +59,9 @@ def test_many_instances_each_task_claimed_exactly_once(server_url):
     n_tasks, n_instances = 25, 10
     with httpx.Client(base_url=server_url) as c:
         for _ in range(n_tasks):
-            c.post("/tasks", json={"goal": "bulk", "assignee": "coder"})
+            c.post("/tasks", json={"goal": "bulk", "assignee": "coder", "project_id": "inbox"})
         for _ in range(5):
-            c.post("/tasks", json={"goal": "other role", "assignee": "reviewer"})
+            c.post("/tasks", json={"goal": "other role", "assignee": "reviewer", "project_id": "inbox"})
 
     def drain(cl, i):
         got = []
@@ -96,12 +96,12 @@ def test_many_instances_each_task_claimed_exactly_once(server_url):
 
 def test_simultaneous_status_changes_with_same_version(server_url):
     with httpx.Client(base_url=server_url) as c:
-        c.post("/tasks", json={"goal": "cas", "assignee": "w"})
+        c.post("/tasks", json={"goal": "cas", "assignee": "w", "project_id": "inbox"})
 
     results = _fire_together(
         2,
         lambda cl, i: cl.post(
-            f"{server_url}/tasks/TK-0001/status",
+            f"{server_url}/tasks/INBOX-1/status",
             json={"to": "IN_PROGRESS", "expected_version": 1},
         ),
     )

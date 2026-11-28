@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS task_events (
     actor   TEXT,
     version INTEGER NOT NULL,
     changes TEXT NOT NULL,  -- JSON {field: [old, new]}
-    meta    TEXT,           -- JSON, e.g. {"pending": [...], "trigger": "TK-0001"}
+    meta    TEXT,           -- JSON, e.g. {"pending": [...], "trigger": "MS-1"}
     at      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, id);

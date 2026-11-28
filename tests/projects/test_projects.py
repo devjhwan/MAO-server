@@ -86,22 +86,23 @@ def test_task_project_id(client):
     project(client)
     t = task(client, project_id="calc")
     assert t["project_id"] == "calc"
-    assert client.get("/tasks/TK-0001/history").json()[0]["changes"]["project_id"] == [None, "calc"]
-    assert task(client)["project_id"] is None  # unscoped
+    assert client.get("/tasks/CALC-1/history").json()[0]["changes"]["project_id"] == [None, "calc"]
+    assert task(client, project_id="inbox")["project_id"] == "inbox"  # no project fits
+    assert error(client.post("/tasks", json={"goal": "x", "assignee": "c"})) == (422, "PROJECT_REQUIRED")
     assert error(client.post("/tasks", json={"goal": "x", "assignee": "c", "project_id": "nope"})) == (422, "UNKNOWN_PROJECT")
 
 
 def test_project_id_is_immutable(client):
     project(client)
     task(client, project_id="calc")
-    assert client.patch("/tasks/TK-0001", json={"project_id": None}).status_code == 422
+    assert client.patch("/tasks/CALC-1", json={"project_id": None}).status_code == 422
 
 
 def test_blocker_inherits_project_from_dependent(client):
     project(client)
     task(client, project_id="calc")
-    blocker = task(client, goal="decide spec", dependents=["TK-0001"])
-    assert blocker["project_id"] == "calc"
+    blocker = task(client, goal="decide spec", dependents=["CALC-1"])
+    assert blocker["project_id"] == "calc" and blocker["id"] == "CALC-2"
 
 
 def test_escalation_inherits_project(client):
@@ -109,26 +110,26 @@ def test_escalation_inherits_project(client):
     task(client, project_id="calc", reviewer="reviewer")
     for _ in range(3):
         t = client.post("/tasks/claim-next", json={"assignee": "coder", "project_id": "calc"}).json()
-        client.post("/tasks/TK-0001/status", json={"to": "DONE", "lease_id": t["lease_id"], "artifacts": ["/b"]})
+        client.post("/tasks/CALC-1/status", json={"to": "DONE", "lease_id": t["lease_id"], "artifacts": ["/b"]})
         r = client.post("/tasks/claim-next", json={"assignee": "reviewer", "project_id": "calc"}).json()
-        client.post("/tasks/TK-0001/status", json={"to": "TODO", "lease_id": r["lease_id"], "review_notes": "no"})
-    esc = client.get("/tasks/TK-0002").json()
+        client.post("/tasks/CALC-1/status", json={"to": "TODO", "lease_id": r["lease_id"], "review_notes": "no"})
+    esc = client.get("/tasks/CALC-2").json()
     assert esc["goal"].startswith("Resolve repeated review rejection") and esc["project_id"] == "calc"
 
 
 def test_dependencies_never_cross_projects(client):
     project(client)
     project(client, id="web", key="WEB", repo_path="/srv/web")
-    task(client, project_id="calc")  # TK-0001
-    task(client, project_id="web")   # TK-0002
-    task(client)                     # TK-0003 unscoped
-    r = client.post("/tasks", json={"goal": "x", "assignee": "c", "project_id": "web", "depends": ["TK-0001"]})
-    assert error(r) == (409, "CROSS_PROJECT_DEPENDENCY") and r.json()["error"]["other"] == ["TK-0001"]
-    r = client.post("/tasks", json={"goal": "x", "assignee": "c", "project_id": "web", "dependents": ["TK-0001"]})
+    task(client, project_id="calc")   # CALC-1
+    task(client, project_id="web")    # WEB-1
+    task(client, project_id="inbox")  # INBOX-1
+    r = client.post("/tasks", json={"goal": "x", "assignee": "c", "project_id": "web", "depends": ["CALC-1"]})
+    assert error(r) == (409, "CROSS_PROJECT_DEPENDENCY") and r.json()["error"]["other"] == ["CALC-1"]
+    r = client.post("/tasks", json={"goal": "x", "assignee": "c", "project_id": "web", "dependents": ["CALC-1"]})
     assert error(r) == (409, "CROSS_PROJECT_DEPENDENCY")
-    r = client.post("/tasks", json={"goal": "x", "assignee": "c", "dependents": ["TK-0001", "TK-0002"]})
+    r = client.post("/tasks", json={"goal": "x", "assignee": "c", "dependents": ["CALC-1", "WEB-1"]})
     assert error(r) == (409, "CROSS_PROJECT_DEPENDENCY")
-    assert error(client.patch("/tasks/TK-0002", json={"depends": ["TK-0003"]})) == (409, "CROSS_PROJECT_DEPENDENCY")
+    assert error(client.patch("/tasks/WEB-1", json={"depends": ["INBOX-1"]})) == (409, "CROSS_PROJECT_DEPENDENCY")
     assert len(client.get("/tasks").json()) == 3  # nothing created
 
 
@@ -137,9 +138,9 @@ def test_list_and_board_filter_by_project(client):
     project(client, id="web", key="WEB", repo_path="/srv/web")
     task(client, project_id="calc")
     task(client, project_id="web")
-    assert [t["id"] for t in client.get("/tasks", params={"project_id": "web"}).json()] == ["TK-0002"]
+    assert [t["id"] for t in client.get("/tasks", params={"project_id": "web"}).json()] == ["WEB-1"]
     board = client.get("/board", params={"project_id": "calc"}).json()
-    assert [t["id"] for t in board["TODO"]] == ["TK-0001"]
+    assert [t["id"] for t in board["TODO"]] == ["CALC-1"]
     assert len(client.get("/board").json()["TODO"]) == 2
 
 
@@ -148,14 +149,14 @@ def test_list_and_board_filter_by_project(client):
 def test_claim_is_scoped_to_project(client):
     project(client)
     project(client, id="web", key="WEB", repo_path="/srv/web")
-    task(client, project_id="web")   # TK-0001, oldest
-    task(client, project_id="calc")  # TK-0002
-    task(client)                     # TK-0003 unscoped
+    task(client, project_id="web")    # WEB-1, oldest
+    task(client, project_id="calc")   # CALC-1
+    task(client, project_id="inbox")  # INBOX-1
     r = client.post("/tasks/claim-next", json={"assignee": "coder", "project_id": "calc"})
-    assert r.json()["id"] == "TK-0002"
+    assert r.json()["id"] == "CALC-1"
     assert client.post("/tasks/claim-next", json={"assignee": "coder", "project_id": "calc"}).status_code == 204
-    # No project: only unscoped tasks, never another project's.
-    assert client.post("/tasks/claim-next", json={"assignee": "coder"}).json()["id"] == "TK-0003"
+    # No project: only inbox tasks, never another project's.
+    assert client.post("/tasks/claim-next", json={"assignee": "coder"}).json()["id"] == "INBOX-1"
     assert client.post("/tasks/claim-next", json={"assignee": "coder"}).status_code == 204
     assert error(client.post("/tasks/claim-next", json={"assignee": "coder", "project_id": "nope"})) == (422, "UNKNOWN_PROJECT")
 
@@ -165,7 +166,7 @@ def test_review_claim_is_scoped_to_project(client):
     project(client, id="web", key="WEB", repo_path="/srv/web")
     task(client, project_id="web", reviewer="reviewer")
     t = client.post("/tasks/claim-next", json={"assignee": "coder", "project_id": "web"}).json()
-    client.post("/tasks/TK-0001/status", json={"to": "DONE", "lease_id": t["lease_id"], "artifacts": ["/b"]})
+    client.post("/tasks/WEB-1/status", json={"to": "DONE", "lease_id": t["lease_id"], "artifacts": ["/b"]})
     assert client.post("/tasks/claim-next", json={"assignee": "reviewer", "project_id": "calc"}).status_code == 204
     assert client.post("/tasks/claim-next", json={"assignee": "reviewer", "project_id": "web"}).json()["status"] == "REVIEW"
 
@@ -180,7 +181,7 @@ def test_project_survives_restart(tmp_path):
         task(c, project_id="calc")
     with TestClient(create_app(tmp_path / "db.sqlite")) as c:
         assert c.get("/projects/calc").json()["name"] == "Calculator"
-        assert c.get("/tasks/TK-0001").json()["project_id"] == "calc"
+        assert c.get("/tasks/CALC-1").json()["project_id"] == "calc"
 
 
 # ---------- wrapper ----------

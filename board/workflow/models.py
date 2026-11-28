@@ -19,7 +19,7 @@ class StatusChange(Strict):
 
 class ClaimRequest(Strict):
     assignee: Assignee
-    project_id: ProjectId | None = None  # omitted: only unscoped tasks (never another project's)
+    project_id: ProjectId | None = None  # omitted: the inbox project (never another project's tasks)
     lease_seconds: LeaseSeconds | None = None
 
 

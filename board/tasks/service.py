@@ -12,24 +12,25 @@ from board.tasks.events import record
 from board.tasks.graph import (
     check_same_project, pending_deps, sync_waiting, update, validate_dependents, validate_depends, write_depends,
 )
+from board.tasks.ids import allocate
 from board.tasks.models import JSON_FIELDS, TASK_FIELDS, TODO, WAITING, TaskCreate, TaskPatch
 from board.tasks.queries import get_task, load
 
 
-def _resolve_project(conn: sqlite3.Connection, body: TaskCreate) -> str | None:
+def _resolve_project(conn: sqlite3.Connection, body: TaskCreate) -> str:
     """The new task's project: given, or inherited from `dependents` (a blocker or
-    escalation belongs to the project of the task it unblocks)."""
+    escalation belongs to the project of the task it unblocks). Every task has one."""
     if body.project_id is not None:
         require_project(conn, body.project_id)
         return body.project_id
     if not body.dependents:
-        return None
+        raise ApiError(422, "PROJECT_REQUIRED", 'project_id is required (use "inbox" only if no project fits)', field="project_id")
     projects = {r[0] for r in conn.execute(
         f"SELECT project_id FROM tasks WHERE id IN ({ph(len(body.dependents))})", body.dependents,
     )}
     if len(projects) > 1:
         raise ApiError(409, "CROSS_PROJECT_DEPENDENCY", "dependents belong to different projects; pass project_id", field="dependents")
-    return next(iter(projects), None)
+    return next(iter(projects))
 
 
 def create_task(conn: sqlite3.Connection, body: TaskCreate, actor: str | None) -> dict[str, Any]:
@@ -40,8 +41,8 @@ def create_task(conn: sqlite3.Connection, body: TaskCreate, actor: str | None) -
     check_same_project(conn, project_id, body.dependents, "dependents")
     pending = pending_deps(conn, body.depends)
 
-    num = conn.execute("UPDATE counters SET value = value + 1 WHERE name = 'task' RETURNING value").fetchone()[0]
-    task_id, ts = f"TK-{num:04d}", now()
+    task_id, num = allocate(conn, project_id)
+    ts = now()
     fields = body.model_dump(include={"priority", "assignee", "reviewer", "goal", "context", *JSON_FIELDS} - {"artifacts"})
     values = {
         "id": task_id, "num": num, "project_id": project_id, "status": (WAITING if pending else TODO).value,

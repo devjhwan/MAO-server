@@ -4,8 +4,8 @@ from datetime import datetime
 
 
 def make(client, **fields):
-    """Create a task (default assignee "w") and return it."""
-    r = client.post("/tasks", json={"goal": "do something", "assignee": "w", **fields})
+    """Create a task (default assignee "w", project "inbox") and return it."""
+    r = client.post("/tasks", json={"goal": "do something", "assignee": "w", "project_id": "inbox", **fields})
     assert r.status_code == 201, r.text
     return r.json()
 
