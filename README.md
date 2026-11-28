@@ -34,6 +34,19 @@ python -m venv .venv
 .venv\Scripts\python -m pytest
 ```
 
+바뀐 도메인의 테스트만 돌리기:
+
+```powershell
+.venv\Scripts\python scripts/test_changed.py             # main 대비 바뀐 도메인만 pytest
+.venv\Scripts\python scripts/test_changed.py --dry-run   # 고른 테스트 경로만 출력
+.venv\Scripts\python scripts/test_changed.py --base origin/main -- -x -q   # 기준 브랜치, pytest 인자
+```
+
+- 바뀐 파일 = `--base`(기본 `main`)와 HEAD의 merge base 대비 diff (커밋·스테이지·작업 중 변경) + untracked 파일.
+- `board/<도메인>/` 또는 `tests/<도메인>/`이 바뀌면 그 도메인과, 그 도메인을 (직·간접) import하는 도메인의 `tests/<도메인>/`을 돌린다. 의존 관계는 `board/` 소스의 import를 읽어 계산하므로 따로 관리할 표가 없다 (현재: projects → projects, tasks, workflow / tasks → tasks, workflow / workflow → workflow).
+- `board/core/`, `board/main.py` 같은 도메인 밖 파일, `tests/` 루트 파일(helpers, fixture, conftest), `pyproject.toml`, `Dockerfile`, 문서, 그 밖의 경로가 하나라도 바뀌면 전체 suite를 돌린다.
+- 바뀐 파일이 없으면 그렇게 알리고 exit 0. 종료 코드는 pytest의 것이다. 표준 라이브러리와 `git`만 쓴다.
+
 ### 코드 구조
 
 ```
@@ -60,6 +73,9 @@ board/                 도메인별 패키지 (각각 api.py: HTTP 라우트, mo
 tests/                 pytest, 도메인별 폴더 (core/, projects/, tasks/, workflow/)
   helpers.py           공용 HTTP 헬퍼
   board_fixtures.py    fixture (client, server_url, clock)
+  scripts/             scripts/ 테스트
+scripts/
+  test_changed.py      바뀐 도메인의 테스트만 실행
 Dockerfile             보드 이미지 (board만 담는다)
 docker-compose.yml     mao-server (127.0.0.1:8000, mao-data 볼륨)
 ```
