@@ -4,11 +4,11 @@
 from enum import Enum
 from typing import Annotated
 
-from pydantic import AfterValidator, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from board.core import config
 from board.core.fields import text
-from board.core.models import Strict
+from board.core.models import Patch, Strict
 
 
 class Kind(str, Enum):
@@ -71,6 +71,43 @@ class TransitionCreate(Strict):
     to_status: StatusId
     rules: Rules = []
     description: StatusDescription = ""
+
+
+class StatusPatch(Patch):
+    NON_NULL = ("label", "description", "position", "default")
+    label: StatusLabel | None = None
+    description: StatusDescription | None = None
+    position: int | None = None
+    default: bool | None = None  # true makes this the kind's default; false on the default is refused
+
+
+class TransitionPatch(Patch):
+    NON_NULL = ("rules", "description")
+    rules: Rules | None = None
+    description: StatusDescription | None = None
+
+
+class Status(BaseModel):
+    id: str
+    kind: Kind
+    label: str
+    description: str
+    position: int
+    default: bool
+    version: int
+    created_at: str
+    updated_at: str
+
+
+class Transition(BaseModel):
+    id: str
+    from_status: str
+    to_status: str
+    rules: list[Rule]
+    description: str
+    version: int
+    created_at: str
+    updated_at: str
 
 
 class StatusDefaults(Strict):

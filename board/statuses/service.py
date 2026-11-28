@@ -8,16 +8,17 @@ import json
 import logging
 import sqlite3
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 from pydantic import ValidationError
 
 from board.core import config
 from board.core.clock import now
 from board.core.errors import ApiError
-from board.core.helpers import dumps
+from board.core.helpers import check_version, dumps, set_columns
 from board.statuses.models import (
-    AUTOMATIC_KINDS, RULE_KINDS, SINGLETON_KINDS, Kind, Rule, StatusCreate, StatusDefaults, TransitionCreate,
+    AUTOMATIC_KINDS, RULE_KINDS, SINGLETON_KINDS, Kind, Rule, StatusCreate, StatusDefaults, StatusPatch,
+    TransitionCreate, TransitionPatch,
 )
 
 log = logging.getLogger("mao")
@@ -198,6 +199,125 @@ def insert_transition(conn: sqlite3.Connection, data: TransitionCreate, statuses
         " VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
         (data.id, data.from_status, data.to_status, dumps([r.value for r in data.rules]), data.description, ts, ts),
     )
+
+
+# --- HTTP API (docs/design/statuses.md 5.6) ---------------------------------------
+
+def _status_row(row: sqlite3.Row) -> dict[str, Any]:
+    status = dict(row)
+    status["default"] = bool(status.pop("is_default"))
+    return status
+
+
+def _transition_row(row: sqlite3.Row) -> dict[str, Any]:
+    transition = dict(row)
+    transition["rules"] = json.loads(transition["rules"])
+    return transition
+
+
+def get_status(conn: sqlite3.Connection, status_id: str) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM statuses WHERE id = ?", (status_id,)).fetchone()
+    if row is None:
+        raise ApiError(404, "STATUS_NOT_FOUND", f"status {status_id} not found")
+    return _status_row(row)
+
+
+def list_statuses(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    return [_status_row(r) for r in conn.execute("SELECT * FROM statuses ORDER BY position, id")]
+
+
+def _clear_default(conn: sqlite3.Connection, kind: str, keep: str) -> None:
+    """The kind's previous default stops being default (that row's version +1)."""
+    for r in conn.execute(
+        "SELECT id FROM statuses WHERE kind = ? AND is_default = 1 AND id != ?", (kind, keep),
+    ).fetchall():
+        set_columns(conn, "statuses", r["id"], {"is_default": 0})
+
+
+def create_status(conn: sqlite3.Connection, body: StatusCreate) -> dict[str, Any]:
+    insert_status(conn, body)
+    if body.default and body.kind not in SINGLETON_KINDS:
+        _clear_default(conn, body.kind.value, body.id)
+    return get_status(conn, body.id)
+
+
+def update_status(conn: sqlite3.Connection, status_id: str, patch: StatusPatch) -> dict[str, Any]:
+    status = get_status(conn, status_id)
+    check_version(status, patch.expected_version)
+    fields = patch.model_fields_set - {"expected_version"}
+    if "default" in fields and status["default"] and not patch.default:
+        raise ApiError(
+            422, "DEFAULT_REQUIRED",
+            f"status {status_id} is the default of kind {status['kind']}; make another status the default instead",
+            field="default",
+        )
+    cols = {f: getattr(patch, f) for f in fields - {"default"} if status[f] != getattr(patch, f)}
+    if patch.default and not status["default"]:
+        _clear_default(conn, status["kind"], status_id)
+        cols["is_default"] = 1
+    if not cols:
+        return status
+    set_columns(conn, "statuses", status_id, cols)
+    return get_status(conn, status_id)
+
+
+def delete_status(conn: sqlite3.Connection, status_id: str, expected_version: int | None) -> None:
+    """404 -> version -> default -> in use -> delete (its transitions go by FK cascade)."""
+    status = get_status(conn, status_id)
+    check_version(status, expected_version)
+    if status["default"]:
+        raise ApiError(
+            409, "STATUS_IS_DEFAULT",
+            f"status {status_id} is the default of kind {status['kind']}; make another status the default first",
+        )
+    n = conn.execute("SELECT COUNT(*) FROM tasks WHERE status = ?", (status_id,)).fetchone()[0]
+    if n:
+        raise ApiError(409, "STATUS_IN_USE", f"status {status_id} is used by {n} task(s)", tasks=n)
+    conn.execute("DELETE FROM statuses WHERE id = ?", (status_id,))
+
+
+def get_transition(conn: sqlite3.Connection, transition_id: str) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM transitions WHERE id = ?", (transition_id,)).fetchone()
+    if row is None:
+        raise ApiError(404, "TRANSITION_NOT_FOUND", f"transition {transition_id} not found")
+    return _transition_row(row)
+
+
+def list_transitions(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT t.* FROM transitions t"
+        " JOIN statuses f ON f.id = t.from_status JOIN statuses s ON s.id = t.to_status"
+        " ORDER BY f.position, f.id, s.position, s.id, t.id"
+    )
+    return [_transition_row(r) for r in rows]
+
+
+def create_transition(conn: sqlite3.Connection, body: TransitionCreate) -> dict[str, Any]:
+    insert_transition(conn, body, StatusSet.load(conn))
+    return get_transition(conn, body.id)
+
+
+def update_transition(conn: sqlite3.Connection, transition_id: str, patch: TransitionPatch) -> dict[str, Any]:
+    transition = get_transition(conn, transition_id)
+    check_version(transition, patch.expected_version)
+    cols: dict[str, Any] = {}
+    if "rules" in patch.model_fields_set:
+        statuses = StatusSet.load(conn)
+        check_rules(patch.rules, statuses.kind(transition["from_status"]), statuses.kind(transition["to_status"]))
+        rules = [r.value for r in patch.rules]
+        if rules != transition["rules"]:
+            cols["rules"] = dumps(rules)
+    if "description" in patch.model_fields_set and patch.description != transition["description"]:
+        cols["description"] = patch.description
+    if not cols:
+        return transition
+    set_columns(conn, "transitions", transition_id, cols)
+    return get_transition(conn, transition_id)
+
+
+def delete_transition(conn: sqlite3.Connection, transition_id: str, expected_version: int | None) -> None:
+    check_version(get_transition(conn, transition_id), expected_version)
+    conn.execute("DELETE FROM transitions WHERE id = ?", (transition_id,))
 
 
 # --- startup --------------------------------------------------------------------

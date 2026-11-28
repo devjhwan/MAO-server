@@ -14,6 +14,7 @@ from board.core.migrations import migrate
 from board.projects import api as projects
 from board.projects.inbox import ensure_inbox
 from board.projects.keys import backfill_keys
+from board.statuses import api as statuses
 from board.statuses.service import check_task_statuses, seed_statuses
 from board.tasks import api as tasks
 from board.tasks.graph import reconcile
@@ -66,6 +67,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     app.include_router(tasks.router)
     app.include_router(workflow.router)
     app.include_router(projects.router)
+    app.include_router(statuses.router)
 
     @app.get("/health")
     def health():

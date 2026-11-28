@@ -5,7 +5,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 
 ## Root
 
-- `README.md` - Korean user doc: run, migrations, tests, code layout, API compatibility, Project/Task fields, endpoints, status transitions, claim-next, leases, review stage, error format.
+- `README.md` - Korean user doc: run, migrations, tests, code layout, API compatibility, Project/Task fields, endpoints, status transitions, status/transition definitions API, claim-next, leases, review stage, error format.
 - `pyproject.toml` - package `mao-server` (fastapi, uvicorn; dev: pytest, httpx), `mao-server` script, pytest `pythonpath = tests`.
 - `Dockerfile` - python:3.13-slim image that copies `board/` only, `/data` volume, healthcheck on `/health`.
 - `docker-compose.yml` - `mao-server` service on host loopback port, `mao-data` volume.
@@ -14,7 +14,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 
 ## board/ (FastAPI app)
 
-- `board/main.py` - `create_app(db_path)`: startup (schema, inbox, keys, migrations, status seed/check, reconcile), wires routers, ApiError handler, `/health`, lifespan with lease sweep loop (`_sweep`).
+- `board/main.py` - `create_app(db_path)`: startup (schema, inbox, keys, migrations, status seed/check, reconcile), wires routers (tasks, workflow, projects, statuses), ApiError handler, `/health`, lifespan with lease sweep loop (`_sweep`).
 - `board/__main__.py` - `main()`: runs uvicorn with config HOST/PORT (`python -m board`).
 
 ## board/core/ (shared infrastructure)
@@ -39,8 +39,9 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 
 ## board/statuses/ (task statuses and transitions)
 
-- `board/statuses/models.py` - `Kind`, `Rule` enums, `RULE_KINDS`, `StatusCreate`, `TransitionCreate`, `StatusDefaults` (defaults file).
-- `board/statuses/service.py` - `StatusSet` (kinds/defaults read per transaction), `check_*` definition checks (ApiError), `insert_status`, `insert_transition`, `seed_statuses`, `check_task_statuses`.
+- `board/statuses/api.py` - routes `/statuses` and `/transitions` CRUD.
+- `board/statuses/models.py` - `Kind`, `Rule` enums, `RULE_KINDS`, `StatusCreate`/`StatusPatch`/`Status`, `TransitionCreate`/`TransitionPatch`/`Transition`, `StatusDefaults` (defaults file).
+- `board/statuses/service.py` - `StatusSet` (kinds/defaults read per transaction), `check_*` definition checks (ApiError), `insert_status`, `insert_transition`, status/transition CRUD (default switching, delete checks), `seed_statuses`, `check_task_statuses`.
 - `board/statuses/defaults.json` - default 6 statuses and 9 transitions seeded into an empty DB (`MAO_STATUS_DEFAULTS`).
 
 ## board/tasks/
@@ -77,6 +78,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `tests/core/test_packaging.py` - Dockerfile/compose agree with code and pyproject.
 - `tests/projects/test_projects.py` - project CRUD, validation, task scoping, project-aware claims.
 - `tests/projects/test_project_keys.py` - project key rules, startup backfill, inbox project.
+- `tests/statuses/test_api.py` - `/statuses` and `/transitions` CRUD, every 5.6 error code, default switch, cascade delete.
 - `tests/statuses/test_seed.py` - status/transition seeding, invalid defaults files, unknown task statuses at startup, `StatusSet`, checks.
 - `tests/tasks/test_tasks.py` - task CRUD, list filters, board, field validation.
 - `tests/tasks/test_task_ids.py` - lowercase IDs and old-ID aliases across endpoints.

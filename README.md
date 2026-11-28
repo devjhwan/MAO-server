@@ -30,7 +30,7 @@ DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 시작할 때 옛 D
 
 서버는 시작할 때마다 이 순서로 DB를 맞춘다: 스키마(`CREATE TABLE IF NOT EXISTS`, 없으면 `projects.key` 컬럼·유일 인덱스 추가) -> 예약 프로젝트 `inbox` 보장 -> 키 없는 프로젝트의 키 채우기(아래 "Project") -> 데이터 마이그레이션(`board/core/migrations.py`) -> 상태·전이 시드와 검사 -> WAITING 규칙 재정리.
 
-상태·전이 시드: `statuses` 테이블이 비어 있을 때만(새 DB, 이 기능 이전의 DB) `MAO_STATUS_DEFAULTS` 파일의 상태 6개·전이 9개를 넣는다. 그 뒤로는 파일을 다시 읽지 않는다 (`transitions`만 비어 있어도 다시 넣지 않는다). 파일이 잘못되었으면(kind 누락, 한 kind에 기본 상태 둘, 규칙과 kind 불일치 ...) `RuntimeError("invalid status defaults ...")`로 서버가 뜨지 않는다. 태스크가 `statuses`에 없는 상태를 쓰고 있어도(`tasks use unknown statuses: ...`) 서버가 뜨지 않는다. 설계: `docs/design/statuses.md`. 아직 상태·전이 API는 없고, 동작은 지금까지와 같다.
+상태·전이 시드: `statuses` 테이블이 비어 있을 때만(새 DB, 이 기능 이전의 DB) `MAO_STATUS_DEFAULTS` 파일의 상태 6개·전이 9개를 넣는다. 그 뒤로는 파일을 다시 읽지 않는다 (`transitions`만 비어 있어도 다시 넣지 않는다). 파일이 잘못되었으면(kind 누락, 한 kind에 기본 상태 둘, 규칙과 kind 불일치 ...) `RuntimeError("invalid status defaults ...")`로 서버가 뜨지 않는다. 태스크가 `statuses`에 없는 상태를 쓰고 있어도(`tasks use unknown statuses: ...`) 서버가 뜨지 않는다. 설계: `docs/design/statuses.md`. 상태·전이는 `/statuses`, `/transitions` API로 고칠 수 있다 (아래 "상태와 전이 정의"). 태스크 쪽 동작은 아직 고정된 6개 상태 그대로다.
 
 데이터 마이그레이션은 `PRAGMA user_version`으로 번호를 매긴다. `0` = 옛 형식, `1` = 태스크 ID 전환 완료. 이후 스키마 변경도 이 번호를 이어 쓴다. 새 DB는 옮길 것이 없어 `user_version = 1`만 쓴다.
 
@@ -89,9 +89,10 @@ board/                 도메인별 패키지 (각각 api.py: HTTP 라우트, mo
   projects/            프로젝트 (api, models, service)
     keys.py            기존 프로젝트의 키 채우기 (MAO_PROJECT_KEYS, 키 유도)
     inbox.py           예약 프로젝트 inbox (시작 시 생성, 읽기 전용)
-  statuses/            태스크 상태와 전이 (DB 테이블, 시작 시 시드)
-    models.py          kind·규칙 enum, 상태·전이 정의 모델
-    service.py         정의 검사, StatusSet (kind 조회), 시드, 시작 시 태스크 상태 검사
+  statuses/            태스크 상태와 전이 (DB 테이블, 시작 시 시드, /statuses·/transitions API)
+    api.py             /statuses, /transitions 라우트
+    models.py          kind·규칙 enum, 상태·전이 요청/응답 모델
+    service.py         정의 검사, StatusSet (kind 조회), CRUD, 시드, 시작 시 태스크 상태 검사
     defaults.json      기본 상태 6개·전이 9개 (MAO_STATUS_DEFAULTS)
   tasks/               태스크
     api.py             태스크 CRUD, 이력, /events, /board 라우트
@@ -222,6 +223,16 @@ CRITICAL 태스크가 LOW 선행 작업을 기다리면, 그 선행 작업은 CR
 | GET | `/projects/{id}` | 조회 |
 | PATCH | `/projects/{id}` | 부분 수정 (`id`·`key` 제외, `expected_version` 지원). `inbox`는 409 |
 | DELETE | `/projects/{id}?expected_version=` | 삭제. 태스크가 남아 있거나 `inbox`면 409 |
+| GET | `/statuses` | 상태 목록 (`position`, `id` 순) |
+| POST | `/statuses` | 상태 추가 `{"id", "kind", "label"?, "description"?, "position"?, "default"?}` → 201 |
+| GET | `/statuses/{id}` | 조회 |
+| PATCH | `/statuses/{id}` | `{"label"?, "description"?, "position"?, "default"?, "expected_version"?}` (`id`·`kind`는 못 바꿈) |
+| DELETE | `/statuses/{id}?expected_version=` | 삭제. 기본 상태거나 태스크가 쓰면 409. 그 상태의 전이도 함께 지워짐 |
+| GET | `/transitions` | 전이 목록 (`from_status`의 position, `to_status`의 position, `id` 순) |
+| POST | `/transitions` | 전이 추가 `{"id", "from_status", "to_status", "rules"?, "description"?}` → 201 |
+| GET | `/transitions/{id}` | 조회 |
+| PATCH | `/transitions/{id}` | `{"rules"?, "description"?, "expected_version"?}` (`from_status`·`to_status`는 못 바꿈: 지우고 새로 만든다) |
+| DELETE | `/transitions/{id}?expected_version=` | 삭제 |
 | POST | `/tasks` | 생성 (`goal`, `assignee` 필수, `project_id` 필수(`dependents`가 있으면 생략 시 상속), 없으면 422 `PROJECT_REQUIRED`). TODO, 미완료 의존성이 있으면 WAITING. `dependents`로 기존 태스크의 선행 작업 지정 가능 |
 | GET | `/tasks?status=&assignee=&priority=&reviewer=&project_id=` | 목록 (생성 순) |
 | GET | `/tasks/{id}` | 조회 |
@@ -247,6 +258,19 @@ CRITICAL 태스크가 LOW 선행 작업을 기다리면, 그 선행 작업은 CR
 | `REVIEW` | 작업 끝, `reviewer`의 리뷰 대기 또는 리뷰 중(lease 있음) | complete 시 서버가 보냄 |
 | `PAUSED` | 시작했지만 의존 태스크가 미완료가 되어 멈춤 | 서버 자동 |
 | `DONE` | 완료 | |
+
+#### 상태와 전이 정의 (`/statuses`, `/transitions`)
+
+상태와 전이는 DB(`statuses`, `transitions` 테이블)에 있고 API로 고친다. 이 단계에서는 정의만 바뀌고, 태스크 엔드포인트는 아직 위의 고정된 상태·전이로 동작한다. 상태·전이 변경은 이력(`task_events`)에 남지 않는다 (프로젝트와 같음).
+
+- 상태: `id`(`^[A-Z][A-Z0-9_]{0,31}$`), `kind`(`waiting`, `ready`, `active`, `review`, `paused`, `done` 중 하나), `label`(생략하면 `id`), `description`, `position`(생략하면 최댓값 + 10), `default`. `id`·`kind`는 생성 후 못 바꾼다.
+- kind마다 기본 상태가 정확히 하나다 (서버의 자동 이동 목표). `waiting`·`paused`는 상태가 하나뿐이라 더 추가하면 `409 KIND_IS_SINGLETON`.
+- `default: true`로 만들거나 고치면 같은 kind의 이전 기본 상태가 `default: false`가 된다 (그 행도 version +1). 기본 상태에 `default: false`를 주면 `422 DEFAULT_REQUIRED` (다른 상태를 `true`로 만들어 바꾼다).
+- 상태 삭제 순서: 없으면 `404 STATUS_NOT_FOUND` → `expected_version` → 기본 상태면 `409 STATUS_IS_DEFAULT` → 그 상태의 태스크가 있으면 `409 STATUS_IN_USE`(`tasks`에 개수) → 삭제. 그 상태를 쓰는 전이도 함께 지워진다.
+- 같은 id의 상태: `409 STATUS_EXISTS`.
+- 전이: `id`(`^[a-z][a-z0-9_-]{0,31}$`), `from_status`, `to_status`(같아도 됨), `rules`(`review_gate`, `approve`, `reject`, `resubmit`), `description`. 없는 상태면 `422 UNKNOWN_STATUS`(field, `status`에 값), 없는 전이면 `404 TRANSITION_NOT_FOUND`, 같은 `id`나 같은 `(from_status, to_status)`가 있으면 `409 TRANSITION_EXISTS`.
+- kind `waiting`/`paused`로 들어가거나 `waiting`에서 나가는 전이, `paused`에서 `ready`가 아닌 kind로 가는 전이는 `422 AUTOMATIC_STATUS` (서버가 자동으로 옮기는 상태). 규칙이 맞지 않는 kind 사이에 있으면 `422 RULE_NOT_APPLICABLE`(`rule`에 이름; `review_gate`는 active→done, `approve`는 review→done, `reject`는 review→ready, `resubmit`은 ready→review).
+- 개수 상한: 상태 32개(`422 TOO_MANY_STATUSES`), 전이 128개(`422 TOO_MANY_TRANSITIONS`).
 
 수동 전이 (`POST /tasks/{id}/status`):
 
