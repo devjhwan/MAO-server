@@ -68,6 +68,7 @@ board/                 도메인별 패키지 (각각 api.py: HTTP 라우트, mo
     api.py             태스크 CRUD, 이력, /events, /board 라우트
     models.py          Status·Priority, 태스크·보드·이벤트 모델
     service.py         태스크 생성·수정·삭제
+    ids.py             태스크 ID 발급 (<KEY>-<n>, 키별 카운터)
     queries.py         조회 (실효 priority, 보드)
     graph.py           행 쓰기, 의존성 검증, WAITING/PAUSED 규칙
     events.py          변경 이력 기록·조회
@@ -105,7 +106,9 @@ docker-compose.yml     mao-server (127.0.0.1:8000, mao-data 볼륨)
 | `conventions` | 모든 변경이 지킬 규칙, 합계 ≤600B |
 | `version`, `created_at`, `updated_at` | 태스크와 같음 |
 
-- 태스크의 `project_id`는 생성 시에만 정하고 바꿀 수 없다. 생략하면 `dependents`의 프로젝트를 물려받는다(blocker, 에스컬레이션 태스크). 그래도 없으면 프로젝트 없는 태스크가 된다.
+- 모든 태스크는 프로젝트에 속한다. 태스크의 `project_id`는 생성 시에만 정하고 바꿀 수 없다. 생략하면 `dependents`의 프로젝트를 물려받는다(blocker, 에스컬레이션 태스크). `project_id`도 `dependents`도 없으면 `422 PROJECT_REQUIRED`(field `project_id`). 맞는 프로젝트가 없을 때만 `inbox`를 쓴다(비권장).
+- 호환성: 예전처럼 `project_id`·`dependents` 없이 `POST /tasks`를 보내면 이제 422다 (의도된 변경). `claim-next`에서 `project_id` 생략은 예전 "프로젝트 없는 태스크만" 대신 `inbox`를 뜻한다.
+- 태스크 ID는 `<KEY>-<n>`이다(아래 Task `id`). 번호는 프로젝트 키마다 1부터 따로 센다.
 - 의존성은 프로젝트를 넘지 않는다. 다른 프로젝트의 태스크를 `depends`·`dependents`로 걸면 `409 CROSS_PROJECT_DEPENDENCY`(`other`에 해당 ID).
 - 없는 프로젝트를 쓰면 `422 UNKNOWN_PROJECT`, 같은 ID로 다시 만들면 `409 PROJECT_EXISTS`, 태스크가 남은 프로젝트를 지우면 `409 PROJECT_HAS_TASKS`.
 - 프로젝트 변경은 이력(task_events)에 남지 않는다.
@@ -129,8 +132,8 @@ docker-compose.yml     mao-server (127.0.0.1:8000, mao-data 볼륨)
 
 | 필드 | 설명 |
 |---|---|
-| `id` | 서버 발급 `TK-0001`, 삭제돼도 재사용 안 함 |
-| `project_id` | 속한 프로젝트. 생성 시에만 지정(위 참고), `null`이면 프로젝트 없음 |
+| `id` | 서버 발급 `<KEY>-<n>`(프로젝트 키 + 그 키 안의 번호, 0 채움 없음). 예: `MS-1`, `MAO-103`, `INBOX-2`. 삭제돼도 재사용 안 함. 번호는 키에 묶여 있어 프로젝트를 지우고 같은 키로 다시 만들어도 이어서 센다. 입력 형식은 `^[A-Za-z][A-Za-z0-9]{1,5}-\d+$` |
+| `project_id` | 속한 프로젝트(항상 있음, `null`이 아님). 생성 시에만 지정(위 참고) |
 | `status` | `WAITING` / `TODO` / `IN_PROGRESS` / `REVIEW` / `PAUSED` / `DONE` |
 | `priority` | `CRITICAL` / `HIGH` / `MEDIUM` / `LOW`, 기본 `MEDIUM` |
 | `effective_priority` | **읽기 전용**. 실제 순서에 쓰이는 priority (아래 참고) |
@@ -160,9 +163,10 @@ docker-compose.yml     mao-server (127.0.0.1:8000, mao-data 볼륨)
 
 ```json
 POST /tasks
-{ "goal": "TK-0007의 API 스펙 확정", "assignee": "spec-writer", "priority": "HIGH", "dependents": ["TK-0007"] }
+{ "goal": "MS-7의 API 스펙 확정", "assignee": "spec-writer", "priority": "HIGH", "dependents": ["MS-7"] }
 ```
 
+- `project_id`를 생략하면 `dependents`의 프로젝트에 만들어진다(위 예는 `MS-7`의 프로젝트, 새 ID도 `MS-<n>`).
 - 새 태스크 ID가 `dependents`에 적힌 각 태스크의 `depends` 끝에 추가된다 (각각 `updated` 이벤트, `meta.trigger`에 새 ID).
 - 그 태스크들은 TODO였으면 WAITING, IN_PROGRESS였으면 PAUSED가 되고, 새 태스크가 DONE이 되면 다시 TODO로 돌아온다.
 - 새 태스크는 자기를 기다리는 태스크의 priority를 물려받으므로(실효 priority), 따로 높이지 않아도 먼저 처리된다.
@@ -187,16 +191,16 @@ CRITICAL 태스크가 LOW 선행 작업을 기다리면, 그 선행 작업은 CR
 | GET | `/projects/{id}` | 조회 |
 | PATCH | `/projects/{id}` | 부분 수정 (`id`·`key` 제외, `expected_version` 지원). `inbox`는 409 |
 | DELETE | `/projects/{id}?expected_version=` | 삭제. 태스크가 남아 있거나 `inbox`면 409 |
-| POST | `/tasks` | 생성 (`goal`, `assignee` 필수, `project_id` 권장). TODO, 미완료 의존성이 있으면 WAITING. `dependents`로 기존 태스크의 선행 작업 지정 가능 |
-| GET | `/tasks?status=&assignee=&priority=&reviewer=&project_id=` | 목록 (ID 순) |
+| POST | `/tasks` | 생성 (`goal`, `assignee` 필수, `project_id` 필수(`dependents`가 있으면 생략 시 상속), 없으면 422 `PROJECT_REQUIRED`). TODO, 미완료 의존성이 있으면 WAITING. `dependents`로 기존 태스크의 선행 작업 지정 가능 |
+| GET | `/tasks?status=&assignee=&priority=&reviewer=&project_id=` | 목록 (생성 순) |
 | GET | `/tasks/{id}` | 조회 |
 | PATCH | `/tasks/{id}` | 부분 수정 (status 제외, assignee는 다른 워커로 변경만 가능) |
 | DELETE | `/tasks/{id}?expected_version=` | 삭제. dependents가 있으면 409 |
 | POST | `/tasks/{id}/status` | `{"to", "assignee"?, "expected_version"?, "lease_id"?, "lease_seconds"?, "artifacts"?, "review_notes"?}`. `assignee`를 주면 재배정, 생략하면 유지 |
-| POST | `/tasks/claim-next` | `{"assignee", "project_id"?}` → 그 프로젝트에서 그 워커의 다음 작업(TODO → IN_PROGRESS) 또는 리뷰(REVIEW, lease만)를 원자적으로 가져감. 없으면 204 |
+| POST | `/tasks/claim-next` | `{"assignee", "project_id"?}`(생략하면 `inbox`) → 그 프로젝트에서 그 워커의 다음 작업(TODO → IN_PROGRESS) 또는 리뷰(REVIEW, lease만)를 원자적으로 가져감. 없으면 204 |
 | GET | `/tasks/{id}/history` | 변경 이력 (삭제된 태스크도 조회 가능) |
 | GET | `/events?after=&task_id=&limit=` | 전체 이벤트 피드 (`after`로 폴링) |
-| GET | `/board?project_id=` | 컬럼별 보기 (컬럼 안은 effective_priority 높은 순, 같으면 ID 순). `project_id`로 한 프로젝트만 |
+| GET | `/board?project_id=` | 컬럼별 보기 (컬럼 안은 effective_priority 높은 순, 같으면 생성 순). `project_id`로 한 프로젝트만 |
 | GET | `/health` | 헬스 체크 |
 
 - `PATCH`, `DELETE`, 상태 변경 모두 `expected_version`을 주면 버전이 다를 때 `409 VERSION_CONFLICT`.
@@ -245,9 +249,9 @@ WAITING·PAUSED로 직접 바꾸려 하면 `INVALID_TRANSITION`, 이 상태에�
 ### claim-next
 
 - 대상: `status = TODO`이고 `assignee`가 요청한 값과 같은 태스크, 그리고 `status = REVIEW`이고 `reviewer`가 요청한 값과 같으며 아직 아무도 잡지 않은(lease 없음) 태스크. 다른 워커의 태스크는 절대 주지 않는다.
-- 프로젝트: `project_id`를 주면 그 프로젝트의 태스크만, 생략하면 프로젝트 없는 태스크만 준다. 다른 프로젝트의 태스크는 절대 주지 않는다(워커 worktree는 한 저장소의 것이므로). 없는 프로젝트면 `422 UNKNOWN_PROJECT`.
+- 프로젝트: `project_id`를 주면 그 프로젝트의 태스크만, 생략하면 `inbox` 프로젝트의 태스크만 준다. 다른 프로젝트의 태스크는 절대 주지 않는다(워커 worktree는 한 저장소의 것이므로). 없는 프로젝트면 `422 UNKNOWN_PROJECT`.
 - 리뷰를 가져가면 상태는 REVIEW 그대로이고 lease만 생긴다(`claimed` 이벤트, `meta.stage = "review"`). assignee는 바뀌지 않는다.
-- 순서: effective_priority 높은 것 → 오래된 것(ID 순)
+- 순서: effective_priority 높은 것 → 오래된 것(생성 순. ID 문자열 순이 아니다)
 - assignee는 개별 에이전트 이름이어도 되고 역할(`coder`, `reviewer` 등)이어도 된다. 역할로 쓰면 같은 역할의 인스턴스 여럿이 한 대기열을 나눠 가진다.
 - 동시 호출: SQLite 쓰기 잠금(`BEGIN IMMEDIATE`)으로 직렬화되어 같은 태스크를 두 인스턴스가 받을 수 없다 (`tests/test_concurrency.py`)
 
@@ -256,7 +260,7 @@ WAITING·PAUSED로 직접 바꾸려 하면 `INVALID_TRANSITION`, 이 상태에�
 IN_PROGRESS가 되거나(claim-next 또는 `to: IN_PROGRESS`) 리뷰를 가져가면 서버가 `lease_id`와 만료 시각을 준다. 기본 600초, `lease_seconds`로 10~86400초 지정.
 
 ```
-POST /tasks/claim-next        {"assignee": "coder", "lease_seconds": 300}   → lease_id 포함 태스크
+POST /tasks/claim-next        {"assignee": "coder", "project_id": "mao-server", "lease_seconds": 300}   → lease_id 포함 태스크
 POST /tasks/{id}/heartbeat    {"lease_id": "...", "lease_seconds": 300}     → 만료 연장
 POST /tasks/{id}/status       {"to": "DONE", "lease_id": "...", "artifacts": ["C:/out/report.md"]}
 ```
@@ -277,12 +281,12 @@ TODO ─claim─▶ IN_PROGRESS ─complete─▶ REVIEW ─approve─▶ DONE
 ```
 
 ```
-POST /tasks                    {"goal": "...", "assignee": "coder", "reviewer": "reviewer"}
-POST /tasks/claim-next         {"assignee": "coder"}      → IN_PROGRESS + lease
-POST /tasks/TK-0001/status     {"to": "DONE", "lease_id": "...", "artifacts": [...]}   → REVIEW
-POST /tasks/claim-next         {"assignee": "reviewer"}   → REVIEW + lease
-POST /tasks/TK-0001/status     {"to": "DONE", "lease_id": "..."}                        → 승인, DONE
-POST /tasks/TK-0001/status     {"to": "TODO", "lease_id": "...", "review_notes": "..."} → 반려, coder에게
+POST /tasks                    {"goal": "...", "project_id": "mao-server", "assignee": "coder", "reviewer": "reviewer"}
+POST /tasks/claim-next         {"assignee": "coder", "project_id": "mao-server"}      → IN_PROGRESS + lease
+POST /tasks/MS-1/status        {"to": "DONE", "lease_id": "...", "artifacts": [...]}   → REVIEW
+POST /tasks/claim-next         {"assignee": "reviewer", "project_id": "mao-server"}   → REVIEW + lease
+POST /tasks/MS-1/status        {"to": "DONE", "lease_id": "..."}                        → 승인, DONE
+POST /tasks/MS-1/status        {"to": "TODO", "lease_id": "...", "review_notes": "..."} → 반려, coder에게
 ```
 
 - 리뷰는 별도 태스크가 아니라 같은 태스크의 한 단계다. 결과물은 같은 태스크의 `artifacts`에 있고, 승인할 때 `artifacts`를 보내지 않으면 그대로 유지된다.
@@ -296,7 +300,7 @@ coder와 reviewer가 끝없이 주고받지 않도록, 반려가 `MAO_REVIEW_MAX
 
 - 반려는 평소처럼 기록되고(`review_notes`, `review_rejected_count`), 그 `status_changed` 이벤트의 `meta`에 `{"escalated": true, "rejections": N}`.
 - 서버가 **에스컬레이션 태스크**를 자동으로 만든다 (actor `system`, blocker 생성과 같은 방식):
-  `goal = "Resolve repeated review rejection of TK-xxxx"`, `assignee = MAO_ESCALATION_ASSIGNEE`(기본 `human`), `context` = 상황 요약 + 마지막 `review_notes`(600B에서 자름), `dependents = [TK-xxxx]`.
+  `goal = "Resolve repeated review rejection of <id>"`, `assignee = MAO_ESCALATION_ASSIGNEE`(기본 `human`), `context` = 상황 요약 + 마지막 `review_notes`(600B에서 자름), `dependents = [<id>]`. 프로젝트는 반려된 태스크의 것을 물려받아 ID도 그 키로 나온다(`MS-<n>`).
 - 반려된 태스크는 그 태스크를 `depends`에 갖게 되어 **WAITING**이 된다. 에스컬레이션 태스크가 DONE이 되면 다시 TODO로 돌아와 같은 assignee가 이어서 한다.
 - 에스컬레이션을 처리하는 쪽(오케스트레이터·사람)이 원인에 맞게 고른다: 스펙·수용 기준 보강(`update_task`), 쪼개기, 다른 역할로 재배정, 리뷰를 무시하고 승인. 그 뒤 에스컬레이션 태스크를 DONE으로.
 - 지금 결과물을 그대로 인정하는 경우: 에스컬레이션을 DONE으로 → 원래 태스크를 재제출(`TODO → REVIEW`) → 승인(`REVIEW → DONE`). 워커를 다시 돌리지 않는다. 재제출만 하고 승인하지 않으면 reviewer가 다시 본다.
@@ -311,7 +315,7 @@ lease 정보는 `changes`가 아니라 `meta`(`lease_id`, `lease_expires_at`)에
 ### 에러 형식
 
 ```json
-{ "error": { "code": "DEPENDENCIES_NOT_DONE", "message": "task is PAUSED; dependencies not done: TK-0001", "pending": ["TK-0001"] } }
+{ "error": { "code": "DEPENDENCIES_NOT_DONE", "message": "task is PAUSED; dependencies not done: MS-1", "pending": ["MS-1"] } }
 ```
 
 ## MCP 래퍼
