@@ -13,13 +13,23 @@ import sqlite3
 
 from board.core.clock import now
 from board.core.db import Database
-from board.projects.inbox import INBOX_ID
-from board.tasks.events import record
-from board.tasks.ids import next_key_id
+from board.core.helpers import dumps
 
 log = logging.getLogger("mao")
 
 SCHEMA_VERSION = 1
+# Raw SQL on purpose: core imports no domain package. These mirror
+# board.projects.inbox.INBOX_ID, board.tasks.ids.allocate and board.tasks.events.record.
+INBOX_ID = "inbox"
+
+
+def _next_key_id(conn: sqlite3.Connection, key: str) -> str:
+    n = conn.execute(
+        "INSERT INTO counters (name, value) VALUES ('key:' || ?, 1) "
+        "ON CONFLICT(name) DO UPDATE SET value = value + 1 RETURNING value",
+        (key,),
+    ).fetchone()[0]
+    return f"{key}-{n}"
 
 
 def _user_version(conn: sqlite3.Connection) -> int:
@@ -43,7 +53,7 @@ def _rename_legacy_tasks(conn: sqlite3.Connection) -> None:
     for row in targets:
         old, project_id = row["id"], row["project_id"]
         target = project_id if project_id is not None else INBOX_ID
-        new = next_key_id(conn, keys[target])
+        new = _next_key_id(conn, keys[target])
         conn.execute(
             "UPDATE tasks SET id = ?, project_id = ?, version = version + 1, updated_at = ? WHERE id = ?",
             (new, target, ts, old),
@@ -56,7 +66,11 @@ def _rename_legacy_tasks(conn: sqlite3.Connection) -> None:
         changes: dict[str, list] = {"id": [old, new]}
         if project_id != target:
             changes["project_id"] = [project_id, target]
-        record(conn, new, "id_changed", "system", version, changes)
+        conn.execute(
+            "INSERT INTO task_events (task_id, type, actor, version, changes, meta, at) "
+            "VALUES (?, 'id_changed', 'system', ?, ?, NULL, ?)",
+            (new, version, dumps(changes), ts),
+        )
     left = conn.execute("SELECT COUNT(*) FROM tasks WHERE project_id IS NULL").fetchone()[0]
     if left:
         raise RuntimeError(f"task id migration left {left} tasks without a project")

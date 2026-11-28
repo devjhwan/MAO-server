@@ -26,17 +26,12 @@ def allocate(conn: sqlite3.Connection, project_id: str) -> tuple[str, int]:
         raise ValueError(f"project {project_id} has no key")
     key = row["key"]
     num = conn.execute("UPDATE counters SET value = value + 1 WHERE name = 'task' RETURNING value").fetchone()[0]
-    return next_key_id(conn, key), num
-
-
-def next_key_id(conn: sqlite3.Connection, key: str) -> str:
-    """Bump `counters('key:<KEY>')` and return `<KEY>-<n>` (also used by the TK- migration)."""
     n = conn.execute(
         "INSERT INTO counters (name, value) VALUES ('key:' || ?, 1) "
         "ON CONFLICT(name) DO UPDATE SET value = value + 1 RETURNING value",
         (key,),
     ).fetchone()[0]
-    return f"{key}-{n}"
+    return f"{key}-{n}", num
 
 
 def resolve(conn: sqlite3.Connection, raw: str) -> str:
