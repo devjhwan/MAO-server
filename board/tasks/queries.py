@@ -68,6 +68,11 @@ def hydrate(conn: sqlite3.Connection, rows: list[sqlite3.Row], with_effective: b
         f"WHERE td.depends_on IN ({ph(len(ids))}) ORDER BY t.num", ids,
     ):
         dependents[dep].append(tid)
+    former: dict[str, list[str]] = {i: [] for i in ids}
+    for old, new in conn.execute(
+        f"SELECT old_id, new_id FROM task_aliases WHERE new_id IN ({ph(len(ids))}) ORDER BY old_id", ids,
+    ):
+        former[new].append(old)
 
     tasks = []
     for row in rows:
@@ -76,6 +81,7 @@ def hydrate(conn: sqlite3.Connection, rows: list[sqlite3.Row], with_effective: b
         for f in JSON_FIELDS:
             task[f] = json.loads(task[f])
         task["depends"], task["dependents"] = depends[task["id"]], dependents[task["id"]]
+        task["former_ids"] = former[task["id"]]
         if with_effective:
             rank, src = effective[task["id"]]
             task["effective_priority"], task["effective_priority_from"] = PRIORITIES[rank].value, src

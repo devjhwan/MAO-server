@@ -82,6 +82,7 @@ class TaskPatch(Patch):
 
 class Task(BaseModel):
     id: str  # <KEY>-<n>, numbered per project key, never reused
+    former_ids: list[str]  # old IDs that still resolve to this task (task_aliases); usually []
     project_id: str  # set at creation, never changes ("inbox" if no project fits)
     status: Status
     priority: Priority

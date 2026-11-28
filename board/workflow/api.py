@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Request, Response
 
 from board.core.deps import Actor, write
+from board.tasks.ids import resolve
 from board.tasks.models import Task
 from board.workflow import service
 from board.workflow.models import ClaimRequest, HeartbeatRequest, Lease, StatusChange
@@ -18,10 +19,10 @@ def claim_next(body: ClaimRequest, request: Request, actor: Actor):
 @router.post("/tasks/{task_id}/status", response_model=Task)
 def change_status(task_id: str, body: StatusChange, request: Request, actor: Actor):
     with write(request) as conn:
-        return service.change_status(conn, task_id, body, actor)
+        return service.change_status(conn, resolve(conn, task_id), body, actor)
 
 
 @router.post("/tasks/{task_id}/heartbeat", response_model=Lease)
 def heartbeat(task_id: str, body: HeartbeatRequest, request: Request):
     with write(request) as conn:
-        return service.heartbeat(conn, task_id, body)
+        return service.heartbeat(conn, resolve(conn, task_id), body)

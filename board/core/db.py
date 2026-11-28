@@ -66,6 +66,14 @@ CREATE TABLE IF NOT EXISTS projects (
     updated_at     TEXT NOT NULL
 );
 
+-- Old task ID -> current ID (case-insensitive lookups use the upper-case form).
+-- No FK to tasks so history of a deleted task stays reachable through its old ID.
+CREATE TABLE IF NOT EXISTS task_aliases (
+    old_id TEXT PRIMARY KEY,
+    new_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_aliases_new ON task_aliases(new_id);
+
 -- Left over from the removed dispatcher switch.
 DROP TABLE IF EXISTS dispatcher;
 

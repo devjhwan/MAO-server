@@ -12,7 +12,7 @@ from board.tasks.events import record
 from board.tasks.graph import (
     check_same_project, pending_deps, sync_waiting, update, validate_dependents, validate_depends, write_depends,
 )
-from board.tasks.ids import allocate
+from board.tasks.ids import allocate, resolve_many
 from board.tasks.models import JSON_FIELDS, TASK_FIELDS, TODO, WAITING, TaskCreate, TaskPatch
 from board.tasks.queries import get_task, load
 
@@ -34,6 +34,10 @@ def _resolve_project(conn: sqlite3.Connection, body: TaskCreate) -> str:
 
 
 def create_task(conn: sqlite3.Connection, body: TaskCreate, actor: str | None) -> dict[str, Any]:
+    body = body.model_copy(update={
+        "depends": resolve_many(conn, body.depends, "depends"),
+        "dependents": resolve_many(conn, body.dependents, "dependents"),
+    })
     validate_depends(conn, None, body.depends)
     validate_dependents(conn, body.depends, body.dependents)
     project_id = _resolve_project(conn, body)
@@ -67,6 +71,8 @@ def create_task(conn: sqlite3.Connection, body: TaskCreate, actor: str | None) -
 
 
 def update_task(conn: sqlite3.Connection, task_id: str, patch: TaskPatch, actor: str | None) -> dict[str, Any]:
+    if patch.depends is not None:
+        patch = patch.model_copy(update={"depends": resolve_many(conn, patch.depends, "depends")})
     task = load(conn, task_id)
     check_version(task, patch.expected_version)
     values = {
