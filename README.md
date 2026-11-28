@@ -23,12 +23,14 @@ docker compose down -v           # 데이터(볼륨)까지 삭제
 - 호스트의 `127.0.0.1`에만 포트를 연다 (인증이 없으므로 외부 노출 금지). 포트 변경: `$env:MAO_PORT=9000; docker compose up -d`
 - DB는 named volume `mao-data`(컨테이너 `/data/mao.db`)에 저장되어 재시작·재빌드 후에도 유지된다. compose 프로젝트 이름을 `mao-server`로 고정해 예전 볼륨을 그대로 쓴다.
 
-환경 변수: `MAO_DB_PATH`(기본 `data/mao.db`), `MAO_HOST`, `MAO_PORT`, `MAO_LEASE_SWEEP_SECONDS`(기본 5), `MAO_REVIEW_MAX_REJECTIONS`(기본 3, 0이면 끔), `MAO_ESCALATION_ASSIGNEE`(기본 `human`), `MAO_PROJECT_KEYS`(기존 프로젝트의 키, 아래 "Project" 참고).
+환경 변수: `MAO_DB_PATH`(기본 `data/mao.db`), `MAO_HOST`, `MAO_PORT`, `MAO_LEASE_SWEEP_SECONDS`(기본 5), `MAO_REVIEW_MAX_REJECTIONS`(기본 3, 0이면 끔), `MAO_ESCALATION_ASSIGNEE`(기본 `human`), `MAO_PROJECT_KEYS`(기존 프로젝트의 키, 아래 "Project" 참고), `MAO_STATUS_DEFAULTS`(상태·전이 기본값 파일, 기본 `board/statuses/defaults.json`).
 DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 시작할 때 옛 DB를 지금 형식으로 맞춘다(아래 "마이그레이션과 업그레이드").
 
 ### 마이그레이션과 업그레이드
 
-서버는 시작할 때마다 이 순서로 DB를 맞춘다: 스키마(`CREATE TABLE IF NOT EXISTS`, 없으면 `projects.key` 컬럼·유일 인덱스 추가) -> 예약 프로젝트 `inbox` 보장 -> 키 없는 프로젝트의 키 채우기(아래 "Project") -> 데이터 마이그레이션(`board/core/migrations.py`) -> WAITING 규칙 재정리.
+서버는 시작할 때마다 이 순서로 DB를 맞춘다: 스키마(`CREATE TABLE IF NOT EXISTS`, 없으면 `projects.key` 컬럼·유일 인덱스 추가) -> 예약 프로젝트 `inbox` 보장 -> 키 없는 프로젝트의 키 채우기(아래 "Project") -> 데이터 마이그레이션(`board/core/migrations.py`) -> 상태·전이 시드와 검사 -> WAITING 규칙 재정리.
+
+상태·전이 시드: `statuses` 테이블이 비어 있을 때만(새 DB, 이 기능 이전의 DB) `MAO_STATUS_DEFAULTS` 파일의 상태 6개·전이 9개를 넣는다. 그 뒤로는 파일을 다시 읽지 않는다 (`transitions`만 비어 있어도 다시 넣지 않는다). 파일이 잘못되었으면(kind 누락, 한 kind에 기본 상태 둘, 규칙과 kind 불일치 ...) `RuntimeError("invalid status defaults ...")`로 서버가 뜨지 않는다. 태스크가 `statuses`에 없는 상태를 쓰고 있어도(`tasks use unknown statuses: ...`) 서버가 뜨지 않는다. 설계: `docs/design/statuses.md`. 아직 상태·전이 API는 없고, 동작은 지금까지와 같다.
 
 데이터 마이그레이션은 `PRAGMA user_version`으로 번호를 매긴다. `0` = 옛 형식, `1` = 태스크 ID 전환 완료. 이후 스키마 변경도 이 번호를 이어 쓴다. 새 DB는 옮길 것이 없어 `user_version = 1`만 쓴다.
 
@@ -65,7 +67,7 @@ python -m venv .venv
 ```
 
 - 바뀐 파일 = `--base`(기본 `main`)와 HEAD의 merge base 대비 diff (커밋·스테이지·작업 중 변경) + untracked 파일.
-- `board/<도메인>/` 또는 `tests/<도메인>/`이 바뀌면 그 도메인과, 그 도메인을 (직·간접) import하는 도메인의 `tests/<도메인>/`을 돌린다. 의존 관계는 `board/` 소스의 import를 읽어 계산하므로 따로 관리할 표가 없다 (현재: projects → projects, tasks, workflow / tasks → tasks, workflow / workflow → workflow).
+- `board/<도메인>/` 또는 `tests/<도메인>/`이 바뀌면 그 도메인과, 그 도메인을 (직·간접) import하는 도메인의 `tests/<도메인>/`을 돌린다. 의존 관계는 `board/` 소스의 import를 읽어 계산하므로 따로 관리할 표가 없다 (현재: projects → projects, tasks, workflow / statuses → statuses / tasks → tasks, workflow / workflow → workflow).
 - `board/core/`, `board/main.py` 같은 도메인 밖 파일, `tests/` 루트 파일(helpers, fixture, conftest), `pyproject.toml`, `Dockerfile`, 문서, 그 밖의 경로가 하나라도 바뀌면 전체 suite를 돌린다.
 - 바뀐 파일이 없으면 그렇게 알리고 exit 0. 종료 코드는 pytest의 것이다. 표준 라이브러리와 `git`만 쓴다.
 
@@ -87,6 +89,10 @@ board/                 도메인별 패키지 (각각 api.py: HTTP 라우트, mo
   projects/            프로젝트 (api, models, service)
     keys.py            기존 프로젝트의 키 채우기 (MAO_PROJECT_KEYS, 키 유도)
     inbox.py           예약 프로젝트 inbox (시작 시 생성, 읽기 전용)
+  statuses/            태스크 상태와 전이 (DB 테이블, 시작 시 시드)
+    models.py          kind·규칙 enum, 상태·전이 정의 모델
+    service.py         정의 검사, StatusSet (kind 조회), 시드, 시작 시 태스크 상태 검사
+    defaults.json      기본 상태 6개·전이 9개 (MAO_STATUS_DEFAULTS)
   tasks/               태스크
     api.py             태스크 CRUD, 이력, /events, /board 라우트
     models.py          Status·Priority, 태스크·보드·이벤트 모델
@@ -96,7 +102,7 @@ board/                 도메인별 패키지 (각각 api.py: HTTP 라우트, mo
     graph.py           행 쓰기, 의존성 검증, WAITING/PAUSED 규칙
     events.py          변경 이력 기록·조회
   workflow/            상태 전이, 리뷰, 차단기, claim, lease, heartbeat (api, models, service)
-tests/                 pytest, 도메인별 폴더 (core/, projects/, tasks/, workflow/)
+tests/                 pytest, 도메인별 폴더 (core/, projects/, statuses/, tasks/, workflow/)
   helpers.py           공용 HTTP 헬퍼
   board_fixtures.py    fixture (client, server_url, clock)
   scripts/             scripts/ 테스트

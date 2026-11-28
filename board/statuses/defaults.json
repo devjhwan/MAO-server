@@ -1,0 +1,36 @@
+{
+  "statuses": [
+    {"id": "WAITING", "kind": "waiting", "label": "WAITING", "position": 10, "default": true,
+     "description": "Not started; waiting on dependencies (automatic)"},
+    {"id": "TODO", "kind": "ready", "label": "TODO", "position": 20, "default": true,
+     "description": "Ready to start; in the assignee's claim-next queue"},
+    {"id": "IN_PROGRESS", "kind": "active", "label": "IN_PROGRESS", "position": 30, "default": true,
+     "description": "Being worked on under a lease"},
+    {"id": "REVIEW", "kind": "review", "label": "REVIEW", "position": 40, "default": true,
+     "description": "Work finished; waiting for or under review by the reviewer"},
+    {"id": "PAUSED", "kind": "paused", "label": "PAUSED", "position": 50, "default": true,
+     "description": "Was started, then a dependency became unfinished (automatic)"},
+    {"id": "DONE", "kind": "done", "label": "DONE", "position": 60, "default": true,
+     "description": "Finished (after review, if any); satisfies dependents"}
+  ],
+  "transitions": [
+    {"id": "start", "from_status": "TODO", "to_status": "IN_PROGRESS", "rules": [],
+     "description": "Start work (takes a lease)"},
+    {"id": "complete", "from_status": "IN_PROGRESS", "to_status": "DONE", "rules": ["review_gate"],
+     "description": "Finish; goes to REVIEW when the task has a reviewer"},
+    {"id": "release", "from_status": "IN_PROGRESS", "to_status": "TODO", "rules": [],
+     "description": "Give the task back to the assignee's queue"},
+    {"id": "release-paused", "from_status": "PAUSED", "to_status": "TODO", "rules": [],
+     "description": "Release a paused task (lands in WAITING)"},
+    {"id": "reopen", "from_status": "DONE", "to_status": "TODO", "rules": [],
+     "description": "Reopen finished work"},
+    {"id": "approve", "from_status": "REVIEW", "to_status": "DONE", "rules": ["approve"],
+     "description": "Approve the review"},
+    {"id": "reject", "from_status": "REVIEW", "to_status": "TODO", "rules": ["reject"],
+     "description": "Reject with review_notes; back to the assignee"},
+    {"id": "release-review", "from_status": "REVIEW", "to_status": "REVIEW", "rules": [],
+     "description": "Drop a claimed review's lease; stays queued"},
+    {"id": "resubmit", "from_status": "TODO", "to_status": "REVIEW", "rules": ["resubmit"],
+     "description": "Send existing artifacts to review again"}
+  ]
+}

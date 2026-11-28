@@ -14,13 +14,13 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 
 ## board/ (FastAPI app)
 
-- `board/main.py` - `create_app(db_path)`: wires routers, ApiError handler, `/health`, lifespan with lease sweep loop (`_sweep`).
+- `board/main.py` - `create_app(db_path)`: startup (schema, inbox, keys, migrations, status seed/check, reconcile), wires routers, ApiError handler, `/health`, lifespan with lease sweep loop (`_sweep`).
 - `board/__main__.py` - `main()`: runs uvicorn with config HOST/PORT (`python -m board`).
 
 ## board/core/ (shared infrastructure)
 
-- `board/core/config.py` - env settings (`MAO_DB_PATH`, `MAO_HOST`, `MAO_PORT`, `MAO_PROJECT_KEYS`, `MAO_LEASE_SWEEP_SECONDS`, `MAO_REVIEW_MAX_REJECTIONS`, `MAO_ESCALATION_ASSIGNEE`), field byte limits, lease bounds.
-- `board/core/db.py` - SQLite `SCHEMA` (tasks, task_depends, task_events, projects, task_aliases, counters) and `Database` (connections, transactions).
+- `board/core/config.py` - env settings (`MAO_DB_PATH`, `MAO_HOST`, `MAO_PORT`, `MAO_PROJECT_KEYS`, `MAO_LEASE_SWEEP_SECONDS`, `MAO_REVIEW_MAX_REJECTIONS`, `MAO_ESCALATION_ASSIGNEE`, `MAO_STATUS_DEFAULTS`), field byte limits, lease bounds, status limits.
+- `board/core/db.py` - SQLite `SCHEMA` (tasks, task_depends, task_events, projects, task_aliases, statuses, transitions, counters) and `Database` (connections, transactions).
 - `board/core/migrations.py` - startup data migrations by `PRAGMA user_version`; `migrate(db)` renames legacy TK- ids to `<KEY>-<n>`.
 - `board/core/deps.py` - request dependencies: `read`/`write` transactions, `Actor` from the X-Actor header.
 - `board/core/errors.py` - `ApiError` rendered as `{"error": {code, message, field?}}`.
@@ -36,6 +36,12 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `board/projects/models.py` - `ProjectCreate`, `ProjectPatch`, `Project`.
 - `board/projects/keys.py` - `derive_key`, `parse_project_keys`, `backfill_keys` for projects created before `key`.
 - `board/projects/inbox.py` - reserved read-only `inbox` project (key INBOX): `ensure_inbox`, `check_not_reserved`.
+
+## board/statuses/ (task statuses and transitions)
+
+- `board/statuses/models.py` - `Kind`, `Rule` enums, `RULE_KINDS`, `StatusCreate`, `TransitionCreate`, `StatusDefaults` (defaults file).
+- `board/statuses/service.py` - `StatusSet` (kinds/defaults read per transaction), `check_*` definition checks (ApiError), `insert_status`, `insert_transition`, `seed_statuses`, `check_task_statuses`.
+- `board/statuses/defaults.json` - default 6 statuses and 9 transitions seeded into an empty DB (`MAO_STATUS_DEFAULTS`).
 
 ## board/tasks/
 
@@ -71,6 +77,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `tests/core/test_packaging.py` - Dockerfile/compose agree with code and pyproject.
 - `tests/projects/test_projects.py` - project CRUD, validation, task scoping, project-aware claims.
 - `tests/projects/test_project_keys.py` - project key rules, startup backfill, inbox project.
+- `tests/statuses/test_seed.py` - status/transition seeding, invalid defaults files, unknown task statuses at startup, `StatusSet`, checks.
 - `tests/tasks/test_tasks.py` - task CRUD, list filters, board, field validation.
 - `tests/tasks/test_task_ids.py` - lowercase IDs and old-ID aliases across endpoints.
 - `tests/tasks/test_task_numbering.py` - per-key numbering, inbox fallback, concurrent creates.

@@ -14,6 +14,7 @@ from board.core.migrations import migrate
 from board.projects import api as projects
 from board.projects.inbox import ensure_inbox
 from board.projects.keys import backfill_keys
+from board.statuses.service import check_task_statuses, seed_statuses
 from board.tasks import api as tasks
 from board.tasks.graph import reconcile
 from board.workflow import api as workflow
@@ -59,6 +60,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         backfill_keys(conn, config.PROJECT_KEYS)
     migrate(app.state.db)  # TK- ids -> <KEY>-<n> once (needs inbox and keys)
     with app.state.db.transaction(write=True) as conn:
+        seed_statuses(conn)  # only when the statuses table is empty
+        check_task_statuses(conn)
         reconcile(conn)
     app.include_router(tasks.router)
     app.include_router(workflow.router)

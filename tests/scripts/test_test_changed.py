@@ -22,6 +22,7 @@ def test_graph_matches_board_imports():
     assert GRAPH == {
         "core": set(),
         "projects": {"core"},
+        "statuses": {"core"},
         "tasks": {"core", "projects"},
         "workflow": {"core", "projects", "tasks"},
     }

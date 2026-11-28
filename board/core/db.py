@@ -77,6 +77,32 @@ CREATE INDEX IF NOT EXISTS idx_task_aliases_new ON task_aliases(new_id);
 -- Left over from the removed dispatcher switch.
 DROP TABLE IF EXISTS dispatcher;
 
+-- Task statuses and allowed manual transitions (board/statuses). tasks.status has
+-- no FK to statuses; the service keeps it consistent (startup check, delete checks).
+CREATE TABLE IF NOT EXISTS statuses (
+    id          TEXT PRIMARY KEY,           -- tasks.status value
+    kind        TEXT NOT NULL,              -- board.statuses.models.Kind
+    label       TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    position    INTEGER NOT NULL,           -- board column order (then id)
+    is_default  INTEGER NOT NULL DEFAULT 0, -- 0/1: target of automatic moves into the kind
+    version     INTEGER NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS transitions (
+    id          TEXT PRIMARY KEY,           -- name, e.g. "approve"
+    from_status TEXT NOT NULL REFERENCES statuses(id) ON DELETE CASCADE,
+    to_status   TEXT NOT NULL REFERENCES statuses(id) ON DELETE CASCADE,
+    rules       TEXT NOT NULL DEFAULT '[]', -- JSON array of rule names
+    description TEXT NOT NULL DEFAULT '',
+    version     INTEGER NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    UNIQUE (from_status, to_status)
+);
+
 -- Monotonic id counter so deleted ids are never reused.
 CREATE TABLE IF NOT EXISTS counters (
     name  TEXT PRIMARY KEY,
