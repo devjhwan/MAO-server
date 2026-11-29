@@ -23,7 +23,7 @@ docker compose down -v           # 데이터(볼륨)까지 삭제
 - 호스트의 `127.0.0.1`에만 포트를 연다 (기본은 인증이 없으므로 외부 노출 금지). 포트 변경: `$env:MAO_PORT=9000; docker compose up -d`
 - DB는 named volume `mao-data`(컨테이너 `/data/mao.db`)에 저장되어 재시작·재빌드 후에도 유지된다. compose 프로젝트 이름을 `mao-server`로 고정해 예전 볼륨을 그대로 쓴다.
 
-환경 변수: `MAO_DB_PATH`(기본 `data/mao.db`), `MAO_HOST`, `MAO_PORT`, `MAO_LEASE_SWEEP_SECONDS`(기본 5), `MAO_REVIEW_MAX_REJECTIONS`(기본 3, 0이면 끔), `MAO_ESCALATION_ASSIGNEE`(기본 `human`), `MAO_PROJECT_KEYS`(기존 프로젝트의 키, 아래 "Project" 참고), `MAO_STATUS_DEFAULTS`(상태·전이 기본값 파일, 기본 `board/statuses/defaults.json`), `MAO_AUTH`(기본 `off`, `on`/`off` 외 값이면 기동 실패), `MAO_ADMIN_TOKEN`(부트스트랩 admin 토큰, DB에 저장 안 함, 32자 이상; 빈 값은 없음과 같다).
+환경 변수: `MAO_DB_PATH`(기본 `data/mao.db`), `MAO_HOST`, `MAO_PORT`, `MAO_LEASE_SWEEP_SECONDS`(기본 5), `MAO_REVIEW_MAX_REJECTIONS`(기본 3, 0이면 끔), `MAO_ESCALATION_ASSIGNEE`(기본 `human`), `MAO_PROJECT_KEYS`(기존 프로젝트의 키, 아래 "Project" 참고), `MAO_STATUS_DEFAULTS`(상태·전이 기본값 파일, 기본 `board/statuses/defaults.json`), `MAO_AUTH`(기본 `off`, `on`/`off` 외 값이면 기동 실패), `MAO_ADMIN_TOKEN`(부트스트랩 admin 토큰, DB에 저장 안 함, 32자 이상; 빈 값은 없음과 같다), `MAO_CORS_ORIGINS`(기본 빈 값, 아래 "CORS").
 DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 시작할 때 옛 DB를 지금 형식으로 맞춘다(아래 "마이그레이션과 업그레이드").
 
 ### 인증
@@ -41,6 +41,15 @@ DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 시작할 때 옛 D
   - 모르는·회수된 토큰: 401 `UNAUTHORIZED`, `"invalid token"`
   - 범위 부족: 403 `FORBIDDEN`, `"needs scope write"`(또는 `admin`)
 - 기동 실패(`RuntimeError`): `MAO_AUTH must be on or off`; `MAO_ADMIN_TOKEN must be at least 32 characters`; `MAO_AUTH=on needs MAO_ADMIN_TOKEN or an admin token`(on인데 `MAO_ADMIN_TOKEN`도, 회수 안 된 admin 토큰도 없을 때).
+
+### CORS
+
+설계: `docs/design/deploy.md` 5.6. 코드: `board/core/config.py` `cors_origins`, `board/main.py` `create_app`.
+
+- `MAO_CORS_ORIGINS`: 쉼표로 구분한 정확한 출처(예: `https://board.example.com`, 끝 `/`는 뗀다). 비어 있으면(기본) CORS 미들웨어를 달지 않는다(지금까지와 같음).
+- 값이 있으면 Starlette `CORSMiddleware`: 메서드 `GET`, `POST`, `PATCH`, `DELETE`, 헤더 `Authorization`, `Content-Type`, `X-Actor`, `allow_credentials=False`(쿠키 없음), `max_age=600`. 목록에 없는 출처에는 `Access-Control-Allow-Origin`을 붙이지 않는다.
+- 인증 미들웨어 바깥에 있어서 preflight(`OPTIONS`)는 토큰 없이 답하고, 401/403 응답에도 CORS 헤더가 붙는다.
+- `*`가 들어 있으면 기동 실패: `RuntimeError("MAO_CORS_ORIGINS must list exact origins, not *")`.
 
 ### 마이그레이션과 업그레이드
 

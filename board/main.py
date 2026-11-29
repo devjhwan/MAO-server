@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from board.auth import api as auth
@@ -57,6 +58,7 @@ async def _lifespan(app: FastAPI):
 
 def create_app(db_path: str | Path | None = None) -> FastAPI:
     auth_on = check_settings(config.AUTH, config.ADMIN_TOKEN)
+    cors_origins = config.cors_origins(config.CORS_ORIGINS)
     app = FastAPI(title="MAO Server", version="0.1.0", lifespan=_lifespan)
     app.state.db = Database(db_path or config.DB_PATH)
     app.state.auth_on = auth_on
@@ -73,6 +75,15 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             check_admin_available(conn, config.ADMIN_TOKEN)
     if auth_on:
         auth_middleware.install(app, config.ADMIN_TOKEN)
+    if cors_origins:  # added after auth, so it wraps it: preflight and 401/403 get CORS headers
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_methods=["GET", "POST", "PATCH", "DELETE"],
+            allow_headers=["Authorization", "Content-Type", "X-Actor"],
+            allow_credentials=False,
+            max_age=600,
+        )
     app.include_router(tasks.router)
     app.include_router(workflow.router)
     app.include_router(projects.router)

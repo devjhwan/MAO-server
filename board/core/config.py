@@ -14,6 +14,18 @@ PORT = int(os.environ.get("MAO_PORT", "8000"))
 AUTH = os.environ.get("MAO_AUTH", "off")
 ADMIN_TOKEN = os.environ.get("MAO_ADMIN_TOKEN") or None
 
+# CORS (docs/design/deploy.md 5.6): comma-separated exact origins. Empty = no CORS
+# middleware. create_app parses it at call time with `cors_origins`.
+CORS_ORIGINS = os.environ.get("MAO_CORS_ORIGINS", "")
+
+
+def cors_origins(raw: str) -> list[str]:
+    """Exact origins from MAO_CORS_ORIGINS; `*` is refused (RuntimeError)."""
+    origins = [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+    if "*" in origins:
+        raise RuntimeError("MAO_CORS_ORIGINS must list exact origins, not *")
+    return origins
+
 # Field limits (UTF-8 bytes). List limits apply to the sum of all items.
 GOAL_MAX_BYTES = 150
 CONTEXT_MAX_BYTES = 600

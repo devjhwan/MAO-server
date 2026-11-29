@@ -14,7 +14,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 
 ## board/ (FastAPI app)
 
-- `board/main.py` - `create_app(db_path)`: startup (schema, inbox, keys, migrations, status seed/check, reconcile), auth settings check (`MAO_AUTH=on` installs the auth middleware), wires routers (tasks, workflow, projects, statuses, auth), `app.state.auth_on`, ApiError handler, `/health`, lifespan with lease sweep loop (`_sweep`).
+- `board/main.py` - `create_app(db_path)`: startup (schema, inbox, keys, migrations, status seed/check, reconcile), auth settings check (`MAO_AUTH=on` installs the auth middleware), CORS middleware outside auth when `MAO_CORS_ORIGINS` is set, wires routers (tasks, workflow, projects, statuses, auth), `app.state.auth_on`, ApiError handler, `/health`, lifespan with lease sweep loop (`_sweep`).
 - `board/__main__.py` - `main()`: runs uvicorn with config HOST/PORT (`python -m board`).
 
 ## board/auth/ (bearer-token auth, MAO_AUTH=on)
@@ -27,7 +27,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 
 ## board/core/ (shared infrastructure)
 
-- `board/core/config.py` - env settings (`MAO_DB_PATH`, `MAO_HOST`, `MAO_PORT`, `MAO_PROJECT_KEYS`, `MAO_LEASE_SWEEP_SECONDS`, `MAO_REVIEW_MAX_REJECTIONS`, `MAO_ESCALATION_ASSIGNEE`, `MAO_STATUS_DEFAULTS`, `MAO_AUTH`, `MAO_ADMIN_TOKEN`), field byte limits, lease bounds, status limits.
+- `board/core/config.py` - env settings (`MAO_DB_PATH`, `MAO_HOST`, `MAO_PORT`, `MAO_PROJECT_KEYS`, `MAO_LEASE_SWEEP_SECONDS`, `MAO_REVIEW_MAX_REJECTIONS`, `MAO_ESCALATION_ASSIGNEE`, `MAO_STATUS_DEFAULTS`, `MAO_AUTH`, `MAO_ADMIN_TOKEN`, `MAO_CORS_ORIGINS` + `cors_origins` parser), field byte limits, lease bounds, status limits.
 - `board/core/db.py` - SQLite `SCHEMA` (tasks, task_depends, task_events, projects, task_aliases, statuses, transitions, counters, api_tokens) and `Database` (connections, transactions).
 - `board/core/migrations.py` - startup data migrations by `PRAGMA user_version`; `migrate(db)` renames legacy TK- ids to `<KEY>-<n>`.
 - `board/core/deps.py` - request dependencies: `read`/`write` transactions, `Actor` from the X-Actor header.
@@ -84,6 +84,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `tests/conftest.py` - imports the fixtures from board_fixtures.
 - `tests/helpers.py` - HTTP helpers `make`, `status`, `claim`, `get`, `history`, `error`, `parse`.
 - `tests/auth/test_auth.py` - MAO_AUTH off/on: public paths, 401/403, scope map, admin env token, principal, hashed storage, last_used_at throttle, startup RuntimeErrors.
+- `tests/auth/test_cors.py` - MAO_CORS_ORIGINS: preflight without token, unlisted origin, CORS headers on 401/403, empty env, `*` RuntimeError.
 - `tests/auth/test_tokens_api.py` - `/auth/tokens` create/list/revoke (201 shape, 409, 422, 404, revoked -> 401, non-admin 403), `/auth/whoami` on and off.
 - `tests/core/test_migration.py` - TK- to `<KEY>-<n>` startup migration (history, aliases, rollback, idempotence).
 - `tests/core/test_packaging.py` - Dockerfile/compose agree with code and pyproject.
