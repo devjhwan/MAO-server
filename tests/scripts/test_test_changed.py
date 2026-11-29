@@ -24,8 +24,8 @@ def test_graph_matches_board_imports():
         "core": set(),
         "projects": {"core"},
         "statuses": {"core"},
-        "tasks": {"core", "projects", "statuses"},
-        "workflow": {"core", "projects", "statuses", "tasks"},
+        "tasks": {"auth", "core", "projects", "statuses"},
+        "workflow": {"auth", "core", "projects", "statuses", "tasks"},
     }
 
 

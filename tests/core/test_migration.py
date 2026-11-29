@@ -101,7 +101,11 @@ def dump(path):
     conn = sqlite3.connect(path)
     try:
         tables = {t: conn.execute(f"SELECT * FROM {t} ORDER BY 1, 2").fetchall()
-                  for t in ("tasks", "task_depends", "task_events", "counters")}
+                  for t in ("tasks", "task_depends", "counters")}
+        # Legacy columns only: startup adds task_events.token (NULL) before the data
+        # migration, outside its transaction, like projects.key.
+        tables["task_events"] = conn.execute(
+            "SELECT id, task_id, type, actor, version, changes, meta, at FROM task_events ORDER BY 1, 2").fetchall()
         aliases = conn.execute("SELECT name FROM sqlite_master WHERE name = 'task_aliases'").fetchone()
         tables["task_aliases"] = conn.execute("SELECT * FROM task_aliases ORDER BY 1").fetchall() if aliases else []
         tables["user_version"] = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -168,7 +172,7 @@ def test_history_moves_under_new_id_with_one_id_changed(migrated):
         "id": last["id"], "task_id": "INBOX-2", "type": "id_changed", "actor": "system",
         "version": get(c, "INBOX-2")["version"],
         "changes": {"id": ["TK-0005", "INBOX-2"], "project_id": [None, "inbox"]},
-        "meta": None, "at": "2026-01-01T00:00:00Z",
+        "meta": None, "at": "2026-01-01T00:00:00Z", "token": None,
     }
     ms1 = history(c, "MS-1")
     assert [e["type"] for e in ms1] == ["created", "id_changed"]

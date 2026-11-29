@@ -14,6 +14,7 @@ import uuid
 from datetime import timedelta
 from typing import Any
 
+from board.auth import context as auth_context
 from board.core import clock, config
 from board.core.errors import ApiError
 from board.core.helpers import check_version, ph, truncate_bytes
@@ -179,7 +180,16 @@ def claim_next(conn: sqlite3.Connection, req: ClaimRequest, actor: str | None) -
 def expire_leases(conn: sqlite3.Connection) -> int:
     """Reclaim tasks whose lease ran out (K11): an `active` task returns to the
     default `ready` status (same assignee's queue); a claimed `review` task keeps
-    its status for another reviewer."""
+    its status for another reviewer. Runs as the system: its events get no token
+    even when a request's before_write hook triggers it (deploy.md 5.7)."""
+    reset = auth_context.principal.set(None)
+    try:
+        return _expire_leases(conn)
+    finally:
+        auth_context.principal.reset(reset)
+
+
+def _expire_leases(conn: sqlite3.Connection) -> int:
     statuses = StatusSet.load(conn)
     leased = statuses.ids(*LEASED_KINDS)
     rows = conn.execute(

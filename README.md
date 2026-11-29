@@ -92,7 +92,7 @@ python -m venv .venv
 ```
 
 - 바뀐 파일 = `--base`(기본 `main`)와 HEAD의 merge base 대비 diff (커밋·스테이지·작업 중 변경) + untracked 파일.
-- `board/<도메인>/` 또는 `tests/<도메인>/`이 바뀌면 그 도메인과, 그 도메인을 (직·간접) import하는 도메인의 `tests/<도메인>/`을 돌린다. 의존 관계는 `board/` 소스의 import를 읽어 계산하므로 따로 관리할 표가 없다 (현재: auth → auth / projects → projects, tasks, workflow / statuses → statuses / tasks → tasks, workflow / workflow → workflow).
+- `board/<도메인>/` 또는 `tests/<도메인>/`이 바뀌면 그 도메인과, 그 도메인을 (직·간접) import하는 도메인의 `tests/<도메인>/`을 돌린다. 의존 관계는 `board/` 소스의 import를 읽어 계산하므로 따로 관리할 표가 없다 (현재: auth → auth, tasks, workflow / projects → projects, tasks, workflow / statuses → statuses / tasks → tasks, workflow / workflow → workflow).
 - `board/core/`, `board/main.py` 같은 도메인 밖 파일, `tests/` 루트 파일(helpers, fixture, conftest), `pyproject.toml`, `Dockerfile`, 문서, 그 밖의 경로가 하나라도 바뀌면 전체 suite를 돌린다.
 - 바뀐 파일이 없으면 그렇게 알리고 exit 0. 종료 코드는 pytest의 것이다. 표준 라이브러리와 `git`만 쓴다.
 
@@ -428,6 +428,7 @@ coder와 reviewer가 끝없이 주고받지 않도록, 반려가 `MAO_REVIEW_MAX
 `created`, `updated`, `status_changed`, `claimed`, `waiting`, `paused`, `ready`(WAITING·PAUSED → TODO), `lease_expired`, `deleted`, `id_changed`(시작 시 TK- ID 전환, 위 "마이그레이션과 업그레이드").
 lease 정보는 `changes`가 아니라 `meta`(`lease_id`, `lease_expires_at`)에 기록된다.
 `changes`는 `{필드: [이전, 이후]}`이고, `meta`에는 대기 원인(`trigger`: 계기가 된 태스크 등, `pending`: 미완료 의존성)이 담긴다.
+`token`(추가 필드)은 이벤트를 만든 요청의 인증 토큰 이름이다(`MAO_AUTH=on`). `MAO_AUTH=off`, lease 만료(`lease_expired`), 시작 시 마이그레이션 이벤트는 `null`이고, 컬럼이 생기기 전 이벤트도 `null`이다. `actor`는 그대로 `X-Actor` 자기 신고 이름이다. 예전 DB는 시작할 때 `task_events.token` 컬럼이 추가된다(`board/core/db.py` `_add_event_token`, `user_version`은 그대로).
 
 ### 에러 형식
 

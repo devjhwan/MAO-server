@@ -47,7 +47,8 @@ CREATE TABLE IF NOT EXISTS task_events (
     version INTEGER NOT NULL,
     changes TEXT NOT NULL,  -- JSON {field: [old, new]}
     meta    TEXT,           -- JSON, e.g. {"pending": [...], "trigger": "MS-1"}
-    at      TEXT NOT NULL
+    at      TEXT NOT NULL,
+    token   TEXT            -- authenticated token name (deploy.md 5.7); NULL for system work or MAO_AUTH=off
 );
 CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, id);
 
@@ -132,6 +133,13 @@ def _add_project_key(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_key ON projects(key)")
 
 
+def _add_event_token(conn: sqlite3.Connection) -> None:
+    """Older DBs lack task_events.token (docs/design/deploy.md 5.7): add it; old rows stay NULL."""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(task_events)")}
+    if "token" not in cols:
+        conn.execute("ALTER TABLE task_events ADD COLUMN token TEXT")
+
+
 class Database:
     """Embedded SQLite file. One connection per transaction."""
 
@@ -143,6 +151,7 @@ class Database:
             conn.executescript(SCHEMA)
             conn.execute("INSERT OR IGNORE INTO counters (name, value) VALUES ('task', 0)")
             _add_project_key(conn)
+            _add_event_token(conn)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(

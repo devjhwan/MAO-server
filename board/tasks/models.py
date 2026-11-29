@@ -111,3 +111,4 @@ class Event(BaseModel):
     changes: dict[str, list[Any]]  # field -> [old, new]
     meta: dict[str, Any] | None
     at: str
+    token: str | None  # authenticated token name; null for system events or MAO_AUTH=off

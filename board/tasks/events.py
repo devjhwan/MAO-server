@@ -4,6 +4,7 @@ import json
 import sqlite3
 from typing import Any
 
+from board.auth import context
 from board.core.clock import now
 from board.core.helpers import dumps
 from board.tasks.queries import load
@@ -13,10 +14,14 @@ def record(
     conn: sqlite3.Connection, task_id: str, type_: str, actor: str | None, version: int,
     changes: dict[str, list[Any]], meta: dict[str, Any] | None = None,
 ) -> None:
+    """Insert one event. `token` is the authenticated principal's name (None with
+    MAO_AUTH=off or outside a request); `actor` stays as sent in X-Actor."""
+    principal = context.current()
     conn.execute(
-        "INSERT INTO task_events (task_id, type, actor, version, changes, meta, at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (task_id, type_, actor, version, dumps(changes), dumps(meta) if meta else None, now()),
+        "INSERT INTO task_events (task_id, type, actor, version, changes, meta, at, token) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (task_id, type_, actor, version, dumps(changes), dumps(meta) if meta else None, now(),
+         principal.name if principal else None),
     )
 
 

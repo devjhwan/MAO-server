@@ -28,7 +28,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 ## board/core/ (shared infrastructure)
 
 - `board/core/config.py` - env settings (`MAO_DB_PATH`, `MAO_HOST`, `MAO_PORT`, `MAO_PROJECT_KEYS`, `MAO_LEASE_SWEEP_SECONDS`, `MAO_REVIEW_MAX_REJECTIONS`, `MAO_ESCALATION_ASSIGNEE`, `MAO_STATUS_DEFAULTS`, `MAO_AUTH`, `MAO_ADMIN_TOKEN`, `MAO_CORS_ORIGINS` + `cors_origins` parser), field byte limits, lease bounds, status limits.
-- `board/core/db.py` - SQLite `SCHEMA` (tasks, task_depends, task_events, projects, task_aliases, statuses, transitions, counters, api_tokens) and `Database` (connections, transactions).
+- `board/core/db.py` - SQLite `SCHEMA` (tasks, task_depends, task_events, projects, task_aliases, statuses, transitions, counters, api_tokens), `_add_event_token` (task_events.token on old DBs) and `Database` (connections, transactions).
 - `board/core/migrations.py` - startup data migrations by `PRAGMA user_version`; `migrate(db)` renames legacy TK- ids to `<KEY>-<n>`.
 - `board/core/deps.py` - request dependencies: `read`/`write` transactions, `Actor` from the X-Actor header.
 - `board/core/errors.py` - `ApiError` rendered as `{"error": {code, message, field?}}`.
@@ -60,12 +60,12 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `board/tasks/queries.py` - reading tasks by status kind: `effective_priorities`, `hydrate` (`status_kind`), `load`, `list_tasks` (`status`/`kind` filters), `board` (one column per status).
 - `board/tasks/graph.py` - dependency writes and validation (cycles, same project), waiting invariant by status kind: `sync_waiting`, `sync_dependents`, `reconcile`.
 - `board/tasks/ids.py` - `<KEY>-<n>` allocation per project key (`allocate`), case-insensitive/alias lookup (`resolve`, `resolve_many`).
-- `board/tasks/events.py` - change history: `record`, `task_history`, `list_events`.
+- `board/tasks/events.py` - change history: `record` (token = authenticated principal name from `board.auth.context`), `task_history`, `list_events`.
 
 ## board/workflow/ (status changes, review, claims, leases)
 
 - `board/workflow/api.py` - routes `/tasks/claim-next`, `/tasks/{id}/status`, `/tasks/{id}/heartbeat`.
-- `board/workflow/service.py` - `change_status` (transitions table, kind checks K2-K6/K13, rules review_gate/approve/reject/resubmit), `_escalate_rejections` (circuit breaker), `claim_next`, `expire_leases`, `heartbeat`, `new_lease`.
+- `board/workflow/service.py` - `change_status` (transitions table, kind checks K2-K6/K13, rules review_gate/approve/reject/resubmit), `_escalate_rejections` (circuit breaker), `claim_next`, `expire_leases` (runs with no principal: null token), `heartbeat`, `new_lease`.
 - `board/workflow/models.py` - `StatusChange`, `ClaimRequest`, `HeartbeatRequest`, `Lease`.
 
 ## docs/design/ (Korean design notes)
@@ -85,6 +85,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `tests/helpers.py` - HTTP helpers `make`, `status`, `claim`, `get`, `history`, `error`, `parse`.
 - `tests/auth/test_auth.py` - MAO_AUTH off/on: public paths, 401/403, scope map, admin env token, principal, hashed storage, last_used_at throttle, startup RuntimeErrors.
 - `tests/auth/test_cors.py` - MAO_CORS_ORIGINS: preflight without token, unlisted origin, CORS headers on 401/403, empty env, `*` RuntimeError.
+- `tests/auth/test_event_token.py` - task_events.token: token name in history and /events with auth on, null for auth off and lease sweep, old DB gains the column.
 - `tests/auth/test_tokens_api.py` - `/auth/tokens` create/list/revoke (201 shape, 409, 422, 404, revoked -> 401, non-admin 403), `/auth/whoami` on and off.
 - `tests/core/test_migration.py` - TK- to `<KEY>-<n>` startup migration (history, aliases, rollback, idempotence).
 - `tests/core/test_packaging.py` - Dockerfile/compose agree with code and pyproject.
