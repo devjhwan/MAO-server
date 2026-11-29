@@ -20,6 +20,7 @@ ALL = set(GRAPH)
 
 def test_graph_matches_board_imports():
     assert GRAPH == {
+        "auth": {"core"},
         "core": set(),
         "projects": {"core"},
         "statuses": {"core"},

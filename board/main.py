@@ -7,6 +7,8 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from board.auth import middleware as auth_middleware
+from board.auth.service import check_admin_available, check_settings
 from board.core import config
 from board.core.db import Database
 from board.core.errors import ApiError
@@ -53,6 +55,7 @@ async def _lifespan(app: FastAPI):
 
 
 def create_app(db_path: str | Path | None = None) -> FastAPI:
+    auth_on = check_settings(config.AUTH, config.ADMIN_TOKEN)
     app = FastAPI(title="MAO Server", version="0.1.0", lifespan=_lifespan)
     app.state.db = Database(db_path or config.DB_PATH)
     app.state.before_write = expire_leases  # every write sees expired leases (board.core.deps.write)
@@ -64,6 +67,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         seed_statuses(conn)  # only when the statuses table is empty
         check_task_statuses(conn)
         reconcile(conn)
+        if auth_on:
+            check_admin_available(conn, config.ADMIN_TOKEN)
+    if auth_on:
+        auth_middleware.install(app, config.ADMIN_TOKEN)
     app.include_router(tasks.router)
     app.include_router(workflow.router)
     app.include_router(projects.router)

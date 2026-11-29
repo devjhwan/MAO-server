@@ -9,6 +9,11 @@ DB_PATH = Path(os.environ.get("MAO_DB_PATH", _ROOT / "data" / "mao.db"))
 HOST = os.environ.get("MAO_HOST", "127.0.0.1")
 PORT = int(os.environ.get("MAO_PORT", "8000"))
 
+# Bearer-token auth (docs/design/deploy.md 5.2). "off" (default) checks nothing;
+# create_app validates both values at call time. An empty MAO_ADMIN_TOKEN means unset.
+AUTH = os.environ.get("MAO_AUTH", "off")
+ADMIN_TOKEN = os.environ.get("MAO_ADMIN_TOKEN") or None
+
 # Field limits (UTF-8 bytes). List limits apply to the sum of all items.
 GOAL_MAX_BYTES = 150
 CONTEXT_MAX_BYTES = 600

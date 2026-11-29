@@ -1,7 +1,7 @@
 # MAO 보드 서버
 
 멀티 에이전트 오케스트레이션용 태스크 보드 서버 (FastAPI + SQLite).
-인증 없이 호스트 루프백(`127.0.0.1`)에서만 동작한다.
+기본(`MAO_AUTH=off`)은 인증 없이 호스트 루프백(`127.0.0.1`)에서만 동작한다. `MAO_AUTH=on`이면 bearer 토큰을 요구한다(아래 "인증").
 
 보드 하나를 여러 에이전트 팀이 함께 쓴다. 에이전트 쪽(오케스트레이터, coder·reviewer 서브에이전트, MCP 래퍼 `mao_mcp`)은 [Multi-Agent-Orchestration](https://github.com/devjhwan/Multi-Agent-Orchestration) 저장소에 있다. 오케스트레이터 세션 하나가 팀 하나이고, 태스크를 claim하면 그 세션이 살아 있는 동안 lease를 쥔다.
 
@@ -20,11 +20,27 @@ docker compose down              # 데이터 유지
 docker compose down -v           # 데이터(볼륨)까지 삭제
 ```
 
-- 호스트의 `127.0.0.1`에만 포트를 연다 (인증이 없으므로 외부 노출 금지). 포트 변경: `$env:MAO_PORT=9000; docker compose up -d`
+- 호스트의 `127.0.0.1`에만 포트를 연다 (기본은 인증이 없으므로 외부 노출 금지). 포트 변경: `$env:MAO_PORT=9000; docker compose up -d`
 - DB는 named volume `mao-data`(컨테이너 `/data/mao.db`)에 저장되어 재시작·재빌드 후에도 유지된다. compose 프로젝트 이름을 `mao-server`로 고정해 예전 볼륨을 그대로 쓴다.
 
-환경 변수: `MAO_DB_PATH`(기본 `data/mao.db`), `MAO_HOST`, `MAO_PORT`, `MAO_LEASE_SWEEP_SECONDS`(기본 5), `MAO_REVIEW_MAX_REJECTIONS`(기본 3, 0이면 끔), `MAO_ESCALATION_ASSIGNEE`(기본 `human`), `MAO_PROJECT_KEYS`(기존 프로젝트의 키, 아래 "Project" 참고), `MAO_STATUS_DEFAULTS`(상태·전이 기본값 파일, 기본 `board/statuses/defaults.json`).
+환경 변수: `MAO_DB_PATH`(기본 `data/mao.db`), `MAO_HOST`, `MAO_PORT`, `MAO_LEASE_SWEEP_SECONDS`(기본 5), `MAO_REVIEW_MAX_REJECTIONS`(기본 3, 0이면 끔), `MAO_ESCALATION_ASSIGNEE`(기본 `human`), `MAO_PROJECT_KEYS`(기존 프로젝트의 키, 아래 "Project" 참고), `MAO_STATUS_DEFAULTS`(상태·전이 기본값 파일, 기본 `board/statuses/defaults.json`), `MAO_AUTH`(기본 `off`, `on`/`off` 외 값이면 기동 실패), `MAO_ADMIN_TOKEN`(부트스트랩 admin 토큰, DB에 저장 안 함, 32자 이상; 빈 값은 없음과 같다).
 DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 시작할 때 옛 DB를 지금 형식으로 맞춘다(아래 "마이그레이션과 업그레이드").
+
+### 인증
+
+설계: `docs/design/deploy.md` 5.2-5.4. 코드: `board/auth/`.
+
+- `MAO_AUTH=off`(기본): 검사 없음. `Authorization` 헤더는 무시한다(지금까지와 같음).
+- `MAO_AUTH=on`: 모든 요청에 `Authorization: Bearer <토큰>`이 필요하다. 공개 경로: `GET /health`, `/docs`, `/redoc`, `/openapi.json`, 모든 `OPTIONS`.
+- 토큰 범위: `admin` ⊃ `write` ⊃ `read`. 필요 범위: `/auth/tokens*` 전부 `admin`, `GET /auth/whoami` `read`, `/statuses*`·`/transitions*`의 쓰기 메서드 `admin`, 그 밖 `GET`/`HEAD` `read`, `POST`/`PATCH`/`PUT`/`DELETE` `write`.
+- 토큰은 `api_tokens` 테이블에 SHA-256 해시로만 저장한다(평문 저장 안 함). 토큰 문자열은 `mao_` + 43자, id는 `tok_` + 8 hex, 이름은 회수 뒤에도 재사용 불가. `last_used_at`은 토큰마다 60초에 한 번만 갱신한다. 토큰 발급·회수 API는 다음 단계(`/auth/tokens`)에서 추가된다.
+- `MAO_ADMIN_TOKEN`과 같은 토큰은 주체 이름 `admin-env`, 범위 `admin`.
+- 통과한 요청의 주체(`name`, `scope`)는 `request.state.principal`과 contextvar `board.auth.context.principal`에 있다. `X-Actor`는 그대로 자기 신고 이름이다.
+- 실패 응답(헤더 `WWW-Authenticate: Bearer`):
+  - 헤더 없음·형식 틀림: 401 `UNAUTHORIZED`, `"missing bearer token"`
+  - 모르는·회수된 토큰: 401 `UNAUTHORIZED`, `"invalid token"`
+  - 범위 부족: 403 `FORBIDDEN`, `"needs scope write"`(또는 `admin`)
+- 기동 실패(`RuntimeError`): `MAO_AUTH must be on or off`; `MAO_ADMIN_TOKEN must be at least 32 characters`; `MAO_AUTH=on needs MAO_ADMIN_TOKEN or an admin token`(on인데 `MAO_ADMIN_TOKEN`도, 회수 안 된 admin 토큰도 없을 때).
 
 ### 마이그레이션과 업그레이드
 
@@ -67,7 +83,7 @@ python -m venv .venv
 ```
 
 - 바뀐 파일 = `--base`(기본 `main`)와 HEAD의 merge base 대비 diff (커밋·스테이지·작업 중 변경) + untracked 파일.
-- `board/<도메인>/` 또는 `tests/<도메인>/`이 바뀌면 그 도메인과, 그 도메인을 (직·간접) import하는 도메인의 `tests/<도메인>/`을 돌린다. 의존 관계는 `board/` 소스의 import를 읽어 계산하므로 따로 관리할 표가 없다 (현재: projects → projects, tasks, workflow / statuses → statuses / tasks → tasks, workflow / workflow → workflow).
+- `board/<도메인>/` 또는 `tests/<도메인>/`이 바뀌면 그 도메인과, 그 도메인을 (직·간접) import하는 도메인의 `tests/<도메인>/`을 돌린다. 의존 관계는 `board/` 소스의 import를 읽어 계산하므로 따로 관리할 표가 없다 (현재: auth → auth / projects → projects, tasks, workflow / statuses → statuses / tasks → tasks, workflow / workflow → workflow).
 - `board/core/`, `board/main.py` 같은 도메인 밖 파일, `tests/` 루트 파일(helpers, fixture, conftest), `pyproject.toml`, `Dockerfile`, 문서, 그 밖의 경로가 하나라도 바뀌면 전체 suite를 돌린다.
 - 바뀐 파일이 없으면 그렇게 알리고 exit 0. 종료 코드는 pytest의 것이다. 표준 라이브러리와 `git`만 쓴다.
 
@@ -76,9 +92,13 @@ python -m venv .venv
 ```
 board/                 도메인별 패키지 (각각 api.py: HTTP 라우트, models.py: 요청/응답 모델, service.py: 로직)
   main.py              앱 생성, 에러 응답, lease 정리 백그라운드 작업
+  auth/                bearer 토큰 인증 (MAO_AUTH=on)
+    middleware.py      공개 경로, 범위 표, 401/403
+    service.py         토큰 생성·해시·조회, last_used_at, 기동 검사
+    context.py         요청 주체 (Principal, contextvar)
   core/                공용 기반
-    config.py          포트·경로·필드 제한값
-    db.py              SQLite 스키마, 트랜잭션
+    config.py          포트·경로·인증 설정·필드 제한값
+    db.py              SQLite 스키마 (api_tokens 포함), 트랜잭션
     errors.py          ApiError (에러 응답 형식)
     fields.py          검증되는 필드 타입 (바이트 제한, 한 줄, 절대경로 ...)
     models.py          요청 모델 기반 클래스 (알 수 없는 필드 거부, 부분 수정)
@@ -103,7 +123,7 @@ board/                 도메인별 패키지 (각각 api.py: HTTP 라우트, mo
     graph.py           행 쓰기, 의존성 검증, WAITING/PAUSED 규칙
     events.py          변경 이력 기록·조회
   workflow/            상태 전이, 리뷰, 차단기, claim, lease, heartbeat (api, models, service)
-tests/                 pytest, 도메인별 폴더 (core/, projects/, statuses/, tasks/, workflow/)
+tests/                 pytest, 도메인별 폴더 (auth/, core/, projects/, statuses/, tasks/, workflow/)
   helpers.py           공용 HTTP 헬퍼
   board_fixtures.py    fixture (client, server_url, clock)
   scripts/             scripts/ 테스트
