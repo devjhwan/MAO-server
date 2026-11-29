@@ -23,7 +23,7 @@ docker compose down -v           # 데이터(볼륨)까지 삭제
 - 호스트의 `127.0.0.1`에만 포트를 연다 (기본은 인증이 없으므로 외부 노출 금지). 포트 변경: `$env:MAO_PORT=9000; docker compose up -d`
 - DB는 named volume `mao-data`(컨테이너 `/data/mao.db`)에 저장되어 재시작·재빌드 후에도 유지된다. compose 프로젝트 이름을 `mao-server`로 고정해 예전 볼륨을 그대로 쓴다.
 
-환경 변수: `MAO_DB_PATH`(기본 `data/mao.db`), `MAO_HOST`, `MAO_PORT`, `MAO_LEASE_SWEEP_SECONDS`(기본 5), `MAO_REVIEW_MAX_REJECTIONS`(기본 3, 0이면 끔), `MAO_ESCALATION_ASSIGNEE`(기본 `human`), `MAO_PROJECT_KEYS`(기존 프로젝트의 키, 아래 "Project" 참고), `MAO_STATUS_DEFAULTS`(상태·전이 기본값 파일, 기본 `board/statuses/defaults.json`), `MAO_AUTH`(기본 `off`, `on`/`off` 외 값이면 기동 실패), `MAO_ADMIN_TOKEN`(부트스트랩 admin 토큰, DB에 저장 안 함, 32자 이상; 빈 값은 없음과 같다), `MAO_CORS_ORIGINS`(기본 빈 값, 아래 "CORS").
+환경 변수: `MAO_DB_PATH`(기본 `data/mao.db`), `MAO_HOST`, `MAO_PORT`, `MAO_LEASE_SWEEP_SECONDS`(기본 5), `MAO_REVIEW_MAX_REJECTIONS`(기본 3, 0이면 끔), `MAO_ESCALATION_ASSIGNEE`(기본 `human`), `MAO_PROJECT_KEYS`(기존 프로젝트의 키, 아래 "Project" 참고), `MAO_STATUS_DEFAULTS`(상태·전이 기본값 파일, 기본 `board/statuses/defaults.json`), `MAO_AUTH`(기본 `off`, `on`/`off` 외 값이면 기동 실패), `MAO_ADMIN_TOKEN`(부트스트랩 admin 토큰, DB에 저장 안 함, 32자 이상; 빈 값은 없음과 같다), `MAO_CORS_ORIGINS`(기본 빈 값, 아래 "CORS"). 이미지 진입점만 읽는 `LITESTREAM_*`는 아래 "클라우드 배포"(없으면 지금과 같이 동작).
 DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 시작할 때 옛 DB를 지금 형식으로 맞춘다(아래 "마이그레이션과 업그레이드").
 
 ### 인증
@@ -140,7 +140,11 @@ tests/                 pytest, 도메인별 폴더 (auth/, core/, projects/, sta
   scripts/             scripts/ 테스트
 scripts/
   test_changed.py      바뀐 도메인의 테스트만 실행
-Dockerfile             보드 이미지 (board만 담는다)
+  backup_db.py         실행 중에도 안전한 SQLite 복사본 (sqlite3 backup API)
+deploy/
+  entrypoint.sh        이미지 진입점 (LITESTREAM_REPLICA_URL이 있으면 Litestream 아래에서 실행)
+  litestream.yml       Litestream 설정 (값은 모두 env)
+Dockerfile             보드 이미지 (board, deploy, 버전 고정 Litestream)
 docker-compose.yml     mao-server (127.0.0.1:8000, mao-data 볼륨)
 ```
 
@@ -149,6 +153,81 @@ docker-compose.yml     mao-server (127.0.0.1:8000, mao-data 볼륨)
 ### API 호환성
 
 에이전트 팀은 HTTP API만 쓴다. 엔드포인트·필드·에러 코드를 바꾸면 Multi-Agent-Orchestration의 `mao_mcp/`(MCP 래퍼)를 함께 고치고, 그쪽 `tests/integration`을 이 체크아웃에 대고 돌린다. 여러 팀이 보드를 공유하므로, 필드는 지우기보다 추가하는 쪽으로 바꾼다.
+
+## 클라우드 배포
+
+설계: `docs/design/deploy.md` 5.1, 5.8-5.10, 5.12. 코드: `Dockerfile`, `deploy/entrypoint.sh`, `deploy/litestream.yml`, `scripts/backup_db.py`. 로컬 compose는 그대로다.
+
+### 구성
+
+```
+에이전트 팀/디스패처/MCP ──HTTPS + Bearer──▶ [Caddy, TLS 종료] ─HTTP─▶ mao-server (1개) ── /data/mao.db (볼륨)
+브라우저(대시보드, 정적 출처) ──HTTPS + Bearer + CORS──┘                                 └─ Litestream ─▶ Cloudflare R2
+```
+
+- 인스턴스는 정확히 1개. 배포는 "멈춘 뒤 시작"(두 컨테이너가 같은 DB를 쓰지 않게).
+- `/health`는 인증 없이 열려 있어 헬스체크가 쓴다.
+- 에이전트 팀(오케스트레이터·디스패처)은 지금처럼 로컬에서 돌고 `MAO_URL`만 클라우드 주소로 바꾼다.
+
+### 이미지와 Litestream 복제
+
+이미지 진입점 `deploy/entrypoint.sh`:
+
+- `LITESTREAM_REPLICA_URL`이 없거나 비면 `exec python -m board`(지금과 같음, 로컬 compose는 이 경우).
+- 있으면 `litestream restore -if-db-not-exists -if-replica-exists`로 빈 볼륨에 복제본을 되살린 뒤 `litestream replicate -exec "python -m board"`로 보드를 띄우고 WAL 변경을 버킷으로 계속 보낸다.
+- 인자를 주면 그 명령을 대신 실행한다(`docker run --rm -it <이미지> sh`).
+
+Litestream은 `Dockerfile`에서 버전을 고정한다(`litestream/litestream:0.3.13`). 환경 변수(값은 모두 실행 환경에서, 파일에 넣지 않는다):
+
+| 이름 | 예 / 기본 | 의미 |
+|---|---|---|
+| `LITESTREAM_REPLICA_URL` | `s3://mao-backup/mao.db` | R2 버킷과 경로. 없으면 복제 안 함 |
+| `LITESTREAM_ENDPOINT` | `https://<account id>.r2.cloudflarestorage.com` | R2 S3 API 엔드포인트 |
+| `LITESTREAM_REGION` | 기본 `auto` | R2는 `auto` |
+| `LITESTREAM_ACCESS_KEY_ID`, `LITESTREAM_SECRET_ACCESS_KEY` | 비밀 | R2 API 토큰(해당 버킷 Object Read & Write) |
+
+수동 백업(실행 중에도 안전, 표준 라이브러리만 씀): `python scripts/backup_db.py SRC DST`. 결과는 WAL 없는 단일 파일이고 `integrity_check`를 통과해야 저장된다. 배포·롤백 전에 복사본을 남긴다.
+
+### Oracle Always Free VM + Caddy (TLS)
+
+1. VM(Ampere A1, Ubuntu)을 만들고 VCN security list에서 TCP 80, 443만 연다. 8000은 열지 않는다. Ubuntu 이미지의 iptables도 80, 443을 허용한다.
+2. Docker와 Caddy를 설치하고 이 저장소를 클론해 이미지를 만든다: `docker build -t mao-server .` (arm64에서 그대로 빌드된다).
+3. 비밀은 저장소 밖 파일(예: `/etc/mao/mao.env`, `chmod 600`)에 둔다: `MAO_AUTH=on`, `MAO_ADMIN_TOKEN`, `MAO_CORS_ORIGINS`, `LITESTREAM_*`.
+4. 실행(루프백만): `docker run -d --name mao-server --restart unless-stopped -p 127.0.0.1:8000:8000 -v mao-data:/data --env-file /etc/mao/mao.env mao-server`
+5. DNS A 레코드를 VM 공인 IP로 두고 `/etc/caddy/Caddyfile`:
+   ```
+   board.example.com {
+       reverse_proxy 127.0.0.1:8000
+   }
+   ```
+   `sudo systemctl reload caddy`. Caddy가 Let's Encrypt 인증서를 받고 HTTP를 HTTPS로 돌린다.
+6. 확인: `curl https://board.example.com/health` -> `{"status":"ok"}`.
+7. 업데이트: `git pull`, `docker build -t mao-server .`, `docker stop mao-server && docker rm mao-server`, 4번 다시(볼륨 유지).
+
+### 비밀 관리
+
+| 비밀 | 어디에 |
+|---|---|
+| `MAO_ADMIN_TOKEN`, Litestream 키 | VM의 env 파일(또는 제공자 secret 저장소). 저장소·이미지에 넣지 않음 |
+| 팀/디스패처 `MAO_TOKEN` (write) | 실행 기계의 사용자 env 또는 CI secret. `.mcp.json`에는 `${MAO_TOKEN:-}` 참조만 |
+| 대시보드 read 토큰 | 사용자 브라우저 저장소. 빌드에 넣지 않음 |
+| 배포 자격(제공자 API 토큰) | GitHub Actions secrets |
+
+토큰은 팀마다 하나(`name`=팀 이름)로 발급해 회수 단위를 작게 한다. 부트스트랩 후 `POST /auth/tokens`로 admin 토큰을 만들면 `MAO_ADMIN_TOKEN`은 지워도 된다.
+
+### 로컬 보드 데이터 옮기기
+
+1. 진행 중 작업(lease가 있는 태스크)을 끝내거나 돌려놓고 MCP 세션·디스패처를 멈춘다.
+2. `docker compose stop` 후 볼륨에서 DB를 꺼낸다. `scripts/backup_db.py`를 빈 로컬 폴더에 복사하고 그 폴더에서:
+   ```powershell
+   docker run --rm -v mao-server_mao-data:/data -v "${PWD}:/out" python:3.13-slim python /out/backup_db.py /data/mao.db /out/mao.db
+   ```
+3. 클라우드 서버를 처음 띄우기 전에 `mao.db`를 볼륨 `/data/mao.db`로 올린다. VM이면 `scp`로 옮긴 뒤 `docker run --rm -v mao-data:/data -v "$PWD/mao.db:/in/mao.db:ro" python:3.13-slim sh -c "cp /in/mao.db /data/mao.db && chown 1000:1000 /data/mao.db"`. 이미 띄웠다면 컨테이너를 멈추고 덮어쓰며, 빈 DB를 복제한 R2 경로(`LITESTREAM_REPLICA_URL`)의 객체도 지운다.
+4. `MAO_AUTH=on`, `MAO_ADMIN_TOKEN`으로 기동하고 로그에서 마이그레이션·시드 결과를 확인한 뒤 `GET /board`가 로컬과 같은지 비교한다.
+5. 토큰 발급: 팀마다 write, 대시보드 사용자마다 read.
+6. 로컬 compose는 지우지 않고 멈춰 둔다(되돌릴 곳).
+
+프로젝트 `repo_path`는 바꾸지 않는다. 에이전트 팀이 로컬에서 돌므로 로컬 경로가 그대로 맞다.
 
 ## Project
 

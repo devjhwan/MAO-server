@@ -1,0 +1,15 @@
+# Litestream config (docs/design/deploy.md 5.8), used only when
+# LITESTREAM_REPLICA_URL is set; deploy/entrypoint.sh fills the defaults.
+# Values come from the environment, never from this file:
+#   LITESTREAM_REPLICA_URL         s3://<bucket>/<path>, e.g. s3://mao-backup/mao.db
+#   LITESTREAM_ENDPOINT            https://<account id>.r2.cloudflarestorage.com (Cloudflare R2)
+#   LITESTREAM_REGION              default "auto" (R2)
+#   LITESTREAM_ACCESS_KEY_ID       secret (R2 API token key id)
+#   LITESTREAM_SECRET_ACCESS_KEY   secret
+dbs:
+  - path: ${MAO_DB_PATH}
+    replicas:
+      - url: ${LITESTREAM_REPLICA_URL}
+        endpoint: ${LITESTREAM_ENDPOINT}
+        region: ${LITESTREAM_REGION}
+        force-path-style: true

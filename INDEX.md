@@ -5,12 +5,17 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 
 ## Root
 
-- `README.md` - Korean user doc: run, migrations, tests, code layout, API compatibility, Project/Task fields, endpoints, status transitions, status/transition definitions API, claim-next, leases, review stage, error format.
+- `README.md` - Korean user doc: run, migrations, tests, code layout, API compatibility, cloud deploy (Litestream/R2, Oracle VM + Caddy, secrets, local data move), Project/Task fields, endpoints, status transitions, status/transition definitions API, claim-next, leases, review stage, error format.
 - `pyproject.toml` - package `mao-server` (fastapi, uvicorn; dev: pytest, httpx), `mao-server` script, pytest `pythonpath = tests`.
-- `Dockerfile` - python:3.13-slim image that copies `board/` only, `/data` volume, healthcheck on `/health`.
+- `Dockerfile` - python:3.13-slim image with `board/`, `deploy/` and a pinned Litestream binary, `/data` volume, healthcheck on `/health`, entrypoint `deploy/entrypoint.sh`.
 - `docker-compose.yml` - `mao-server` service on host loopback port, `mao-data` volume.
-- `.dockerignore` - sends only `board/` to the Docker build.
+- `.dockerignore` - sends only `board/` and `deploy/` to the Docker build.
 - `.gitattributes` - LF line endings, binary types.
+
+## deploy/ (image runtime files)
+
+- `deploy/entrypoint.sh` - container entrypoint: `python -m board`, or Litestream restore + `replicate -exec` when `LITESTREAM_REPLICA_URL` is set; arguments replace the command.
+- `deploy/litestream.yml` - Litestream config for the DB replica (Cloudflare R2), all values from env.
 
 ## board/ (FastAPI app)
 
@@ -76,6 +81,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 
 ## scripts/
 
+- `scripts/backup_db.py` - `backup(src, dst)`/`main`: consistent SQLite copy via the backup API (safe while running), integrity-checked, `python scripts/backup_db.py SRC DST`.
 - `scripts/test_changed.py` - run pytest only for board domains changed vs a base branch (`import_graph`, `select`, `changed_files`, `main`).
 
 ## tests/ (pytest over HTTP TestClient)
@@ -88,7 +94,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `tests/auth/test_event_token.py` - task_events.token: token name in history and /events with auth on, null for auth off and lease sweep, old DB gains the column.
 - `tests/auth/test_tokens_api.py` - `/auth/tokens` create/list/revoke (201 shape, 409, 422, 404, revoked -> 401, non-admin 403), `/auth/whoami` on and off.
 - `tests/core/test_migration.py` - TK- to `<KEY>-<n>` startup migration (history, aliases, rollback, idempotence).
-- `tests/core/test_packaging.py` - Dockerfile/compose agree with code and pyproject.
+- `tests/core/test_packaging.py` - Dockerfile/.dockerignore/compose agree with code and pyproject; pinned Litestream, entrypoint branches (run with fake `python`/`litestream`), env-only litestream.yml.
 - `tests/projects/test_projects.py` - project CRUD, validation, task scoping, project-aware claims.
 - `tests/projects/test_project_keys.py` - project key rules, startup backfill, inbox project.
 - `tests/statuses/test_api.py` - `/statuses` and `/transitions` CRUD, every 5.6 error code, default switch, cascade delete.
@@ -104,4 +110,5 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `tests/workflow/test_lease.py` - lease claim/heartbeat/expiry/fencing, artifacts.
 - `tests/workflow/test_custom_transitions.py` - custom statuses/transitions: active->active lease, missing transition, 2nd ready claim, expiry to ready default, custom reject, 2nd done status.
 - `tests/workflow/test_concurrency.py` - simultaneous claims and status changes on a real server.
+- `tests/scripts/test_backup_db.py` - backup of a live WAL DB opens with all tables and boots the board; replace, error exits.
 - `tests/scripts/test_test_changed.py` - domain selection in scripts/test_changed.py.

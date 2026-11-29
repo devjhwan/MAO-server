@@ -1,4 +1,7 @@
 # mao-server: the board. See README.md.
+# Litestream, pinned (deploy/litestream.yml; used only with LITESTREAM_REPLICA_URL).
+FROM litestream/litestream:0.3.13 AS litestream
+
 FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -16,7 +19,9 @@ WORKDIR /app
 RUN pip install "fastapi>=0.115" "uvicorn>=0.30" \
     && useradd --create-home --uid 1000 mao \
     && mkdir -p /data && chown mao:mao /data
+COPY --from=litestream /usr/local/bin/litestream /usr/local/bin/litestream
 COPY board ./board
+COPY deploy ./deploy
 
 USER mao
 VOLUME ["/data"]
@@ -25,4 +30,6 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health').status == 200 else 1)"
 
-CMD ["python", "-m", "board"]
+# deploy/entrypoint.sh: plain `python -m board`, or under Litestream when
+# LITESTREAM_REPLICA_URL is set.
+ENTRYPOINT ["/bin/sh", "/app/deploy/entrypoint.sh"]

@@ -1,4 +1,5 @@
-# Send only the board.
+# Send only the board and the image's deploy files.
 *
 !board
+!deploy
 **/__pycache__
