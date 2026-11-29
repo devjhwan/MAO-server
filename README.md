@@ -28,12 +28,12 @@ DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 시작할 때 옛 D
 
 ### 인증
 
-설계: `docs/design/deploy.md` 5.2-5.4. 코드: `board/auth/`.
+설계: `docs/design/deploy.md` 5.2-5.5. 코드: `board/auth/`.
 
 - `MAO_AUTH=off`(기본): 검사 없음. `Authorization` 헤더는 무시한다(지금까지와 같음).
 - `MAO_AUTH=on`: 모든 요청에 `Authorization: Bearer <토큰>`이 필요하다. 공개 경로: `GET /health`, `/docs`, `/redoc`, `/openapi.json`, 모든 `OPTIONS`.
 - 토큰 범위: `admin` ⊃ `write` ⊃ `read`. 필요 범위: `/auth/tokens*` 전부 `admin`, `GET /auth/whoami` `read`, `/statuses*`·`/transitions*`의 쓰기 메서드 `admin`, 그 밖 `GET`/`HEAD` `read`, `POST`/`PATCH`/`PUT`/`DELETE` `write`.
-- 토큰은 `api_tokens` 테이블에 SHA-256 해시로만 저장한다(평문 저장 안 함). 토큰 문자열은 `mao_` + 43자, id는 `tok_` + 8 hex, 이름은 회수 뒤에도 재사용 불가. `last_used_at`은 토큰마다 60초에 한 번만 갱신한다. 토큰 발급·회수 API는 다음 단계(`/auth/tokens`)에서 추가된다.
+- 토큰은 `api_tokens` 테이블에 SHA-256 해시로만 저장한다(평문 저장 안 함). 토큰 문자열은 `mao_` + 43자, id는 `tok_` + 8 hex, 이름은 회수 뒤에도 재사용 불가. `last_used_at`은 토큰마다 60초에 한 번만 갱신한다. 발급·목록·회수는 `/auth/tokens`(아래 "API"), 회수된 토큰은 다음 요청부터 401.
 - `MAO_ADMIN_TOKEN`과 같은 토큰은 주체 이름 `admin-env`, 범위 `admin`.
 - 통과한 요청의 주체(`name`, `scope`)는 `request.state.principal`과 contextvar `board.auth.context.principal`에 있다. `X-Actor`는 그대로 자기 신고 이름이다.
 - 실패 응답(헤더 `WWW-Authenticate: Bearer`):
@@ -96,6 +96,8 @@ board/                 도메인별 패키지 (각각 api.py: HTTP 라우트, mo
     middleware.py      공개 경로, 범위 표, 401/403
     service.py         토큰 생성·해시·조회, last_used_at, 기동 검사
     context.py         요청 주체 (Principal, contextvar)
+    api.py             /auth/tokens 발급·목록·회수, /auth/whoami
+    models.py          TokenCreate, TokenInfo, TokenCreated, WhoAmI
   core/                공용 기반
     config.py          포트·경로·인증 설정·필드 제한값
     db.py              SQLite 스키마 (api_tokens 포함), 트랜잭션
@@ -266,8 +268,13 @@ CRITICAL 태스크가 LOW 선행 작업을 기다리면, 그 선행 작업은 CR
 | GET | `/events?after=&task_id=&limit=` | 전체 이벤트 피드 (`after`로 폴링) |
 | GET | `/board?project_id=` | 상태 id → 태스크 목록. 키는 모든 상태(빈 컬럼 포함), `position` 다음 `id` 순 (기본값: `WAITING, TODO, IN_PROGRESS, REVIEW, PAUSED, DONE`). 컬럼 안은 effective_priority 높은 순, 같으면 생성 순. `project_id`로 한 프로젝트만. 컬럼 label·kind는 `GET /statuses` |
 | GET | `/health` | 헬스 체크 |
+| POST | `/auth/tokens` | 토큰 발급 `{"name", "scope"}` → 201 `{"id", "name", "scope", "created_at", "last_used_at", "revoked_at", "token"}`. `token`(평문, `mao_` + 43자)은 이 응답에서 한 번만 보인다. `name`은 한 줄, 64바이트 이하, 회수 뒤에도 재사용 불가(409 `TOKEN_NAME_TAKEN`, field `name`). `scope`는 `read`·`write`·`admin`, 그 밖은 422 `VALIDATION_ERROR` |
+| GET | `/auth/tokens` | 토큰 목록 (회수된 것 포함, `created_at` 순). `token`·해시는 없음 |
+| DELETE | `/auth/tokens/{id}` | 회수(`revoked_at` 설정) → 204. 없거나 이미 회수면 404 `TOKEN_NOT_FOUND` |
+| GET | `/auth/whoami` | 현재 주체. `MAO_AUTH=on`: `{"auth": "on", "name", "scope"}`, off: `{"auth": "off", "name": null, "scope": "admin"}` |
 
 - `PATCH`, `DELETE`, 상태 변경 모두 `expected_version`을 주면 버전이 다를 때 `409 VERSION_CONFLICT`.
+- `/auth/tokens*`는 `MAO_AUTH=on`이면 `admin` 범위, `/auth/whoami`는 `read`가 필요하다(위 "인증"). off면 토큰 없이 쓸 수 있다.
 - 쓰기 요청에 `X-Actor: <이름>` 헤더를 주면 이력의 `actor`로 기록된다 (선택). 같은 assignee(역할)를 여러 인스턴스가 쓸 때 인스턴스 ID를 넣으면 누가 했는지 구분된다.
 
 ### 상태 전이

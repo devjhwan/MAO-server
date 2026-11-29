@@ -7,6 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from board.auth import api as auth
 from board.auth import middleware as auth_middleware
 from board.auth.service import check_admin_available, check_settings
 from board.core import config
@@ -58,6 +59,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     auth_on = check_settings(config.AUTH, config.ADMIN_TOKEN)
     app = FastAPI(title="MAO Server", version="0.1.0", lifespan=_lifespan)
     app.state.db = Database(db_path or config.DB_PATH)
+    app.state.auth_on = auth_on
     app.state.before_write = expire_leases  # every write sees expired leases (board.core.deps.write)
     with app.state.db.transaction(write=True) as conn:  # key column/index added by Database
         ensure_inbox(conn)
@@ -75,6 +77,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     app.include_router(workflow.router)
     app.include_router(projects.router)
     app.include_router(statuses.router)
+    app.include_router(auth.router)
 
     @app.get("/health")
     def health():

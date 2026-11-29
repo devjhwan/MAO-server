@@ -117,3 +117,22 @@ def authenticate(db, token: str, admin_token: str | None, last_used: LastUsed) -
                 "UPDATE api_tokens SET last_used_at = ? WHERE id = ?", (clock.fmt_time(now), row["id"])
             )
     return Principal(row["name"], row["scope"])
+
+
+INFO_COLUMNS = "id, name, scope, created_at, last_used_at, revoked_at"  # never `hash`
+
+
+def name_taken(conn: sqlite3.Connection, name: str) -> bool:
+    """Names stay taken after revoke (deploy.md 5.3)."""
+    return conn.execute("SELECT 1 FROM api_tokens WHERE name = ?", (name,)).fetchone() is not None
+
+
+def get_token(conn: sqlite3.Connection, token_id: str) -> dict | None:
+    row = conn.execute(f"SELECT {INFO_COLUMNS} FROM api_tokens WHERE id = ?", (token_id,)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def list_tokens(conn: sqlite3.Connection) -> list[dict]:
+    """All tokens (revoked included) by creation time, without the hash."""
+    rows = conn.execute(f"SELECT {INFO_COLUMNS} FROM api_tokens ORDER BY created_at, rowid").fetchall()
+    return [dict(r) for r in rows]
