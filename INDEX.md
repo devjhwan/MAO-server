@@ -62,6 +62,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 
 ## docs/design/ (Korean design notes)
 
+- `docs/design/deploy.md` - cloud deploy design: SQLite volume + Litestream, in-server bearer tokens (scopes, /auth API), CORS, TLS, secrets, CI/CD, local data move, steps.
 - `docs/design/statuses.md` - proposal: user-defined task statuses and transitions (status kinds).
 - `docs/design/task-ids.md` - design of per-project task IDs `<KEY>-<n>`, inbox project, TK- migration.
 
