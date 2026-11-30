@@ -15,7 +15,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 
 ## deploy/ (image runtime)
 
-- `deploy/entrypoint.sh` - container entrypoint: as root, chowns the `MAO_DB_PATH` dir to `mao` and runs everything via `setpriv` as `mao` (non-root start: no chown/drop); `python -m board`, or Litestream restore + `replicate -exec` when `LITESTREAM_REPLICA_URL` is set; arguments replace the command.
+- `deploy/entrypoint.sh` - container entrypoint: as root, creates and chowns the `MAO_DB_PATH` dir to `mao` only if its physical path is under `/data` (else warns), and runs everything via `setpriv` as `mao` (non-root start: no chown/drop); `python -m board`, or Litestream restore + `replicate -exec` when `LITESTREAM_REPLICA_URL` is set; arguments replace the command.
 - `deploy/litestream.yml` - Litestream config for the DB replica (Cloudflare R2), all values from env.
 
 ## .github/

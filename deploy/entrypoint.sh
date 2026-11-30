@@ -1,7 +1,8 @@
 #!/bin/sh
 # Container entrypoint (docs/design/deploy.md 5.8).
-# Started as root (the image default): make the directory of MAO_DB_PATH and
-# what is in it owned by `mao` (a Render disk mounts root-owned at /data), then
+# Started as root (the image default): if the directory of MAO_DB_PATH is /data
+# or below it (physical path), create it and make it and what is in it owned by
+# `mao` (a Render disk mounts root-owned at /data); otherwise warn. Then
 # run everything below as `mao` via setpriv. Started as another user (`-u 1000`):
 # no chown, no privilege drop.
 # Without LITESTREAM_REPLICA_URL: run the board as before.
@@ -10,37 +11,53 @@
 # Arguments, if any, replace the board command (e.g. a one-off shell).
 set -eu
 
-# True if $1 is a system directory the entrypoint must never hand to mao.
-is_system_dir() {
-    case "$1" in
-        /|/app|/app/*|/usr|/usr/*|/etc|/etc/*|/bin|/bin/*|/sbin|/sbin/*|/lib*|\
-        /home|/root|/root/*|/var|/opt|/boot|/boot/*|/proc|/proc/*|/sys|/sys/*|\
-        /dev|/dev/*|/run|/tmp) return 0 ;;
-    esac
-    return 1
+# The only tree the entrypoint may create or chown: the data volume (Render's
+# disk mount, the compose volume). Anything else is left alone.
+data_root=/data
+
+# Print the physical path of directory $1 without creating anything: the
+# nearest existing ancestor resolved with cd -P/pwd -P, plus the missing
+# components. Fails if a missing component is `..` or the existing ancestor is
+# not a directory (e.g. a dangling symlink).
+physical_dir() {
+    dir=$1
+    case "$dir" in /*) ;; *) dir="$(pwd -P)/$dir" ;; esac
+    rest=""
+    while [ ! -e "$dir" ] && [ ! -L "$dir" ]; do
+        base=${dir##*/}
+        dir=${dir%/*}
+        [ -n "$dir" ] || dir=/
+        case "$base" in
+            ..) return 1 ;;
+            ""|.) ;;
+            *) rest="/$base$rest" ;;
+        esac
+    done
+    [ -d "$dir" ] || return 1
+    dir=$(cd -P "$dir" && pwd -P) || return 1
+    [ "$dir" != / ] || dir=""
+    echo "$dir$rest"
 }
 
 export MAO_DB_PATH="${MAO_DB_PATH:-/data/mao.db}"
 as_mao=""
 if [ "$(id -u)" = 0 ]; then
-    data_dir=$(dirname "$MAO_DB_PATH")
-    # Checked as written (before mkdir) and again as the physical path
-    # (symlinks and .. resolved), which is what would really be chowned.
-    if ! is_system_dir "$data_dir"; then
-        mkdir -p "$data_dir"
-        data_dir=$(cd "$data_dir" && pwd -P)
-    fi
-    if is_system_dir "$data_dir"; then
-        echo "entrypoint: warning: not chowning system directory $data_dir;" \
-            "put MAO_DB_PATH on a data volume such as /data" >&2
-    else
-        # Only entries not already owned by mao, so restarts touch nothing.
-        # Never follow symlinks: find -P does not descend through them and
-        # chown -h changes a link itself, not its target (a link
-        # /data/x -> /etc/passwd must leave /etc/passwd alone).
-        find -P "$data_dir" ! -user mao -exec chown -h mao:mao {} + \
-            || echo "entrypoint: could not chown $data_dir to mao" >&2
-    fi
+    data_dir=$(physical_dir "$(dirname "$MAO_DB_PATH")") || data_dir=""
+    case "$data_dir" in
+        "$data_root"|"$data_root"/*)
+            mkdir -p "$data_dir"
+            # Only entries not already owned by mao, so restarts touch nothing.
+            # Never follow symlinks: find -P does not descend through them and
+            # chown -h changes a link itself, not its target (a link
+            # /data/x -> /etc/passwd must leave /etc/passwd alone).
+            find -P "$data_dir" ! -user mao -exec chown -h mao:mao {} + \
+                || echo "entrypoint: could not chown $data_dir to mao" >&2
+            ;;
+        *)
+            echo "entrypoint: warning: not chowning $MAO_DB_PATH: its directory" \
+                "is outside $data_root; put MAO_DB_PATH under $data_root" >&2
+            ;;
+    esac
     export HOME=/home/mao
     as_mao="setpriv --reuid=mao --regid=mao --init-groups --"
 fi

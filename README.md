@@ -176,7 +176,7 @@ docker-compose.yml     mao-server (127.0.0.1:8000, mao-data 볼륨)
 
 이미지 진입점 `deploy/entrypoint.sh`:
 
-- 컨테이너는 root로 시작한다. 진입점이 `MAO_DB_PATH`의 디렉터리(기본 `/data`, Render 디스크처럼 root 소유여도)를 만들고 그 안에서 `mao`(uid 1000) 소유가 아닌 것만 `mao`로 바꾼 뒤, 아래 명령(보드, Litestream, 인자로 준 명령)을 모두 `setpriv`로 `mao` 권한으로 실행한다. `-u 1000`처럼 처음부터 root가 아닌 사용자로 띄우면 소유권 변경·권한 낮추기 없이 그대로 실행한다.
+- 컨테이너는 root로 시작한다. 진입점이 `MAO_DB_PATH`의 디렉터리(기본 `/data`, Render 디스크처럼 root 소유여도)를 만들고 그 안에서 `mao`(uid 1000) 소유가 아닌 것만 `mao`로 바꾼다(심볼릭 링크는 따라가지 않는다). 이렇게 만들고 바꾸는 것은 그 디렉터리의 실제 경로(심볼릭 링크·`..`를 푼 경로)가 `/data`이거나 그 아래일 때뿐이다. 아니면 경고만 찍고 아무것도 만들거나 바꾸지 않는다. 그 뒤 아래 명령(보드, Litestream, 인자로 준 명령)을 모두 `setpriv`로 `mao` 권한으로 실행한다. `-u 1000`처럼 처음부터 root가 아닌 사용자로 띄우면 소유권 변경·권한 낮추기 없이 그대로 실행한다.
 - `LITESTREAM_REPLICA_URL`이 없거나 비면 `exec python -m board`(지금과 같음, 로컬 compose는 이 경우).
 - 있으면 `litestream restore -if-db-not-exists -if-replica-exists`로 빈 볼륨에 복제본을 되살린 뒤 `litestream replicate -exec "python -m board"`로 보드를 띄우고 WAL 변경을 버킷으로 계속 보낸다.
 - 인자를 주면 그 명령을 대신 실행한다(`docker run --rm -it <이미지> sh`).

@@ -77,11 +77,12 @@ def test_compose_keeps_the_volume_and_loopback_port():
 SH = shutil.which("sh")
 
 
-def _run_entrypoint(tmp_path, env_extra, *args, uid=1000):
+def _run_entrypoint(tmp_path, env_extra, *args, uid=1000, data_root=None):
     """Run deploy/entrypoint.sh with fake commands that log their argv.
 
     `id -u` prints `uid`; fake `setpriv` logs and then runs what follows `--`;
-    `find` (the chown step) only logs.
+    `find` (the chown step) only logs. `data_root` replaces the script's /data
+    allowlist root (a copy of the script is run).
     """
     bindir = tmp_path / "bin"
     bindir.mkdir(parents=True)
@@ -99,7 +100,13 @@ def _run_entrypoint(tmp_path, env_extra, *args, uid=1000):
         fake.chmod(0o755)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("LITESTREAM_", "MAO_"))}
     env.update(PATH=str(bindir) + os.pathsep + env["PATH"], CALLS_LOG=str(log), **env_extra)
-    result = subprocess.run([SH, str(ENTRYPOINT), *args], env=env, capture_output=True, text=True, timeout=30)
+    script = ENTRYPOINT
+    if data_root is not None:
+        text = ENTRYPOINT.read_text(encoding="utf-8")
+        assert "\ndata_root=/data\n" in text
+        script = tmp_path / "entrypoint.sh"
+        script.write_bytes(text.replace("\ndata_root=/data\n", f"\ndata_root={data_root}\n").encode())
+    result = subprocess.run([SH, str(script), *args], env=env, capture_output=True, text=True, timeout=30)
     (tmp_path / "stderr.log").write_text(result.stderr)
     assert result.returncode == 0, result.stderr
     return log.read_text().splitlines()
@@ -144,19 +151,38 @@ def test_dockerfile_starts_as_root_and_the_entrypoint_drops_to_mao():
             assert "$as_mao" in stripped, line
 
 
+def _physical(path) -> str:
+    """`path` (an existing dir) as the shell's pwd -P spells it (e.g. /c/... under Git Bash)."""
+    out = subprocess.run([SH, "-c", 'cd -P "$1" && pwd -P', "sh", Path(path).as_posix()],
+                         capture_output=True, text=True, check=True)
+    return out.stdout.strip()
+
+
+def _volume(tmp_path):
+    """A stand-in for the /data volume: (its path, the root to allow as pwd -P spells it)."""
+    (tmp_path / "disk").mkdir()
+    return tmp_path / "disk" / "data", _physical(tmp_path / "disk") + "/data"
+
+
+def _chown(dir_):
+    return f"find -P {dir_} ! -user mao -exec chown -h mao:mao {{}} +"
+
+
+def _warned(tmp_path) -> bool:
+    return "not chowning" in (tmp_path / "stderr.log").read_text()
+
+
 @pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
 def test_entrypoint_as_root_chowns_the_data_dir_then_drops_to_mao(tmp_path):
-    data = tmp_path / "disk" / "data"  # does not exist yet: the entrypoint makes it
-    db = data.as_posix() + "/mao.db"
-    calls = _run_entrypoint(tmp_path, {"MAO_DB_PATH": db}, uid=0)
+    data, root = _volume(tmp_path)  # does not exist yet: the entrypoint makes it
+    db = root + "/mao.db"
+    calls = _run_entrypoint(tmp_path / "p", {"MAO_DB_PATH": db}, uid=0, data_root=root)
     assert data.is_dir()
-    # The entrypoint chowns the physical path (pwd -P), whose spelling depends
-    # on the shell (e.g. /c/... under Git Bash): compare the rest exactly.
-    chown = calls[0]
-    assert re.fullmatch(r"find -P /\S*/disk/data ! -user mao -exec chown -h mao:mao \{\} \+", chown), chown
+    chown = _chown(root)
     assert calls == [chown, DROP + " python -m board", "python -m board"]
 
-    calls = _run_entrypoint(tmp_path / "r", {"MAO_DB_PATH": db, "LITESTREAM_REPLICA_URL": "s3://b/p"}, uid=0)
+    env = {"MAO_DB_PATH": db, "LITESTREAM_REPLICA_URL": "s3://b/p"}
+    calls = _run_entrypoint(tmp_path / "r", env, uid=0, data_root=root)
     assert calls == [
         chown,
         f"{DROP} litestream restore -config /app/deploy/litestream.yml -if-db-not-exists -if-replica-exists {db}",
@@ -165,8 +191,27 @@ def test_entrypoint_as_root_chowns_the_data_dir_then_drops_to_mao(tmp_path):
         "litestream replicate -config /app/deploy/litestream.yml -exec python -m board",
     ]
 
-    calls = _run_entrypoint(tmp_path / "a", {"MAO_DB_PATH": db}, "python", "-V", uid=0)
+    calls = _run_entrypoint(tmp_path / "a", {"MAO_DB_PATH": db}, "python", "-V", uid=0, data_root=root)
     assert calls == [chown, DROP + " python -V", "python -V"]
+
+
+@pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
+def test_entrypoint_allows_a_subdirectory_of_the_data_root(tmp_path):
+    data, root = _volume(tmp_path)
+    calls = _run_entrypoint(tmp_path / "p", {"MAO_DB_PATH": root + "/sub/mao.db"},
+                            uid=0, data_root=root)
+    assert (data / "sub").is_dir()
+    assert calls == [_chown(root + "/sub"), DROP + " python -m board", "python -m board"]
+    assert not _warned(tmp_path / "p")
+
+
+def test_entrypoint_allowlists_only_the_data_root():
+    script = ENTRYPOINT.read_text(encoding="utf-8")
+    assert "\ndata_root=/data\n" in script
+    assert "is_system_dir" not in script
+    # mkdir only inside the allowlist branch, after the physical path check.
+    assert script.count("mkdir ") == 1
+    assert script.index('"$data_root"|"$data_root"/*)') < script.index('mkdir -p "$data_dir"')
 
 
 def test_entrypoint_chown_never_follows_symlinks():
@@ -182,14 +227,65 @@ def test_entrypoint_chown_never_follows_symlinks():
             assert "chown -h " in line, line
 
 
+def _assert_refused(tmp_path, calls):
+    assert calls == [DROP + " python -m board", "python -m board"]  # no find: nothing chowned
+    assert _warned(tmp_path)
+
+
 @pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
-@pytest.mark.parametrize("db_dir", ["/app", "/usr/local", "/etc", "/", "/proc"])
-def test_entrypoint_refuses_to_chown_system_directories(tmp_path, db_dir):
+@pytest.mark.parametrize("db_dir", ["/app", "/usr/local", "/etc", "/", "/proc", "/var/lib", "/tmp/x"])
+def test_entrypoint_refuses_directories_outside_data(tmp_path, db_dir):
+    # The real script (root /data): anything else is warned about, not chowned.
     db = db_dir.rstrip("/") + "/x.db"
-    result_calls = _run_entrypoint(tmp_path, {"MAO_DB_PATH": db}, uid=0)
-    assert not any(c.startswith("find") for c in result_calls)
-    assert result_calls == [DROP + " python -m board", "python -m board"]
-    assert f"not chowning system directory {db_dir}" in (tmp_path / "stderr.log").read_text()
+    _assert_refused(tmp_path, _run_entrypoint(tmp_path, {"MAO_DB_PATH": db}, uid=0))
+
+
+@pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
+def test_entrypoint_refuses_a_symlink_on_the_volume_to_outside(tmp_path):
+    # /data/lnk -> /var/lib with MAO_DB_PATH=/data/lnk/x.db must not chown /var/lib.
+    data, root = _volume(tmp_path)
+    data.mkdir()
+    outside = tmp_path / "var" / "lib"
+    outside.mkdir(parents=True)
+    try:
+        os.symlink(outside, data / "lnk", target_is_directory=True)
+    except OSError:
+        pytest.skip("cannot create symlinks here")
+    calls = _run_entrypoint(tmp_path / "p", {"MAO_DB_PATH": root + "/lnk/x.db"},
+                            uid=0, data_root=root)
+    _assert_refused(tmp_path / "p", calls)
+    calls = _run_entrypoint(tmp_path / "q", {"MAO_DB_PATH": root + "/lnk/new/x.db"},
+                            uid=0, data_root=root)
+    _assert_refused(tmp_path / "q", calls)
+    assert not (outside / "new").exists()
+
+
+@pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
+def test_entrypoint_refuses_a_dangling_symlink_without_failing(tmp_path):
+    data, root = _volume(tmp_path)
+    data.mkdir()
+    try:
+        os.symlink(tmp_path / "gone", data / "dang", target_is_directory=True)
+    except OSError:
+        pytest.skip("cannot create symlinks here")
+    calls = _run_entrypoint(tmp_path / "p", {"MAO_DB_PATH": root + "/dang/x.db"},
+                            uid=0, data_root=root)
+    _assert_refused(tmp_path / "p", calls)
+    assert not (tmp_path / "gone").exists()
+
+
+@pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
+@pytest.mark.parametrize("volume_exists", [True, False])
+def test_entrypoint_refuses_dotdot_and_creates_nothing(tmp_path, volume_exists):
+    # /data/../usr/foo/x.db must not create /usr/foo (nothing is made before the check).
+    data, root = _volume(tmp_path)
+    if volume_exists:
+        data.mkdir()
+    calls = _run_entrypoint(tmp_path / "p", {"MAO_DB_PATH": root + "/../usr/foo/x.db"},
+                            uid=0, data_root=root)
+    _assert_refused(tmp_path / "p", calls)
+    assert not (tmp_path / "disk" / "usr").exists()
+    assert data.exists() == volume_exists
 
 
 @pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
