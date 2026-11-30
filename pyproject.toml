@@ -21,8 +21,10 @@ dev = [
 [project.scripts]
 mao-server = "board.__main__:main"
 
-[tool.setuptools]
-packages = ["board", "board.core", "board.projects", "board.statuses", "board.tasks", "board.workflow"]
+# Discover board and every subpackage (a hand-written list once missed board.auth).
+[tool.setuptools.packages.find]
+include = ["board", "board.*"]
+namespaces = false
 
 [tool.setuptools.package-data]
 "board.statuses" = ["defaults.json"]

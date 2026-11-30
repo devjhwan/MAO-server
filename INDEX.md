@@ -6,7 +6,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 ## Root
 
 - `README.md` - Korean user doc: run, migrations, tests, code layout, API compatibility, cloud deploy (Litestream/R2, Oracle VM + Caddy, secrets, local data move), Project/Task fields, endpoints, status transitions, status/transition definitions API, claim-next, leases, review stage, error format.
-- `pyproject.toml` - package `mao-server` (fastapi, uvicorn; dev: pytest, httpx), `mao-server` script, pytest `pythonpath = tests`.
+- `pyproject.toml` - package `mao-server` (fastapi, uvicorn; dev: pytest, httpx; packages found by `board*` include), `mao-server` script, pytest `pythonpath = tests`.
 - `Dockerfile` - python:3.13-slim image with `board/`, `deploy/` and a pinned Litestream binary, `/data` volume, healthcheck on `/health`, entrypoint `deploy/entrypoint.sh`.
 - `docker-compose.yml` - `mao-server` service on host loopback port, `mao-data` volume.
 - `.dockerignore` - sends only `board/` and `deploy/` to the Docker build.
@@ -102,7 +102,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `tests/auth/test_tokens_api.py` - `/auth/tokens` create/list/revoke (201 shape, 409, 422, 404, revoked -> 401, non-admin 403), `/auth/whoami` on and off.
 - `tests/core/test_migration.py` - TK- to `<KEY>-<n>` startup migration (history, aliases, rollback, idempotence).
 - `tests/core/test_deploy_vm.py` - ci.yml triggers/main-only jobs/secret names, compose.vm.yml (one loopback instance, auth on), Caddyfile, vm-deploy.sh order with fake `docker`, README lists the CI secrets.
-- `tests/core/test_packaging.py` - Dockerfile/.dockerignore/compose agree with code and pyproject; pinned Litestream, entrypoint branches (run with fake `python`/`litestream`), env-only litestream.yml.
+- `tests/core/test_packaging.py` - Dockerfile/.dockerignore/compose agree with code and pyproject; pyproject packages every board/ subpackage; pinned Litestream, entrypoint branches (run with fake `python`/`litestream`), env-only litestream.yml.
 - `tests/projects/test_projects.py` - project CRUD, validation, task scoping, project-aware claims.
 - `tests/projects/test_project_keys.py` - project key rules, startup backfill, inbox project.
 - `tests/statuses/test_api.py` - `/statuses` and `/transitions` CRUD, every 5.6 error code, default switch, cascade delete.

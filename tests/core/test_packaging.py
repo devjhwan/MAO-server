@@ -1,5 +1,6 @@
 """The Docker files agree with the code and pyproject.toml."""
 
+import fnmatch
 import os
 import re
 import shutil
@@ -110,3 +111,46 @@ def test_entrypoint_with_replica_url_restores_then_replicates(tmp_path):
 @pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
 def test_entrypoint_runs_given_arguments_instead(tmp_path):
     assert _run_entrypoint(tmp_path, {"LITESTREAM_REPLICA_URL": "s3://b/p"}, "python", "-V") == ["python -V"]
+
+
+def _board_packages() -> set[str]:
+    """Every package under board/ on disk (dirs with an __init__.py)."""
+    return {
+        ".".join(init.parent.relative_to(REPO).parts)
+        for init in (REPO / "board").rglob("__init__.py")
+        if "__pycache__" not in init.parts
+    }
+
+
+def _packaged(setuptools_cfg: dict, candidates: set[str]) -> set[str]:
+    """Which candidates the [tool.setuptools] config puts in a non-editable build."""
+    if "packages" in setuptools_cfg and isinstance(setuptools_cfg["packages"], list):
+        return candidates & set(setuptools_cfg["packages"])
+    find = setuptools_cfg.get("packages", {}).get("find", {})
+    assert find.get("where", ["."]) == ["."], "test assumes packages are found from the repo root"
+    include = find.get("include", ["*"])
+    exclude = find.get("exclude", [])
+    return {
+        name
+        for name in candidates
+        if any(fnmatch.fnmatchcase(name, p) for p in include)
+        and not any(fnmatch.fnmatchcase(name, p) for p in exclude)
+    }
+
+
+def test_build_includes_every_board_subpackage():
+    # A non-editable `pip install .` ships only what [tool.setuptools] selects.
+    cfg = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"]
+    on_disk = _board_packages()
+    assert {"board", "board.auth", "board.core", "board.statuses"} <= on_disk
+    missing = on_disk - _packaged(cfg, on_disk)
+    assert not missing, f"left out of the built package: {sorted(missing)}"
+    for pkg in cfg.get("package-data", {}):
+        assert pkg in on_disk, pkg
+
+
+def test_build_check_catches_a_hand_written_list_missing_a_package():
+    on_disk = _board_packages()
+    old = {"packages": ["board", "board.core", "board.projects", "board.statuses", "board.tasks", "board.workflow"]}
+    assert "board.auth" in on_disk - _packaged(old, on_disk)
+    assert "board.auth" in on_disk - _packaged({"packages": {"find": {"include": ["board"]}}}, on_disk)
