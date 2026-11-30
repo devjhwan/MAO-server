@@ -8,14 +8,14 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `README.md` - Korean user doc: run, migrations, tests, code layout, API compatibility, cloud deploy (Litestream/R2, Render setup and secrets, CI, local data move via Litestream restore), Project/Task fields, endpoints, status transitions, status/transition definitions API, claim-next, leases, review stage, error format.
 - `pyproject.toml` - package `mao-server` (fastapi, uvicorn; dev: pytest, httpx; packages found by `board*` include), `mao-server` script, pytest `pythonpath = tests`.
 - `render.yaml` - Render Blueprint: one Docker web service (starter, frankfurt, main, `autoDeployTrigger: checksPass`), 1 GB disk at `/data`, `/health` check, `MAO_AUTH=on`, `MAO_DB_PATH`, secrets `sync: false`.
-- `Dockerfile` - python:3.13-slim image with `board/`, `deploy/` and a pinned Litestream binary, `/data` volume, healthcheck on `/health`, entrypoint `deploy/entrypoint.sh`.
+- `Dockerfile` - python:3.13-slim image with `board/`, `deploy/` and a pinned Litestream binary, `/data` volume, healthcheck on `/health`, no `USER` (starts as root), entrypoint `deploy/entrypoint.sh`.
 - `docker-compose.yml` - `mao-server` service on host loopback port, `mao-data` volume.
 - `.dockerignore` - sends only `board/` and `deploy/` to the Docker build.
 - `.gitattributes` - LF line endings, binary types.
 
 ## deploy/ (image runtime)
 
-- `deploy/entrypoint.sh` - container entrypoint: `python -m board`, or Litestream restore + `replicate -exec` when `LITESTREAM_REPLICA_URL` is set; arguments replace the command.
+- `deploy/entrypoint.sh` - container entrypoint: as root, chowns the `MAO_DB_PATH` dir to `mao` and runs everything via `setpriv` as `mao` (non-root start: no chown/drop); `python -m board`, or Litestream restore + `replicate -exec` when `LITESTREAM_REPLICA_URL` is set; arguments replace the command.
 - `deploy/litestream.yml` - Litestream config for the DB replica (Cloudflare R2), all values from env.
 
 ## .github/

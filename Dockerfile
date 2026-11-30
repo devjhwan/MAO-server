@@ -23,13 +23,14 @@ COPY --from=litestream /usr/local/bin/litestream /usr/local/bin/litestream
 COPY board ./board
 COPY deploy ./deploy
 
-USER mao
+# No USER: the container starts as root so deploy/entrypoint.sh can hand the
+# data dir (a root-owned Render disk) to `mao`; it then runs everything as mao.
 VOLUME ["/data"]
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health').status == 200 else 1)"
 
-# deploy/entrypoint.sh: plain `python -m board`, or under Litestream when
+# deploy/entrypoint.sh (drops to mao): plain `python -m board`, or under Litestream when
 # LITESTREAM_REPLICA_URL is set.
 ENTRYPOINT ["/bin/sh", "/app/deploy/entrypoint.sh"]

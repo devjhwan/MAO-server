@@ -50,9 +50,9 @@ def test_dockerfile_pins_litestream_and_uses_the_entrypoint():
 def test_entrypoint_runs_the_board_with_or_without_litestream():
     script = ENTRYPOINT.read_text(encoding="utf-8")
     assert script.startswith("#!/bin/sh\n") and "\r" not in script
-    assert 'if [ -z "${LITESTREAM_REPLICA_URL:-}" ]; then\n    exec python -m board\nfi' in script
-    assert "litestream restore -config \"$config\" -if-db-not-exists -if-replica-exists \"$MAO_DB_PATH\"" in script
-    assert 'exec litestream replicate -config "$config" -exec "python -m board"' in script
+    assert 'if [ -z "${LITESTREAM_REPLICA_URL:-}" ]; then\n    exec $as_mao python -m board\nfi' in script
+    assert "$as_mao litestream restore -config \"$config\" -if-db-not-exists -if-replica-exists \"$MAO_DB_PATH\"" in script
+    assert 'exec $as_mao litestream replicate -config "$config" -exec "python -m board"' in script
     assert "config=/app/deploy/litestream.yml" in script
 
 
@@ -77,14 +77,25 @@ def test_compose_keeps_the_volume_and_loopback_port():
 SH = shutil.which("sh")
 
 
-def _run_entrypoint(tmp_path, env_extra, *args):
-    """Run deploy/entrypoint.sh with fake `python` and `litestream` that log their argv."""
+def _run_entrypoint(tmp_path, env_extra, *args, uid=1000):
+    """Run deploy/entrypoint.sh with fake commands that log their argv.
+
+    `id -u` prints `uid`; fake `setpriv` logs and then runs what follows `--`;
+    `find` (the chown step) only logs.
+    """
     bindir = tmp_path / "bin"
     bindir.mkdir(parents=True)
     log = tmp_path / "calls.log"
-    for name in ("python", "litestream"):
+    fakes = {
+        "python": 'echo "python $*" >> "$CALLS_LOG"',
+        "litestream": 'echo "litestream $*" >> "$CALLS_LOG"',
+        "find": 'echo "find $*" >> "$CALLS_LOG"',
+        "id": f"echo {uid}",
+        "setpriv": 'echo "setpriv $*" >> "$CALLS_LOG"\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"',
+    }
+    for name, body in fakes.items():
         fake = bindir / name
-        fake.write_bytes(f'#!/bin/sh\necho "{name} $*" >> "$CALLS_LOG"\n'.encode())
+        fake.write_bytes(f"#!/bin/sh\n{body}\n".encode())
         fake.chmod(0o755)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("LITESTREAM_", "MAO_"))}
     env.update(PATH=str(bindir) + os.pathsep + env["PATH"], CALLS_LOG=str(log), **env_extra)
@@ -111,6 +122,53 @@ def test_entrypoint_with_replica_url_restores_then_replicates(tmp_path):
 @pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
 def test_entrypoint_runs_given_arguments_instead(tmp_path):
     assert _run_entrypoint(tmp_path, {"LITESTREAM_REPLICA_URL": "s3://b/p"}, "python", "-V") == ["python -V"]
+
+
+DROP = "setpriv --reuid=mao --regid=mao --init-groups --"
+
+
+def test_dockerfile_starts_as_root_and_the_entrypoint_drops_to_mao():
+    # Render mounts its disk root-owned at /data: the container must start as
+    # root so the entrypoint can chown the data dir, then run as mao (uid 1000).
+    dockerfile = _dockerfile()
+    assert not re.search(r"^USER ", dockerfile, re.M), "the entrypoint drops privileges itself"
+    assert "useradd --create-home --uid 1000 mao" in dockerfile
+    script = ENTRYPOINT.read_text(encoding="utf-8")
+    assert 'if [ "$(id -u)" = 0 ]; then' in script
+    assert f'as_mao="{DROP}"' in script
+    # Every exec and the restore go through the drop.
+    for line in script.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("exec ") or stripped.startswith("litestream ") or "litestream restore" in stripped:
+            assert "$as_mao" in stripped, line
+
+
+@pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
+def test_entrypoint_as_root_chowns_the_data_dir_then_drops_to_mao(tmp_path):
+    data = tmp_path / "disk" / "data"  # does not exist yet: the entrypoint makes it
+    db = data.as_posix() + "/mao.db"
+    calls = _run_entrypoint(tmp_path, {"MAO_DB_PATH": db}, uid=0)
+    assert data.is_dir()
+    chown = f"find {data.as_posix()} ! -user mao -exec chown mao:mao {{}} +"
+    assert calls == [chown, DROP + " python -m board", "python -m board"]
+
+    calls = _run_entrypoint(tmp_path / "r", {"MAO_DB_PATH": db, "LITESTREAM_REPLICA_URL": "s3://b/p"}, uid=0)
+    assert calls == [
+        chown,
+        f"{DROP} litestream restore -config /app/deploy/litestream.yml -if-db-not-exists -if-replica-exists {db}",
+        f"litestream restore -config /app/deploy/litestream.yml -if-db-not-exists -if-replica-exists {db}",
+        f"{DROP} litestream replicate -config /app/deploy/litestream.yml -exec python -m board",
+        "litestream replicate -config /app/deploy/litestream.yml -exec python -m board",
+    ]
+
+    calls = _run_entrypoint(tmp_path / "a", {"MAO_DB_PATH": db}, "python", "-V", uid=0)
+    assert calls == [chown, DROP + " python -V", "python -V"]
+
+
+@pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
+def test_entrypoint_as_non_root_neither_chowns_nor_drops(tmp_path):
+    calls = _run_entrypoint(tmp_path, {"LITESTREAM_REPLICA_URL": "s3://b/p"}, uid=1000)
+    assert not any(c.startswith(("find", "setpriv")) for c in calls)
 
 
 def _board_packages() -> set[str]:

@@ -176,6 +176,7 @@ docker-compose.yml     mao-server (127.0.0.1:8000, mao-data 볼륨)
 
 이미지 진입점 `deploy/entrypoint.sh`:
 
+- 컨테이너는 root로 시작한다. 진입점이 `MAO_DB_PATH`의 디렉터리(기본 `/data`, Render 디스크처럼 root 소유여도)를 만들고 그 안에서 `mao`(uid 1000) 소유가 아닌 것만 `mao`로 바꾼 뒤, 아래 명령(보드, Litestream, 인자로 준 명령)을 모두 `setpriv`로 `mao` 권한으로 실행한다. `-u 1000`처럼 처음부터 root가 아닌 사용자로 띄우면 소유권 변경·권한 낮추기 없이 그대로 실행한다.
 - `LITESTREAM_REPLICA_URL`이 없거나 비면 `exec python -m board`(지금과 같음, 로컬 compose는 이 경우).
 - 있으면 `litestream restore -if-db-not-exists -if-replica-exists`로 빈 볼륨에 복제본을 되살린 뒤 `litestream replicate -exec "python -m board"`로 보드를 띄우고 WAL 변경을 버킷으로 계속 보낸다.
 - 인자를 주면 그 명령을 대신 실행한다(`docker run --rm -it <이미지> sh`).
@@ -246,7 +247,7 @@ Render 비밀(`render.yaml`의 `sync: false`, Render 대시보드 Environment에
      -e LITESTREAM_REPLICA_URL -e LITESTREAM_ENDPOINT -e LITESTREAM_ACCESS_KEY_ID -e LITESTREAM_SECRET_ACCESS_KEY `
      mao-server litestream replicate -config /app/deploy/litestream.yml
    ```
-   (`-e 이름`만 쓰면 현재 셸의 `$env:LITESTREAM_...` 값을 넘긴다.) 로그에 snapshot을 썼다는 줄이 나오면 Ctrl+C. 확인: 같은 `docker run`에서 마지막 줄을 `mao-server litestream snapshots -config /app/deploy/litestream.yml /data/mao.db`로 바꿔 snapshot이 보이면 된다.
+   (`-e 이름`만 쓰면 현재 셸의 `$env:LITESTREAM_...` 값을 넘긴다. `-u 0`은 필요 없다: 진입점이 `/data`를 `mao` 소유로 바꾼 뒤 `mao`로 실행한다.) 로그에 snapshot을 썼다는 줄이 나오면 Ctrl+C. 확인: 같은 `docker run`에서 마지막 줄을 `mao-server litestream snapshots -config /app/deploy/litestream.yml /data/mao.db`로 바꿔 snapshot이 보이면 된다.
 4. 그다음 Render 서비스를 만든다(위 "Render" 3번, 같은 `LITESTREAM_REPLICA_URL`). 이미 빈 DB로 띄웠다면 디스크에 `mao.db`가 있어 되살리지 않는다: 3번을 새 경로(`LITESTREAM_REPLICA_URL`)로 하고, Render Shell에서 `rm -f /data/mao.db /data/mao.db-wal /data/mao.db-shm && rm -rf /data/.mao.db-litestream` 한 뒤 서비스 env의 `LITESTREAM_REPLICA_URL`을 새 경로로 바꿔 재배포한다(옛 경로 객체는 지운다).
 5. `MAO_AUTH=on`, `MAO_ADMIN_TOKEN`으로 기동하고 로그에서 마이그레이션·시드 결과를 확인한 뒤 `GET /board`가 로컬과 같은지 비교한다.
 6. 토큰 발급: 팀마다 write, 대시보드 사용자마다 read.
