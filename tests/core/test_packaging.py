@@ -165,7 +165,7 @@ def _volume(tmp_path):
 
 
 def _chown(dir_):
-    return f"find -P {dir_} ! -user mao -exec chown -h mao:mao {{}} +"
+    return f"find -P {dir_} ( -type d -o -links 1 ) ! -user mao -exec chown -h mao:mao {{}} +"
 
 
 def _warned(tmp_path) -> bool:
@@ -198,6 +198,7 @@ def test_entrypoint_as_root_chowns_the_data_dir_then_drops_to_mao(tmp_path):
 @pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
 def test_entrypoint_allows_a_subdirectory_of_the_data_root(tmp_path):
     data, root = _volume(tmp_path)
+    data.mkdir()
     calls = _run_entrypoint(tmp_path / "p", {"MAO_DB_PATH": root + "/sub/mao.db"},
                             uid=0, data_root=root)
     assert (data / "sub").is_dir()
@@ -214,17 +215,58 @@ def test_entrypoint_allowlists_only_the_data_root():
     assert script.index('"$data_root"|"$data_root"/*)') < script.index('mkdir -p "$data_dir"')
 
 
+FIND_LINE = r'find -P "$top" \( -type d -o -links 1 \) ! -user mao -exec chown -h mao:mao {} + ' + "\\"
+
+
 def test_entrypoint_chown_never_follows_symlinks():
     # A root-owned link /data/x -> /etc/passwd on the volume must not hand
     # /etc/passwd to mao: find must not follow links (-P, never -L/-H or
     # -follow) and chown must change the link itself (-h).
     script = ENTRYPOINT.read_text(encoding="utf-8")
     finds = [line.strip() for line in script.splitlines() if line.strip().startswith("find ")]
-    assert finds == ['find -P "$data_dir" ! -user mao -exec chown -h mao:mao {} + \\']
+    assert finds == [FIND_LINE]
     assert not re.search(r"\bfind\b.*\s(-L|-H|-follow)\b", script)
     for line in script.splitlines():
         if "chown " in line and not line.lstrip().startswith(("#", "||", "echo")):
             assert "chown -h " in line, line
+
+
+@pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
+def test_entrypoint_chown_skips_hard_linked_files(tmp_path):
+    # A hard link /data/x to a file elsewhere shares its inode: chowning it
+    # would chown that file. The script's find selects only dirs and entries
+    # with one link (run for real here, printing instead of chowning).
+    data = tmp_path / "data"
+    (data / "sub").mkdir(parents=True)
+    (data / "mao.db").write_text("db")
+    outside = tmp_path / "passwd"
+    outside.write_text("root")
+    try:
+        os.link(outside, data / "planted")
+    except OSError:
+        pytest.skip("cannot create hard links here")
+    selection = FIND_LINE.split('"$top" ', 1)[1].split(" ! -user mao", 1)[0]
+    assert selection == r"\( -type d -o -links 1 \)"
+    out = subprocess.run([SH, "-c", f'find -P "$1" {selection} -print', "sh", data.as_posix()],
+                         capture_output=True, text=True, check=True)
+    assert {Path(line).name for line in out.stdout.splitlines()} == {"data", "sub", "mao.db"}
+
+
+@pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
+@pytest.mark.parametrize("existing, top", [
+    (None, ""),       # no volume yet: chown from the data root itself
+    ("", "/a"),       # /data exists: /data/a and /data/a/b are new
+    ("/a", "/a/b"),   # /data/a exists: only /data/a/b is new
+    ("/a/b", "/a/b"),  # all there: just the db dir
+])
+def test_entrypoint_chowns_new_intermediate_dirs(tmp_path, existing, top):
+    data, root = _volume(tmp_path)
+    if existing is not None:
+        Path(str(data) + existing).mkdir(parents=True)
+    calls = _run_entrypoint(tmp_path / "p", {"MAO_DB_PATH": root + "/a/b/x.db"},
+                            uid=0, data_root=root)
+    assert (data / "a" / "b").is_dir()
+    assert calls == [_chown(root + top), DROP + " python -m board", "python -m board"]
 
 
 def _assert_refused(tmp_path, calls):

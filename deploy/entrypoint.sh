@@ -1,8 +1,9 @@
 #!/bin/sh
 # Container entrypoint (docs/design/deploy.md 5.8).
 # Started as root (the image default): if the directory of MAO_DB_PATH is /data
-# or below it (physical path), create it and make it and what is in it owned by
-# `mao` (a Render disk mounts root-owned at /data); otherwise warn. Then
+# or below it (physical path), create it and make it, the directories created
+# for it and what is in it owned by `mao` (a Render disk mounts root-owned at
+# /data; files with more than one hard link are skipped); otherwise warn. Then
 # run everything below as `mao` via setpriv. Started as another user (`-u 1000`):
 # no chown, no privilege drop.
 # Without LITESTREAM_REPLICA_URL: run the board as before.
@@ -45,12 +46,22 @@ if [ "$(id -u)" = 0 ]; then
     data_dir=$(physical_dir "$(dirname "$MAO_DB_PATH")") || data_dir=""
     case "$data_dir" in
         "$data_root"|"$data_root"/*)
+            # Chown from the topmost directory created below (not above
+            # $data_root), so new intermediate dirs (/data/a of /data/a/b)
+            # belong to mao too.
+            top=$data_dir
+            while [ "$top" != "$data_root" ] && [ ! -e "${top%/*}" ] && [ ! -L "${top%/*}" ]; do
+                top=${top%/*}
+            done
             mkdir -p "$data_dir"
             # Only entries not already owned by mao, so restarts touch nothing.
             # Never follow symlinks: find -P does not descend through them and
             # chown -h changes a link itself, not its target (a link
             # /data/x -> /etc/passwd must leave /etc/passwd alone).
-            find -P "$data_dir" ! -user mao -exec chown -h mao:mao {} + \
+            # Only dirs and entries with one link: a hard link planted in /data
+            # to a file elsewhere (same filesystem) shares its inode, so
+            # chowning it would chown that file.
+            find -P "$top" \( -type d -o -links 1 \) ! -user mao -exec chown -h mao:mao {} + \
                 || echo "entrypoint: could not chown $data_dir to mao" >&2
             ;;
         *)
