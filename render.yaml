@@ -1,0 +1,42 @@
+# Render Blueprint for the board (docs/design/deploy.md 4, 5.1, Q1; README "Render").
+# One paid web service built from ./Dockerfile, with a 1 GB persistent disk at /data
+# (SQLite; Litestream streams it to Cloudflare R2 when LITESTREAM_REPLICA_URL is set).
+# A service with a disk runs as exactly one instance and is stopped before the new
+# deploy starts, so two servers never share the DB.
+# Secrets are sync: false: Render asks for them in the dashboard; never put values here.
+services:
+  - type: web
+    name: mao-server
+    runtime: docker
+    plan: starter
+    region: frankfurt
+    branch: main
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # Deploy a main commit only after its GitHub checks (the CI test job) pass.
+    autoDeployTrigger: checksPass
+    healthCheckPath: /health
+    disk:
+      name: mao-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      # The image listens on MAO_PORT=8000; PORT tells Render which port to route to.
+      - key: PORT
+        value: "8000"
+      - key: MAO_AUTH
+        value: "on"
+      - key: MAO_DB_PATH
+        value: /data/mao.db
+      - key: MAO_ADMIN_TOKEN
+        sync: false
+      - key: MAO_CORS_ORIGINS
+        sync: false
+      - key: LITESTREAM_REPLICA_URL
+        sync: false
+      - key: LITESTREAM_ENDPOINT
+        sync: false
+      - key: LITESTREAM_ACCESS_KEY_ID
+        sync: false
+      - key: LITESTREAM_SECRET_ACCESS_KEY
+        sync: false

@@ -54,8 +54,8 @@
 - DB: **3.1 A**. SQLite를 영구 볼륨 `/data`에 두고 인스턴스는 정확히 1개, Litestream으로 S3 호환 버킷에 복제(Q2). Postgres는 다중 인스턴스가 필요해질 때 다시 본다.
 - 인증: **3.2 A**. `MAO_AUTH=on`일 때만 강제하고 기본은 `off`라 로컬 compose·테스트·기존 클라이언트는 그대로다.
 - 대시보드: **3.3 A**. `MAO_CORS_ORIGINS`에 정적 출처를 정확히 적는다. 쿠키 없음.
-- TLS는 플랫폼(또는 VM의 Caddy)이 끝내고 서버는 내부 HTTP 그대로.
-- 제공자는 정하지 않는다(Q1). 5절은 제공자 중립이며 제공자에 묶인 파일은 Step 5, 6, 8에만 있다.
+- TLS는 플랫폼이 끝내고 서버는 내부 HTTP 그대로.
+- 서버 제공자: **Render**(Q1 답). 유료 웹 서비스 `starter`, `frankfurt`, Docker 런타임, 영구 디스크 1GB `/data`, `render.yaml` Blueprint. DB는 그대로 SQLite + Litestream(R2). 5절은 제공자 중립이고 제공자에 묶인 것은 `render.yaml`과 README "Render"뿐이다.
 
 ## 5. 명세
 
@@ -131,30 +131,30 @@
 
 ### 5.9 TLS
 
-플랫폼 관리형 인증서(HTTPS 강제, HTTP->HTTPS 리디렉트). VM이면 Caddy가 Let's Encrypt로 종료하고 `127.0.0.1:8000`으로 넘긴다. 서버 포트는 공개망에 직접 열지 않는다.
+플랫폼 관리형 인증서(HTTPS 강제, HTTP->HTTPS 리디렉트). Render가 TLS를 끝내고 컨테이너의 8000(`PORT`)으로 넘긴다. 서버 포트는 공개망에 직접 열지 않는다.
 
 ### 5.10 비밀 관리
 
 | 비밀 | 어디에 |
 |---|---|
-| `MAO_ADMIN_TOKEN`, Litestream 키 | 제공자 secret 저장소. 저장소·이미지에 넣지 않음 |
+| `MAO_ADMIN_TOKEN`, Litestream 키 | 제공자 secret 저장소(Render 서비스 env, `render.yaml`의 `sync: false`). 저장소·이미지에 넣지 않음 |
 | 팀/디스패처 `MAO_TOKEN` (write) | 실행 기계의 사용자 env 또는 CI secret. `.mcp.json`에는 `${MAO_TOKEN:-}` 참조만 |
 | 대시보드 read 토큰 | 사용자 브라우저 저장소(Q3). 빌드에 넣지 않음 |
-| 배포 자격(제공자 API 토큰) | GitHub Actions secrets |
+| 배포 자격 | 없음(Render가 GitHub 연결로 직접 빌드) |
 
 토큰은 팀마다 하나(`name`=팀 이름)로 발급해 회수 단위를 작게 한다. 부트스트랩 후 `POST /auth/tokens`로 admin 토큰을 만들고 `MAO_ADMIN_TOKEN`은 지워도 된다.
 
 ### 5.11 CI/CD (GitHub Actions, 저장소는 모두 `github.com/devjhwan`)
 
-- MAO-server `.github/workflows/ci.yml`: PR·push에서 `pip install -e .[dev]` + `pytest -q`. `main` push에서 이미지를 GHCR(`ghcr.io/<owner>/mao-server:<sha>`, `latest`)에 푸시하고 제공자 배포(Q1), 배포 뒤 `GET /health` 확인.
+- MAO-server `.github/workflows/ci.yml`: PR·push에서 `pip install -e .[dev]` + `pytest -q`. 배포 작업은 없다: Render가 `main`을 직접 빌드하고 `autoDeployTrigger: checksPass`로 테스트 통과 뒤에만 배포하며, `healthCheckPath: /health`가 통과해야 새 배포로 넘어간다.
 - MAO-dashboard: PR에서 lint·test·build, `main` push에서 `VITE_API_BASE`(Actions variable)로 빌드해 정적 호스트에 배포.
-- 배포는 `main`만. 롤백은 이전 이미지 태그 재배포(DB 마이그레이션은 앞으로만 가므로, 배포 전 5.12의 백업 스크립트로 복사본을 남긴다).
+- 배포는 `main`만. 롤백은 Render의 이전 배포로 Rollback(DB 마이그레이션은 앞으로만 가므로, 배포 전 5.12의 백업 스크립트로 복사본을 남긴다).
 
 ### 5.12 로컬 보드 데이터 옮기기 (README 절차로)
 
 1. 진행 중 작업(lease가 있는 태스크)을 끝내거나 돌려놓고 MCP 세션·디스패처를 멈춘다.
 2. `docker compose stop`, 그다음 볼륨에서 DB를 꺼낸다: `docker run --rm -v mao-server_mao-data:/data -v <로컬 폴더>:/out python:3.13-slim python /out/backup_db.py /data/mao.db /out/mao.db` (스크립트를 `<로컬 폴더>`에 복사해 둔다).
-3. 클라우드 서버를 처음 띄우기 전에 볼륨 `/data/mao.db`로 올린다(제공자의 파일 복사 수단, Q1). 이미 띄웠다면 멈추고 덮어쓴다(빈 DB의 Litestream 복제본도 지운다).
+3. Render 서비스를 만들기 전에 로컬에서 이미지로 `litestream replicate`를 돌려 `mao.db`를 R2 복제본으로 올린다. 빈 디스크로 처음 뜰 때 진입점의 `litestream restore -if-db-not-exists`가 그것을 `/data/mao.db`로 내려받는다(Render 디스크에 직접 파일을 복사하지 않는다). 이미 빈 DB로 띄웠다면 새 복제 경로로 올리고, 디스크의 DB를 지운 뒤 그 경로로 재배포한다.
 4. `MAO_AUTH=on`, `MAO_ADMIN_TOKEN`으로 기동, 로그에서 마이그레이션·시드 결과 확인, `GET /board` 결과가 로컬과 같은지 비교.
 5. 토큰 발급: 팀마다 write, 대시보드 사용자마다 read.
 6. 프로젝트 `repo_path`는 로컬 Windows 경로다. 클라우드 실행 기계의 클론 경로로 `PATCH /projects/{id}` 하거나 디스패처 `[repo_map]`을 쓴다(Q5). 옛 `git+file://` 아티팩트는 이력이라 그대로 둔다.
@@ -210,6 +210,8 @@
 - acceptance_criteria: `.venv\Scripts\python -m pytest` passes; test_packaging checks entrypoint and copied paths; backup test copies a live WAL DB and the copy opens with all tables; `docker build .` succeeds and `docker compose up` still answers /health.
 
 ### Step 6: MAO-server: CI runs tests, pushes the image to GHCR and deploys main to the provider
+
+(완료 뒤 바뀜: Q1 답이 Render라서 GHCR·VM 배포를 지우고 `render.yaml`로 Render가 `main`을 빌드·배포한다.)
 - depends: 5
 - files: MAO-server: .github/workflows/ci.yml, provider config (e.g. fly.toml, per Q1), README.md, INDEX.md
 - context: Implement docs/design/deploy.md 5.11 and 5.1 (one instance, stop-then-start, volume at /data, health check /health). Provider is open question Q1: needs the user's answer before starting. Secrets come from GitHub Actions secrets and the provider secret store (5.10).
@@ -239,7 +241,7 @@
 
 ## 7. 열린 질문
 
-- **Q1. 클라우드 제공자 (서버, 정적 호스트).** (a) Fly.io: 볼륨, 자동 TLS, secret 저장소, `flyctl deploy`, 소액. (b) Railway/Render: 쉬운 UI, 볼륨은 유료 요금제. (c) VM(Hetzner, Lightsail) + Docker + Caddy: 가장 싸고 자유롭지만 OS 관리. 정적 호스트: Cloudflare Pages / GitHub Pages / Netlify. **추천: Fly.io + Cloudflare Pages.** Step 6, 8, 5.12의 3번이 이 답에 달림.
+- **Q1. 클라우드 제공자 (서버, 정적 호스트).** **답(서버): Render** 유료 `starter`(0.5 CPU, 512MB), `frankfurt`, Docker, 디스크 1GB `/data`, SQLite + Litestream(R2) 유지(`render.yaml`). 이유: Oracle Always Free(A1)는 용량이 없어 VM을 만들 수 없었고(그래서 VM + Caddy 배포 파일은 지웠다), Render는 TLS·secret 저장소·GitHub 연결 빌드를 주므로 VM 운영, SSH 배포, 이미지 레지스트리가 필요 없다. 디스크가 붙으면 인스턴스 1개·멈춘 뒤 시작이 강제되어 5.1과 맞는다. 정적 호스트는 Step 8에서 정한다. 처음 선택지: (a) Fly.io: 볼륨, 자동 TLS, secret 저장소, `flyctl deploy`, 소액. (b) Railway/Render: 쉬운 UI, 볼륨은 유료 요금제. (c) VM(Hetzner, Lightsail) + Docker + Caddy: 가장 싸고 자유롭지만 OS 관리. 정적 호스트: Cloudflare Pages / GitHub Pages / Netlify. **추천: Fly.io + Cloudflare Pages.** Step 6, 8, 5.12의 3번이 이 답에 달림.
 - **Q2. 백업.** (a) Litestream -> S3 호환 버킷(R2, S3, B2). (b) 볼륨 스냅샷만. **추천: (a) + Cloudflare R2.** Step 5가 달림.
 - **Q3. 대시보드 토큰 저장.** (a) localStorage(재방문 편함). (b) sessionStorage(탭 닫으면 사라짐, XSS 노출 시간 짧음). read 토큰이라 피해가 제한적이므로 **추천: (a)**. Step 7.
 - **Q4. `/docs`, `/openapi.json` 공개?** 데이터는 없고 스키마만 보인다. **추천: 공개.** 숨기려면 5.4 공개 목록에서 빼면 된다(Step 1).
