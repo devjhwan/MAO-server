@@ -100,6 +100,7 @@ def _run_entrypoint(tmp_path, env_extra, *args, uid=1000):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("LITESTREAM_", "MAO_"))}
     env.update(PATH=str(bindir) + os.pathsep + env["PATH"], CALLS_LOG=str(log), **env_extra)
     result = subprocess.run([SH, str(ENTRYPOINT), *args], env=env, capture_output=True, text=True, timeout=30)
+    (tmp_path / "stderr.log").write_text(result.stderr)
     assert result.returncode == 0, result.stderr
     return log.read_text().splitlines()
 
@@ -149,7 +150,10 @@ def test_entrypoint_as_root_chowns_the_data_dir_then_drops_to_mao(tmp_path):
     db = data.as_posix() + "/mao.db"
     calls = _run_entrypoint(tmp_path, {"MAO_DB_PATH": db}, uid=0)
     assert data.is_dir()
-    chown = f"find {data.as_posix()} ! -user mao -exec chown mao:mao {{}} +"
+    # The entrypoint chowns the physical path (pwd -P), whose spelling depends
+    # on the shell (e.g. /c/... under Git Bash): compare the rest exactly.
+    chown = calls[0]
+    assert re.fullmatch(r"find -P /\S*/disk/data ! -user mao -exec chown -h mao:mao \{\} \+", chown), chown
     assert calls == [chown, DROP + " python -m board", "python -m board"]
 
     calls = _run_entrypoint(tmp_path / "r", {"MAO_DB_PATH": db, "LITESTREAM_REPLICA_URL": "s3://b/p"}, uid=0)
@@ -163,6 +167,29 @@ def test_entrypoint_as_root_chowns_the_data_dir_then_drops_to_mao(tmp_path):
 
     calls = _run_entrypoint(tmp_path / "a", {"MAO_DB_PATH": db}, "python", "-V", uid=0)
     assert calls == [chown, DROP + " python -V", "python -V"]
+
+
+def test_entrypoint_chown_never_follows_symlinks():
+    # A root-owned link /data/x -> /etc/passwd on the volume must not hand
+    # /etc/passwd to mao: find must not follow links (-P, never -L/-H or
+    # -follow) and chown must change the link itself (-h).
+    script = ENTRYPOINT.read_text(encoding="utf-8")
+    finds = [line.strip() for line in script.splitlines() if line.strip().startswith("find ")]
+    assert finds == ['find -P "$data_dir" ! -user mao -exec chown -h mao:mao {} + \\']
+    assert not re.search(r"\bfind\b.*\s(-L|-H|-follow)\b", script)
+    for line in script.splitlines():
+        if "chown " in line and not line.lstrip().startswith(("#", "||", "echo")):
+            assert "chown -h " in line, line
+
+
+@pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
+@pytest.mark.parametrize("db_dir", ["/app", "/usr/local", "/etc", "/", "/proc"])
+def test_entrypoint_refuses_to_chown_system_directories(tmp_path, db_dir):
+    db = db_dir.rstrip("/") + "/x.db"
+    result_calls = _run_entrypoint(tmp_path, {"MAO_DB_PATH": db}, uid=0)
+    assert not any(c.startswith("find") for c in result_calls)
+    assert result_calls == [DROP + " python -m board", "python -m board"]
+    assert f"not chowning system directory {db_dir}" in (tmp_path / "stderr.log").read_text()
 
 
 @pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
