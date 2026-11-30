@@ -147,7 +147,7 @@
 ### 5.11 CI/CD (GitHub Actions, 저장소는 모두 `github.com/devjhwan`)
 
 - MAO-server `.github/workflows/ci.yml`: PR·push에서 `pip install -e .[dev]` + `pytest -q`. 배포 작업은 없다: Render가 `main`을 직접 빌드하고 `autoDeployTrigger: checksPass`로 테스트 통과 뒤에만 배포하며, `healthCheckPath: /health`가 통과해야 새 배포로 넘어간다.
-- MAO-dashboard: PR에서 lint·test·build, `main` push에서 `VITE_API_BASE`(Actions variable)로 빌드해 정적 호스트에 배포.
+- MAO-dashboard: PR에서 lint·test·build, `main` push에서 `VITE_API_BASE`(Actions variable)로 빌드해 Cloudflare Worker(정적 자산, Q1)에 배포.
 - 배포는 `main`만. 롤백은 Render의 이전 배포로 Rollback(DB 마이그레이션은 앞으로만 가므로, 배포 전 5.12의 백업 스크립트로 복사본을 남긴다).
 
 ### 5.12 로컬 보드 데이터 옮기기 (README 절차로)
@@ -225,10 +225,10 @@
 - constraints: Still read-only: GET only. Components keep using hooks, not fetch. Never bake a token into the build.
 - acceptance_criteria: `npm test` and `npm run build` pass; tests: base URL from env, Authorization header when a token is stored and absent otherwise, 401 clears the token and shows the token page, whoami check on save, 403 shows an error.
 
-### Step 8: MAO-dashboard: CI builds and deploys the static site to the chosen host
+### Step 8: MAO-dashboard: CI builds and deploys the static site to a Cloudflare Worker
 - depends: 7
-- files: MAO-dashboard: .github/workflows/ci.yml, host config (per Q1, e.g. SPA fallback), README.md, INDEX.md
-- context: Implement MAO-server docs/design/deploy.md 5.11 (dashboard part). Static host is open question Q1: needs the answer first. VITE_API_BASE is the board's https URL from an Actions variable; that origin must be in the server's MAO_CORS_ORIGINS (5.6).
+- files: MAO-dashboard: .github/workflows/ci.yml, Cloudflare Worker config (static assets with SPA fallback, per Q1), README.md, INDEX.md
+- context: Implement MAO-server docs/design/deploy.md 5.11 (dashboard part). Dashboard host (Q1): a Cloudflare Worker serving static assets, not Cloudflare Pages. VITE_API_BASE is the board's https URL from an Actions variable; that origin must be in the server's MAO_CORS_ORIGINS (5.6).
 - constraints: No tokens or secrets in the build output. Deploy only from main.
 - acceptance_criteria: PR runs lint, test and build; main push deploys; deep links (e.g. /tasks/X) load via SPA fallback; README lists the variable and secrets.
 
@@ -241,7 +241,7 @@
 
 ## 7. 열린 질문
 
-- **Q1. 클라우드 제공자 (서버, 정적 호스트).** **답(서버): Render** 유료 `starter`(0.5 CPU, 512MB), `frankfurt`, Docker, 디스크 1GB `/data`, SQLite + Litestream(R2) 유지(`render.yaml`). 이유: Oracle Always Free(A1)는 용량이 없어 VM을 만들 수 없었고(그래서 VM + Caddy 배포 파일은 지웠다), Render는 TLS·secret 저장소·GitHub 연결 빌드를 주므로 VM 운영, SSH 배포, 이미지 레지스트리가 필요 없다. 디스크가 붙으면 인스턴스 1개·멈춘 뒤 시작이 강제되어 5.1과 맞는다. 정적 호스트는 Step 8에서 정한다. 처음 선택지: (a) Fly.io: 볼륨, 자동 TLS, secret 저장소, `flyctl deploy`, 소액. (b) Railway/Render: 쉬운 UI, 볼륨은 유료 요금제. (c) VM(Hetzner, Lightsail) + Docker + Caddy: 가장 싸고 자유롭지만 OS 관리. 정적 호스트: Cloudflare Pages / GitHub Pages / Netlify. **추천: Fly.io + Cloudflare Pages.** Step 6, 8, 5.12의 3번이 이 답에 달림.
+- **Q1. 클라우드 제공자 (서버, 정적 호스트).** **답(서버): Render** 유료 `starter`(0.5 CPU, 512MB), `frankfurt`, Docker, 디스크 1GB `/data`, SQLite + Litestream(R2) 유지(`render.yaml`). 이유: Oracle Always Free(A1)는 용량이 없어 VM을 만들 수 없었고(그래서 VM + Caddy 배포 파일은 지웠다), Render는 TLS·secret 저장소·GitHub 연결 빌드를 주므로 VM 운영, SSH 배포, 이미지 레지스트리가 필요 없다. 디스크가 붙으면 인스턴스 1개·멈춘 뒤 시작이 강제되어 5.1과 맞는다. **답(대시보드 호스트): Cloudflare Worker**(정적 자산, Workers static assets). Cloudflare Pages가 아니다: 대시보드는 정적 자산만 올린 Worker로 배포하고, SPA fallback도 Worker의 자산 설정으로 한다(Step 8). 처음 선택지: (a) Fly.io: 볼륨, 자동 TLS, secret 저장소, `flyctl deploy`, 소액. (b) Railway/Render: 쉬운 UI, 볼륨은 유료 요금제. (c) VM(Hetzner, Lightsail) + Docker + Caddy: 가장 싸고 자유롭지만 OS 관리. 정적 호스트: Cloudflare Pages / GitHub Pages / Netlify. **추천: Fly.io + Cloudflare Pages.** Step 6, 8, 5.12의 3번이 이 답에 달림.
 - **Q2. 백업.** (a) Litestream -> S3 호환 버킷(R2, S3, B2). (b) 볼륨 스냅샷만. **추천: (a) + Cloudflare R2.** Step 5가 달림.
 - **Q3. 대시보드 토큰 저장.** (a) localStorage(재방문 편함). (b) sessionStorage(탭 닫으면 사라짐, XSS 노출 시간 짧음). read 토큰이라 피해가 제한적이므로 **추천: (a)**. Step 7.
 - **Q4. `/docs`, `/openapi.json` 공개?** 데이터는 없고 스키마만 보인다. **추천: 공개.** 숨기려면 5.4 공개 목록에서 빼면 된다(Step 1).
