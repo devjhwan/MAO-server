@@ -144,6 +144,11 @@ scripts/
 deploy/
   entrypoint.sh        이미지 진입점 (LITESTREAM_REPLICA_URL이 있으면 Litestream 아래에서 실행)
   litestream.yml       Litestream 설정 (값은 모두 env)
+  compose.vm.yml       Oracle VM의 보드 (GHCR 이미지 1개, 127.0.0.1:8000, mao-data 볼륨, MAO_AUTH=on, .env)
+  vm-deploy.sh         VM에서 실행: pull, DB 백업, 멈춘 뒤 시작, 헬스 대기 (CI 배포·롤백)
+  Caddyfile            VM의 Caddy: Let's Encrypt TLS, 127.0.0.1:8000으로 프록시
+.github/workflows/
+  ci.yml               PR·main push 테스트, main push에서 GHCR 이미지 + VM 배포 + /health 확인
 Dockerfile             보드 이미지 (board, deploy, 버전 고정 Litestream)
 docker-compose.yml     mao-server (127.0.0.1:8000, mao-data 볼륨)
 ```
@@ -156,7 +161,7 @@ docker-compose.yml     mao-server (127.0.0.1:8000, mao-data 볼륨)
 
 ## 클라우드 배포
 
-설계: `docs/design/deploy.md` 5.1, 5.8-5.10, 5.12. 코드: `Dockerfile`, `deploy/entrypoint.sh`, `deploy/litestream.yml`, `scripts/backup_db.py`. 로컬 compose는 그대로다.
+설계: `docs/design/deploy.md` 5.1, 5.8-5.12. 코드: `Dockerfile`, `deploy/` (`entrypoint.sh`, `litestream.yml`, `compose.vm.yml`, `vm-deploy.sh`, `Caddyfile`), `scripts/backup_db.py`, `.github/workflows/ci.yml`. 로컬 compose는 그대로다.
 
 ### 구성
 
@@ -190,28 +195,59 @@ Litestream은 `Dockerfile`에서 버전을 고정한다(`litestream/litestream:0
 
 ### Oracle Always Free VM + Caddy (TLS)
 
-1. VM(Ampere A1, Ubuntu)을 만들고 VCN security list에서 TCP 80, 443만 연다. 8000은 열지 않는다. Ubuntu 이미지의 iptables도 80, 443을 허용한다.
-2. Docker와 Caddy를 설치하고 이 저장소를 클론해 이미지를 만든다: `docker build -t mao-server .` (arm64에서 그대로 빌드된다).
-3. 비밀은 저장소 밖 파일(예: `/etc/mao/mao.env`, `chmod 600`)에 둔다: `MAO_AUTH=on`, `MAO_ADMIN_TOKEN`, `MAO_CORS_ORIGINS`, `LITESTREAM_*`.
-4. 실행(루프백만): `docker run -d --name mao-server --restart unless-stopped -p 127.0.0.1:8000:8000 -v mao-data:/data --env-file /etc/mao/mao.env mao-server`
-5. DNS A 레코드를 VM 공인 IP로 두고 `/etc/caddy/Caddyfile`:
+서버는 Oracle Cloud Always Free VM(Ampere A1, ARM) 한 대에서 Docker로 돈다. 이미지는 CI가 GHCR에 올린 `ghcr.io/devjhwan/mao-server`(linux/amd64 + linux/arm64)이고 `deploy/compose.vm.yml`이 컨테이너 1개를 `127.0.0.1:8000`에만 묶는다. 공개 입구는 Caddy(80, 443)뿐이다. `compose.vm.yml`은 `MAO_AUTH=on`을 고정하므로 `MAO_ADMIN_TOKEN`(또는 DB의 admin 토큰)이 없으면 서버가 열린 채로 뜨지 않고 기동에 실패한다.
+
+VM 준비(한 번):
+
+1. VM(Ampere A1, Ubuntu)을 만들고 VCN security list에서 TCP 22, 80, 443만 연다. 8000은 열지 않는다. Ubuntu 이미지의 iptables에도 80, 443을 허용한다:
+   ```sh
+   sudo iptables -I INPUT 6 -p tcp -m multiport --dports 80,443 -j ACCEPT && sudo netfilter-persistent save
    ```
-   board.example.com {
-       reverse_proxy 127.0.0.1:8000
-   }
+2. Docker(compose 플러그인 포함)와 Caddy를 설치하고 배포 사용자를 `docker` 그룹에 넣는다: `sudo usermod -aG docker $USER` (다시 로그인).
+3. 배포 폴더와 비밀 파일(저장소 밖, VM에만):
+   ```sh
+   mkdir -p ~/mao && touch ~/mao/.env && chmod 600 ~/mao/.env
    ```
-   `sudo systemctl reload caddy`. Caddy가 Let's Encrypt 인증서를 받고 HTTP를 HTTPS로 돌린다.
-6. 확인: `curl https://board.example.com/health` -> `{"status":"ok"}`.
-7. 업데이트: `git pull`, `docker build -t mao-server .`, `docker stop mao-server && docker rm mao-server`, 4번 다시(볼륨 유지).
+   `~/mao/.env`에 `MAO_ADMIN_TOKEN`(32자 이상), `MAO_CORS_ORIGINS`(대시보드 출처), `LITESTREAM_REPLICA_URL`, `LITESTREAM_ENDPOINT`, `LITESTREAM_ACCESS_KEY_ID`, `LITESTREAM_SECRET_ACCESS_KEY`를 적는다(`MAO_AUTH`는 compose가 `on`으로 정한다). 이 파일이 없으면 `vm-deploy.sh`가 배포를 멈춘다.
+4. CI 전용 SSH 키: 로컬에서 `ssh-keygen -t ed25519 -f mao-deploy -N ""`, 공개 키 `mao-deploy.pub`을 VM의 `~/.ssh/authorized_keys`에 추가, 개인 키는 GitHub secret `VM_SSH_KEY`로만 둔다. `ssh-keyscan -t ed25519 <VM 공인 IP>` 출력은 `VM_SSH_KNOWN_HOSTS`로.
+5. DNS A 레코드(`board.example.com`)를 VM 공인 IP로. 저장소의 `deploy/Caddyfile`을 `/etc/caddy/Caddyfile`로 복사하고 도메인을 Caddy 환경에 넣는다:
+   ```sh
+   sudo systemctl edit caddy     # [Service] 아래에 Environment=MAO_DOMAIN=board.example.com
+   sudo systemctl restart caddy
+   ```
+   Caddy가 Let's Encrypt 인증서를 받고 HTTP를 HTTPS로 돌린다.
+6. 로컬 보드를 옮겨 오려면 첫 배포 전에 아래 "로컬 보드 데이터 옮기기" 3번(볼륨 `mao-data`)을 한다.
+7. GitHub 저장소에 아래 secrets와 variable을 넣고 `main`에 push하면 첫 배포가 된다. 확인: `curl https://board.example.com/health` -> `{"status":"ok"}`.
+
+### CI/CD (`.github/workflows/ci.yml`)
+
+- `test`: PR과 `main` push에서 `pip install -e .[dev]` + `pytest -q`.
+- `image`: `main` push에서만. QEMU + buildx로 linux/amd64, linux/arm64 이미지를 `ghcr.io/<owner>/mao-server:<sha>`와 `:latest`로 GHCR에 푸시(`GITHUB_TOKEN`).
+- `deploy`: `main` push에서만, 환경 `production`, 한 번에 하나(중간 취소 없음). SSH로 `deploy/compose.vm.yml`, `deploy/vm-deploy.sh`, `scripts/backup_db.py`를 VM `~/mao/`에 복사하고, 작업 토큰으로 VM에서 `docker login ghcr.io`(끝나면 logout) 후 `sh ~/mao/vm-deploy.sh ghcr.io/<owner>/mao-server:<sha>` 실행. 스크립트는 이미지 pull -> `~/mao/backups/`에 DB 백업(최근 10개 유지) -> `docker compose down`(멈춤) -> `up -d`(시작) -> 컨테이너 헬스 대기. 마지막으로 러너가 `https://<MAO_DOMAIN>/health`를 확인한다.
+- PR, 다른 브랜치, 포크에서는 배포하지 않는다.
+- 롤백: VM에서 `sh ~/mao/vm-deploy.sh ghcr.io/devjhwan/mao-server:<이전 sha>` (먼저 `docker login ghcr.io`, 패키지가 비공개면 `read:packages` PAT로). DB 마이그레이션은 앞으로만 가므로 필요하면 `~/mao/backups/`의 복사본을 볼륨에 되돌린다.
+
+GitHub 설정(Settings -> Secrets and variables -> Actions). 저장소에는 비밀을 넣지 않는다:
+
+| 이름 | 종류 | 값 |
+|---|---|---|
+| `VM_HOST` | secret | VM 공인 IP 또는 호스트 이름 |
+| `VM_USER` | secret | SSH 사용자(예: `ubuntu`), `docker` 그룹 |
+| `VM_SSH_KEY` | secret | CI 전용 SSH 개인 키(전체, `-----BEGIN ...`부터) |
+| `VM_SSH_KNOWN_HOSTS` | secret | `ssh-keyscan -t ed25519 <VM_HOST>` 출력(호스트 키 고정) |
+| `MAO_DOMAIN` | variable | Caddy 도메인(예: `board.example.com`), 헬스 확인 주소 |
+| `GITHUB_TOKEN` | 자동 | GHCR 푸시(`packages: write`)와 VM의 pull. 따로 만들지 않음 |
+
+서버 비밀(`MAO_ADMIN_TOKEN`, `LITESTREAM_*`)은 GitHub에 두지 않고 VM의 `~/mao/.env`에만 둔다.
 
 ### 비밀 관리
 
 | 비밀 | 어디에 |
 |---|---|
-| `MAO_ADMIN_TOKEN`, Litestream 키 | VM의 env 파일(또는 제공자 secret 저장소). 저장소·이미지에 넣지 않음 |
+| `MAO_ADMIN_TOKEN`, Litestream 키 | VM의 `~/mao/.env`(`chmod 600`). 저장소·이미지·GitHub에 넣지 않음 |
 | 팀/디스패처 `MAO_TOKEN` (write) | 실행 기계의 사용자 env 또는 CI secret. `.mcp.json`에는 `${MAO_TOKEN:-}` 참조만 |
 | 대시보드 read 토큰 | 사용자 브라우저 저장소. 빌드에 넣지 않음 |
-| 배포 자격(제공자 API 토큰) | GitHub Actions secrets |
+| 배포 자격(VM SSH 키, 호스트) | GitHub Actions secrets (위 CI/CD 표) |
 
 토큰은 팀마다 하나(`name`=팀 이름)로 발급해 회수 단위를 작게 한다. 부트스트랩 후 `POST /auth/tokens`로 admin 토큰을 만들면 `MAO_ADMIN_TOKEN`은 지워도 된다.
 
@@ -222,7 +258,7 @@ Litestream은 `Dockerfile`에서 버전을 고정한다(`litestream/litestream:0
    ```powershell
    docker run --rm -v mao-server_mao-data:/data -v "${PWD}:/out" python:3.13-slim python /out/backup_db.py /data/mao.db /out/mao.db
    ```
-3. 클라우드 서버를 처음 띄우기 전에 `mao.db`를 볼륨 `/data/mao.db`로 올린다. VM이면 `scp`로 옮긴 뒤 `docker run --rm -v mao-data:/data -v "$PWD/mao.db:/in/mao.db:ro" python:3.13-slim sh -c "cp /in/mao.db /data/mao.db && chown 1000:1000 /data/mao.db"`. 이미 띄웠다면 컨테이너를 멈추고 덮어쓰며, 빈 DB를 복제한 R2 경로(`LITESTREAM_REPLICA_URL`)의 객체도 지운다.
+3. 클라우드 서버를 처음 띄우기 전에 `mao.db`를 볼륨 `/data/mao.db`로 올린다. VM이면 `scp`로 옮긴 뒤 `docker run --rm -v mao-data:/data -v "$PWD/mao.db:/in/mao.db:ro" python:3.13-slim sh -c "cp /in/mao.db /data/mao.db && chown 1000:1000 /data/mao.db"`. 이미 띄웠다면 `docker compose -f ~/mao/compose.vm.yml down`으로 멈추고 덮어쓰며, 빈 DB를 복제한 R2 경로(`LITESTREAM_REPLICA_URL`)의 객체도 지운다.
 4. `MAO_AUTH=on`, `MAO_ADMIN_TOKEN`으로 기동하고 로그에서 마이그레이션·시드 결과를 확인한 뒤 `GET /board`가 로컬과 같은지 비교한다.
 5. 토큰 발급: 팀마다 write, 대시보드 사용자마다 read.
 6. 로컬 compose는 지우지 않고 멈춰 둔다(되돌릴 곳).

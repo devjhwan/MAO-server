@@ -12,10 +12,17 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `.dockerignore` - sends only `board/` and `deploy/` to the Docker build.
 - `.gitattributes` - LF line endings, binary types.
 
-## deploy/ (image runtime files)
+## deploy/ (image runtime and VM deploy files)
 
 - `deploy/entrypoint.sh` - container entrypoint: `python -m board`, or Litestream restore + `replicate -exec` when `LITESTREAM_REPLICA_URL` is set; arguments replace the command.
 - `deploy/litestream.yml` - Litestream config for the DB replica (Cloudflare R2), all values from env.
+- `deploy/compose.vm.yml` - Oracle VM compose: one GHCR image container on 127.0.0.1:8000, `mao-data` volume, `MAO_AUTH=on`, secrets from VM-only `.env`.
+- `deploy/vm-deploy.sh` - runs on the VM (CI deploy or rollback): pull IMAGE, back up the DB, compose down then up, wait for healthy.
+- `deploy/Caddyfile` - VM Caddy: Let's Encrypt TLS for `{$MAO_DOMAIN}`, proxy to 127.0.0.1:8000.
+
+## .github/
+
+- `.github/workflows/ci.yml` - tests on PR and main push; main push only: multi-arch (amd64+arm64) image to GHCR, SSH deploy to the Oracle VM via `deploy/vm-deploy.sh`, HTTPS `/health` check.
 
 ## board/ (FastAPI app)
 
@@ -94,6 +101,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `tests/auth/test_event_token.py` - task_events.token: token name in history and /events with auth on, null for auth off and lease sweep, old DB gains the column.
 - `tests/auth/test_tokens_api.py` - `/auth/tokens` create/list/revoke (201 shape, 409, 422, 404, revoked -> 401, non-admin 403), `/auth/whoami` on and off.
 - `tests/core/test_migration.py` - TK- to `<KEY>-<n>` startup migration (history, aliases, rollback, idempotence).
+- `tests/core/test_deploy_vm.py` - ci.yml triggers/main-only jobs/secret names, compose.vm.yml (one loopback instance, auth on), Caddyfile, vm-deploy.sh order with fake `docker`, README lists the CI secrets.
 - `tests/core/test_packaging.py` - Dockerfile/.dockerignore/compose agree with code and pyproject; pinned Litestream, entrypoint branches (run with fake `python`/`litestream`), env-only litestream.yml.
 - `tests/projects/test_projects.py` - project CRUD, validation, task scoping, project-aware claims.
 - `tests/projects/test_project_keys.py` - project key rules, startup backfill, inbox project.

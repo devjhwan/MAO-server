@@ -1,0 +1,8 @@
+# Caddy on the Oracle VM (docs/design/deploy.md 5.9, README "Oracle Always Free VM + Caddy").
+# Caddy gets a Let's Encrypt certificate for MAO_DOMAIN, redirects HTTP to HTTPS and
+# proxies to the board on host loopback (deploy/compose.vm.yml). Port 8000 stays private.
+# MAO_DOMAIN comes from Caddy's environment (systemd override), e.g. board.example.com.
+{$MAO_DOMAIN} {
+	encode gzip
+	reverse_proxy 127.0.0.1:8000
+}

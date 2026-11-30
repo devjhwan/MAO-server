@@ -1,0 +1,31 @@
+# The board on the Oracle VM (docs/design/deploy.md 5.1, 5.9). Started by deploy/vm-deploy.sh
+# from the CI deploy job; Caddy (deploy/Caddyfile) is the only public entry.
+# Exactly one instance: fixed container name, no replicas, stop-then-start deploys.
+# Secrets (MAO_ADMIN_TOKEN, MAO_CORS_ORIGINS, LITESTREAM_*) live only in .env next to this
+# file on the VM (chmod 600), never in the repo.
+name: mao-server
+
+services:
+  mao-server:
+    # Set by vm-deploy.sh to ghcr.io/<owner>/mao-server:<sha>.
+    image: ${MAO_IMAGE:-ghcr.io/devjhwan/mao-server:latest}
+    container_name: mao-server
+    ports:
+      # Host loopback only: Caddy proxies to it, the port is not public.
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - mao-data:/data
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Public server: auth is always on. Without MAO_ADMIN_TOKEN (or an admin token in
+      # the DB) the board refuses to start instead of running open.
+      MAO_AUTH: "on"
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+volumes:
+  mao-data:
+    # Fixed name: README data-move steps use `-v mao-data:/data`.
+    name: mao-data
