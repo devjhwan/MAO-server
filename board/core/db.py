@@ -3,119 +3,169 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Iterator
 
+# Schema version 2 (docs/design/workflow-model.md 3). A version 1 DB (task board)
+# is upgraded by board.core.migrations before this script runs on it.
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS tasks (
-    id                  TEXT PRIMARY KEY,
-    num                 INTEGER NOT NULL UNIQUE,
-    status              TEXT NOT NULL,
-    priority            TEXT NOT NULL DEFAULT 'MEDIUM',
-    assignee            TEXT,
-    goal                TEXT NOT NULL,
-    context             TEXT NOT NULL,
-    input_files         TEXT NOT NULL,  -- JSON array
-    constraints         TEXT NOT NULL,  -- JSON array
-    acceptance_criteria TEXT NOT NULL,  -- JSON array
-    artifacts           TEXT NOT NULL DEFAULT '[]',  -- JSON array of result locations
-    reviewer            TEXT,
-    review_notes        TEXT NOT NULL DEFAULT '',
-    review_rejected_count INTEGER NOT NULL DEFAULT 0,
-    project_id          TEXT,
-    lease_id            TEXT,
-    lease_expires_at    TEXT,
-    lease_expired_count INTEGER NOT NULL DEFAULT 0,
-    version             INTEGER NOT NULL,
-    created_at          TEXT NOT NULL,
-    updated_at          TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS task_depends (
-    task_id    TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    depends_on TEXT NOT NULL REFERENCES tasks(id),
-    position   INTEGER NOT NULL,
-    PRIMARY KEY (task_id, depends_on)
-);
-CREATE INDEX IF NOT EXISTS idx_task_depends_on ON task_depends(depends_on);
-CREATE INDEX IF NOT EXISTS idx_tasks_lease ON tasks(status, lease_expires_at);
-CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, status);
-
--- Change history. No FK to tasks so history survives deletion.
-CREATE TABLE IF NOT EXISTS task_events (
-    id      INTEGER PRIMARY KEY AUTOINCREMENT,
-    task_id TEXT NOT NULL,
-    type    TEXT NOT NULL,
-    actor   TEXT,
-    version INTEGER NOT NULL,
-    changes TEXT NOT NULL,  -- JSON {field: [old, new]}
-    meta    TEXT,           -- JSON, e.g. {"pending": [...], "trigger": "MS-1"}
-    at      TEXT NOT NULL,
-    token   TEXT            -- authenticated token name (deploy.md 5.7); NULL for system work or MAO_AUTH=off
-);
-CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, id);
-
 CREATE TABLE IF NOT EXISTS projects (
-    id             TEXT PRIMARY KEY,
-    key            TEXT,  -- immutable short code, unique (index added in Database.__init__)
+    id          TEXT PRIMARY KEY,
+    key         TEXT NOT NULL UNIQUE,  -- immutable short code
+    name        TEXT NOT NULL,
+    context     TEXT NOT NULL DEFAULT '',
+    conventions TEXT NOT NULL DEFAULT '[]',  -- JSON array
+    goal        TEXT NOT NULL DEFAULT '',
+    strategy    TEXT NOT NULL DEFAULT '',
+    feedback    TEXT NOT NULL DEFAULT '',
+    version     INTEGER NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_repos (
+    project_id     TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     name           TEXT NOT NULL,
-    repo_path      TEXT NOT NULL,
+    path           TEXT NOT NULL,
     default_branch TEXT,
-    context        TEXT NOT NULL DEFAULT '',
     setup          TEXT NOT NULL DEFAULT '[]',  -- JSON array of commands
     test_command   TEXT NOT NULL DEFAULT '',
-    conventions    TEXT NOT NULL DEFAULT '[]',  -- JSON array
-    version        INTEGER NOT NULL,
-    created_at     TEXT NOT NULL,
-    updated_at     TEXT NOT NULL
+    position       INTEGER NOT NULL,
+    PRIMARY KEY (project_id, name)
 );
 
+CREATE TABLE IF NOT EXISTS workflows (
+    id                  TEXT PRIMARY KEY,           -- <KEY>-W<n>
+    num                 INTEGER NOT NULL UNIQUE,    -- creation order
+    project_id          TEXT NOT NULL REFERENCES projects(id),
+    title               TEXT NOT NULL,
+    goal                TEXT NOT NULL DEFAULT '',
+    intent              TEXT NOT NULL DEFAULT '',   -- the human's words, verbatim
+    interpretation      TEXT NOT NULL DEFAULT '',
+    state               TEXT NOT NULL,
+    small               INTEGER NOT NULL DEFAULT 0,
+    legacy              INTEGER NOT NULL DEFAULT 0,
+    held_from           TEXT,
+    hold_reason         TEXT,
+    abandon_reason      TEXT,
+    lead_session_id     TEXT,
+    lead_heartbeat_at   TEXT,
+    lead_risks          TEXT NOT NULL DEFAULT '[]',
+    version             INTEGER NOT NULL,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL,
+    started_at          TEXT,
+    verify_requested_at TEXT,
+    done_at             TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_workflows_project ON workflows(project_id, state);
+
+CREATE TABLE IF NOT EXISTS workflow_depends (
+    workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+    depends_on  TEXT NOT NULL REFERENCES workflows(id),
+    PRIMARY KEY (workflow_id, depends_on)
+);
+
+CREATE TABLE IF NOT EXISTS workflow_repos (
+    workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+    repo        TEXT NOT NULL,  -- project_repos.name of the workflow's project
+    branch      TEXT,
+    base        TEXT,
+    PRIMARY KEY (workflow_id, repo)
+);
+
+CREATE TABLE IF NOT EXISTS criteria (
+    workflow_id    TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+    num            INTEGER NOT NULL,
+    text           TEXT NOT NULL,
+    state          TEXT NOT NULL,  -- unmet | in_review | met | removed
+    evidence       TEXT NOT NULL DEFAULT '',
+    review_notes   TEXT NOT NULL DEFAULT '',
+    rejected_count INTEGER NOT NULL DEFAULT 0,
+    version        INTEGER NOT NULL,
+    updated_at     TEXT NOT NULL,
+    PRIMARY KEY (workflow_id, num)
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+    id            TEXT PRIMARY KEY,           -- <KEY>-<n>
+    num           INTEGER NOT NULL UNIQUE,    -- creation order across the board
+    project_id    TEXT NOT NULL,
+    workflow_id   TEXT NOT NULL REFERENCES workflows(id),
+    position      REAL NOT NULL,              -- order inside the workflow = execution order
+    title         TEXT NOT NULL,
+    constraints   TEXT NOT NULL DEFAULT '[]',
+    inputs        TEXT NOT NULL DEFAULT '[]',
+    criteria      TEXT NOT NULL DEFAULT '[]', -- JSON array of criterion numbers
+    state         TEXT NOT NULL,              -- waiting | in_progress | done | blocked | cancelled
+    planned       INTEGER NOT NULL,
+    edited        INTEGER NOT NULL DEFAULT 0,
+    blocked_reason TEXT,
+    request_id    INTEGER,
+    note          TEXT NOT NULL DEFAULT '',
+    concern       INTEGER NOT NULL DEFAULT 0,
+    artifacts     TEXT NOT NULL DEFAULT '[]',
+    change_reason TEXT,
+    legacy        TEXT,                       -- JSON of the task board fields (migrated tasks)
+    version       INTEGER NOT NULL,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    started_at    TEXT,
+    done_at       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_workflow ON tasks(workflow_id, position);
+
+CREATE TABLE IF NOT EXISTS requests (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    workflow_id TEXT NOT NULL REFERENCES workflows(id),
+    task_id     TEXT,
+    kind        TEXT NOT NULL,  -- interpretation | question | repo | criteria_change | verification
+    blocking    INTEGER NOT NULL,
+    state       TEXT NOT NULL,  -- open | approved | rejected | answered | withdrawn
+    payload     TEXT NOT NULL DEFAULT '{}',
+    answer      TEXT,
+    verbatim    TEXT,
+    created_by  TEXT,
+    resolved_by TEXT,
+    created_at  TEXT NOT NULL,
+    resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_requests_open ON requests(state, workflow_id);
+
+-- Activity history. No FKs so history survives deletions.
+CREATE TABLE IF NOT EXISTS events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id  TEXT,
+    workflow_id TEXT,
+    subject     TEXT NOT NULL,  -- project | workflow | criterion | task | request | session | tool
+    subject_id  TEXT,
+    type        TEXT NOT NULL,
+    actor       TEXT,
+    token       TEXT,           -- authenticated token name; NULL for system work or MAO_AUTH=off
+    version     INTEGER,
+    changes     TEXT NOT NULL DEFAULT '{}',
+    meta        TEXT,
+    at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_workflow ON events(workflow_id, id);
+CREATE INDEX IF NOT EXISTS idx_events_subject ON events(subject, subject_id, id);
+
 -- Old task ID -> current ID (case-insensitive lookups use the upper-case form).
--- No FK to tasks so history of a deleted task stays reachable through its old ID.
 CREATE TABLE IF NOT EXISTS task_aliases (
     old_id TEXT PRIMARY KEY,
     new_id TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_task_aliases_new ON task_aliases(new_id);
 
--- Left over from the removed dispatcher switch.
-DROP TABLE IF EXISTS dispatcher;
-
--- Task statuses and allowed manual transitions (board/statuses). tasks.status has
--- no FK to statuses; the service keeps it consistent (startup check, delete checks).
-CREATE TABLE IF NOT EXISTS statuses (
-    id          TEXT PRIMARY KEY,           -- tasks.status value
-    kind        TEXT NOT NULL,              -- board.statuses.models.Kind
-    label       TEXT NOT NULL,
-    description TEXT NOT NULL DEFAULT '',
-    position    INTEGER NOT NULL,           -- board column order (then id)
-    is_default  INTEGER NOT NULL DEFAULT 0, -- 0/1: target of automatic moves into the kind
-    version     INTEGER NOT NULL,
-    created_at  TEXT NOT NULL,
-    updated_at  TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS transitions (
-    id          TEXT PRIMARY KEY,           -- name, e.g. "approve"
-    from_status TEXT NOT NULL REFERENCES statuses(id) ON DELETE CASCADE,
-    to_status   TEXT NOT NULL REFERENCES statuses(id) ON DELETE CASCADE,
-    rules       TEXT NOT NULL DEFAULT '[]', -- JSON array of rule names
-    description TEXT NOT NULL DEFAULT '',
-    version     INTEGER NOT NULL,
-    created_at  TEXT NOT NULL,
-    updated_at  TEXT NOT NULL,
-    UNIQUE (from_status, to_status)
-);
-
--- Monotonic id counter so deleted ids are never reused.
+-- Monotonic id counters so deleted ids are never reused.
 CREATE TABLE IF NOT EXISTS counters (
     name  TEXT PRIMARY KEY,
     value INTEGER NOT NULL
 );
 
--- API tokens (board/auth, docs/design/deploy.md 5.3). Only the SHA-256 hex of the
--- token is stored. Names stay taken after revoke.
+-- API tokens (board/auth). Only the SHA-256 hex of the token is stored.
 CREATE TABLE IF NOT EXISTS api_tokens (
     id           TEXT PRIMARY KEY,  -- tok_ + 8 hex
     name         TEXT NOT NULL UNIQUE,
     scope        TEXT NOT NULL CHECK (scope IN ('read', 'write', 'admin')),
+    kind         TEXT NOT NULL DEFAULT 'agent' CHECK (kind IN ('human', 'agent')),
     hash         TEXT NOT NULL UNIQUE,
     created_at   TEXT NOT NULL,
     last_used_at TEXT,
@@ -123,35 +173,37 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 );
 """
 
-
-def _add_project_key(conn: sqlite3.Connection) -> None:
-    """Older DBs lack projects.key: add the column, then its unique index (the index
-    can't live in SCHEMA because the script would fail on such a DB)."""
-    cols = {r["name"] for r in conn.execute("PRAGMA table_info(projects)")}
-    if "key" not in cols:
-        conn.execute("ALTER TABLE projects ADD COLUMN key TEXT")
-    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_key ON projects(key)")
+SCHEMA_VERSION = 2
 
 
-def _add_event_token(conn: sqlite3.Connection) -> None:
-    """Older DBs lack task_events.token (docs/design/deploy.md 5.7): add it; old rows stay NULL."""
-    cols = {r["name"] for r in conn.execute("PRAGMA table_info(task_events)")}
-    if "token" not in cols:
-        conn.execute("ALTER TABLE task_events ADD COLUMN token TEXT")
+def is_v1(conn: sqlite3.Connection) -> bool:
+    """True for a task-board DB (schema version 1 or older): `tasks` has `goal`."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
+    return "goal" in cols
+
+
+def create_schema(conn: sqlite3.Connection) -> None:
+    conn.executescript(SCHEMA)
+    for name in ("task", "workflow"):
+        conn.execute("INSERT OR IGNORE INTO counters (name, value) VALUES (?, 0)", (name,))
 
 
 class Database:
-    """Embedded SQLite file. One connection per transaction."""
+    """Embedded SQLite file. One connection per transaction.
+
+    A new DB gets the current schema and version here. An old task-board DB is left
+    as it is; `board.core.migrations.migrate` upgrades it at startup.
+    """
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as conn:
             conn.execute("PRAGMA journal_mode = WAL")
-            conn.executescript(SCHEMA)
-            conn.execute("INSERT OR IGNORE INTO counters (name, value) VALUES ('task', 0)")
-            _add_project_key(conn)
-            _add_event_token(conn)
+            if not is_v1(conn):
+                create_schema(conn)
+                if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+                    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(
@@ -164,7 +216,7 @@ class Database:
     @contextmanager
     def transaction(self, write: bool = False) -> Iterator[sqlite3.Connection]:
         # BEGIN IMMEDIATE takes the write lock up front, so read-check-write
-        # sequences (version checks, status transitions) are atomic.
+        # sequences (version checks, state transitions) are atomic.
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")

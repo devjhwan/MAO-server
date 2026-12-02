@@ -17,12 +17,11 @@ def read(request: Request) -> Iterator[sqlite3.Connection]:
 
 @contextmanager
 def write(request: Request) -> Iterator[sqlite3.Connection]:
-    """Write transaction that first runs the app's `before_write` hook (create_app
-    sets it to expire stale leases, so every write sees them).
+    """Write transaction that first runs the app's `before_write` hook (work every
+    write must see first; none today).
 
-    The request body runs inside a savepoint: if it fails with an ApiError (e.g. a
-    late heartbeat getting LEASE_LOST), only its own changes are undone and the
-    lease expiry is still committed.
+    The request body runs inside a savepoint: if it fails with an ApiError, only its
+    own changes are undone and the hook's work is still committed.
     """
     error: ApiError | None = None
     with request.app.state.db.transaction(write=True) as conn:

@@ -365,7 +365,7 @@ def test_build_includes_every_board_subpackage():
     # A non-editable `pip install .` ships only what [tool.setuptools] selects.
     cfg = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"]
     on_disk = _board_packages()
-    assert {"board", "board.auth", "board.core", "board.statuses"} <= on_disk
+    assert {"board", "board.auth", "board.core", "board.events", "board.workflows"} <= on_disk
     missing = on_disk - _packaged(cfg, on_disk)
     assert not missing, f"left out of the built package: {sorted(missing)}"
     for pkg in cfg.get("package-data", {}):
@@ -374,6 +374,6 @@ def test_build_includes_every_board_subpackage():
 
 def test_build_check_catches_a_hand_written_list_missing_a_package():
     on_disk = _board_packages()
-    old = {"packages": ["board", "board.core", "board.projects", "board.statuses", "board.tasks", "board.workflow"]}
+    old = {"packages": ["board", "board.core", "board.events", "board.projects", "board.tasks", "board.workflows"]}
     assert "board.auth" in on_disk - _packaged(old, on_disk)
     assert "board.auth" in on_disk - _packaged({"packages": {"find": {"include": ["board"]}}}, on_disk)

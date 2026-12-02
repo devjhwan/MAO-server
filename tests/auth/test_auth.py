@@ -1,4 +1,5 @@
-"""Bearer-token auth (docs/design/deploy.md 5.2-5.4): MAO_AUTH, MAO_ADMIN_TOKEN, scopes."""
+"""Bearer-token auth (docs/design/deploy.md 5.2-5.4): MAO_AUTH, MAO_ADMIN_TOKEN, scopes,
+and token kinds (docs/design/workflow-model.md 10)."""
 
 import importlib.util
 import sqlite3
@@ -11,20 +12,18 @@ from board.auth import context, service
 from board.core import config
 from board.core.db import Database
 from board.main import create_app
-from helpers import make
+from helpers import CRITERIA, WF, make_wf
 
 ADMIN_ENV = "a" * 32
-TASK = {"goal": "do something", "assignee": "w", "project_id": "inbox"}
-STATUS = {"id": "BACKLOG", "kind": "ready"}
 
 
 def bearer(token):
     return {"Authorization": f"Bearer {token}"}
 
 
-def add_token(db_path, name, scope):
+def add_token(db_path, name, scope, kind="agent"):
     with Database(db_path).transaction(write=True) as conn:
-        return service.create_token(conn, name, scope)
+        return service.create_token(conn, name, scope, kind)
 
 
 def token_row(db_path, token_id):
@@ -51,7 +50,7 @@ def app(auth_on, db_path):
     def _principal(request: Request):  # test-only route: what the endpoint sees
         p = context.current()
         state = getattr(request.state, "principal", None)
-        return {"ctx": p and [p.name, p.scope], "state": state and [state.name, state.scope]}
+        return {"ctx": p and [p.name, p.scope, p.kind], "state": state and [state.name, state.scope, state.kind]}
 
     return app
 
@@ -88,16 +87,14 @@ def test_defaults_are_off(monkeypatch):
 
 
 def test_off_ignores_authorization_header(client):
-    for i, headers in enumerate(({}, bearer("bogus"), {"Authorization": "Basic xyz"})):
-        assert client.post("/tasks", json=TASK, headers=headers).status_code == 201
-        assert client.get("/tasks", headers=headers).status_code == 200
-        r = client.post("/statuses", json={**STATUS, "id": f"BACKLOG_{i}"}, headers=headers)
-        assert r.status_code == 201, r.text
+    for headers in ({}, bearer("bogus"), {"Authorization": "Basic xyz"}):
+        assert client.post("/workflows", json=WF, headers=headers).status_code == 201
+        assert client.get("/workflows", headers=headers).status_code == 200
 
 
 def test_off_principal_is_none(client):
     assert context.current() is None
-    assert "WWW-Authenticate" not in client.get("/tasks").headers
+    assert "WWW-Authenticate" not in client.get("/workflows").headers
 
 
 # --- public paths -----------------------------------------------------------
@@ -109,7 +106,7 @@ def test_public_paths_need_no_token(api, path):
 
 
 def test_options_is_public(api):
-    assert api.options("/tasks").status_code != 401
+    assert api.options("/workflows").status_code != 401
 
 
 # --- 401 --------------------------------------------------------------------
@@ -120,20 +117,20 @@ def test_options_is_public(api):
     [{}, {"Authorization": "Basic abc"}, {"Authorization": "Bearer"}, {"Authorization": "Bearer a b"}],
 )
 def test_missing_or_malformed_token_is_401(api, headers):
-    assert_error(api.get("/tasks", headers=headers), 401, "UNAUTHORIZED", "missing bearer token")
+    assert_error(api.get("/workflows", headers=headers), 401, "UNAUTHORIZED", "missing bearer token")
 
 
 def test_unknown_token_is_401(api, tokens):
-    assert_error(api.get("/tasks", headers=bearer("mao_nope")), 401, "UNAUTHORIZED", "invalid token")
+    assert_error(api.get("/workflows", headers=bearer("mao_nope")), 401, "UNAUTHORIZED", "invalid token")
 
 
 def test_revoked_token_is_401(api, db_path, tokens):
     token_id, token = tokens["write"]
-    assert api.get("/tasks", headers=bearer(token)).status_code == 200
+    assert api.get("/workflows", headers=bearer(token)).status_code == 200
     with Database(db_path).transaction(write=True) as conn:
         assert service.revoke_token(conn, token_id) is True
         assert service.revoke_token(conn, token_id) is False
-    assert_error(api.get("/tasks", headers=bearer(token)), 401, "UNAUTHORIZED", "invalid token")
+    assert_error(api.get("/workflows", headers=bearer(token)), 401, "UNAUTHORIZED", "invalid token")
 
 
 # --- scopes -----------------------------------------------------------------
@@ -141,62 +138,48 @@ def test_revoked_token_is_401(api, db_path, tokens):
 
 def test_read_scope_reads_but_cannot_write(api, tokens):
     read = bearer(tokens["read"][1])
-    assert api.get("/tasks", headers=read).status_code == 200
-    assert api.get("/board", headers=read).status_code == 200
-    assert_error(api.post("/tasks", json=TASK, headers=read), 403, "FORBIDDEN", "needs scope write")
+    assert api.get("/workflows", headers=read).status_code == 200
+    assert api.get("/requests", headers=read).status_code == 200
+    assert_error(api.post("/workflows", json=WF, headers=read), 403, "FORBIDDEN", "needs scope write")
 
 
-def test_write_scope_writes_tasks_but_not_statuses(api, tokens):
+def test_write_scope_writes_workflows_but_not_tokens(api, tokens):
     write = bearer(tokens["write"][1])
-    r = api.post("/tasks", json=TASK, headers=write)
+    r = api.post("/workflows", json=WF, headers=write)
     assert r.status_code == 201
-    assert api.patch(f"/tasks/{r.json()['id']}", json={"goal": "changed"}, headers=write).status_code == 200
-    assert api.get("/statuses", headers=write).status_code == 200
-    assert_error(api.post("/statuses", json=STATUS, headers=write), 403, "FORBIDDEN", "needs scope admin")
-    assert_error(api.post("/statuses/reset", json={}, headers=write), 403, "FORBIDDEN", "needs scope admin")
-    assert_error(
-        api.post("/transitions", json={"id": "x", "from_status": "TODO", "to_status": "DONE"}, headers=write),
-        403, "FORBIDDEN", "needs scope admin",
-    )
+    assert api.patch(f"/workflows/{r.json()['id']}", json={"title": "changed"}, headers=write).status_code == 200
+    assert_error(api.get("/auth/tokens", headers=write), 403, "FORBIDDEN", "needs scope admin")
 
 
-def test_admin_scope_writes_statuses(api, tokens):
+def test_admin_scope_writes(api, tokens):
     admin = bearer(tokens["admin"][1])
-    assert api.post("/statuses", json=STATUS, headers=admin).status_code == 201
-    assert api.post("/tasks", json=TASK, headers=admin).status_code == 201
+    assert api.post("/workflows", json=WF, headers=admin).status_code == 201
+    assert api.get("/auth/tokens", headers=admin).status_code == 200
 
 
-def test_admin_env_token_works(api):
+def test_admin_env_token_works_and_is_human(api):
     admin = bearer(ADMIN_ENV)
-    assert api.post("/statuses", json=STATUS, headers=admin).status_code == 201
-    assert api.post("/tasks", json=TASK, headers=admin).status_code == 201
+    assert api.post("/workflows", json=WF, headers=admin).status_code == 201
     assert api.get("/_principal", headers=admin).json() == {
-        "ctx": ["admin-env", "admin"], "state": ["admin-env", "admin"],
+        "ctx": ["admin-env", "admin", "human"], "state": ["admin-env", "admin", "human"],
     }
-    assert_error(api.get("/tasks", headers=bearer(ADMIN_ENV + "x")), 401, "UNAUTHORIZED", "invalid token")
+    assert_error(api.get("/workflows", headers=bearer(ADMIN_ENV + "x")), 401, "UNAUTHORIZED", "invalid token")
 
 
 @pytest.mark.parametrize(
     "method,path,scope",
     [
-        ("GET", "/tasks", "read"),
+        ("GET", "/workflows", "read"),
         ("HEAD", "/tasks", "read"),
-        ("POST", "/tasks", "write"),
+        ("POST", "/workflows", "write"),
         ("PATCH", "/tasks/MS-1", "write"),
-        ("DELETE", "/tasks/MS-1", "write"),
-        ("POST", "/tasks/claim-next", "write"),
+        ("POST", "/requests/1/resolve", "write"),
+        ("POST", "/events/tool", "write"),
         ("POST", "/projects", "write"),
-        ("GET", "/statuses", "read"),
-        ("POST", "/statuses", "admin"),
-        ("PATCH", "/statuses/ready", "admin"),
-        ("DELETE", "/transitions/approve", "admin"),
-        ("POST", "/statuses/reset", "admin"),
         ("GET", "/auth/tokens", "admin"),
         ("POST", "/auth/tokens", "admin"),
         ("DELETE", "/auth/tokens/tok_1", "admin"),
         ("GET", "/auth/whoami", "read"),
-        ("GET", "/statusesx", "read"),
-        ("POST", "/statusesx", "write"),
     ],
 )
 def test_scope_map(method, path, scope):
@@ -207,14 +190,52 @@ def test_scope_map(method, path, scope):
 
 def test_principal_in_state_and_contextvar(api, tokens):
     r = api.get("/_principal", headers=bearer(tokens["read"][1]))
-    assert r.json() == {"ctx": ["t-read", "read"], "state": ["t-read", "read"]}
+    assert r.json() == {"ctx": ["t-read", "read", "agent"], "state": ["t-read", "read", "agent"]}
     assert context.current() is None
 
 
 def test_existing_helpers_work_with_token(api, tokens):
     api.headers.update(bearer(tokens["write"][1]))
-    task = make(api)
-    assert api.get(f"/tasks/{task['id']}").status_code == 200
+    wf = make_wf(api)
+    assert api.get(f"/workflows/{wf['id']}").status_code == 200
+
+
+# --- human vs agent tokens --------------------------------------------------
+
+
+def test_token_kind_defaults_to_agent_and_human_is_kept(api, db_path):
+    _, human = add_token(db_path, "dash", "write", "human")
+    assert api.get("/_principal", headers=bearer(human)).json()["ctx"] == ["dash", "write", "human"]
+    with pytest.raises(ValueError):
+        add_token(db_path, "x", "write", "robot")
+
+
+def test_human_only_actions_need_a_human_token(api, db_path, tokens):
+    agent = bearer(tokens["write"][1])
+    human = bearer(add_token(db_path, "dash", "write", "human")[1])
+    wf = api.post("/workflows", json={**WF, "small": True, "criteria": CRITERIA}, headers=agent).json()["id"]
+    r = api.post(f"/workflows/{wf}/transition", json={"action": "abandon", "reason": "no"}, headers=agent)
+    assert r.status_code == 403 and r.json()["error"]["code"] == "HUMAN_REQUIRED"
+    r = api.post(f"/workflows/{wf}/transition", json={"action": "abandon", "reason": "no"}, headers=human)
+    assert r.status_code == 200 and r.json()["state"] == "abandoned"
+
+
+def test_project_goal_needs_a_human_token(api, db_path, tokens):
+    agent = bearer(tokens["write"][1])
+    human = bearer(add_token(db_path, "dash", "write", "human")[1])
+    body = {"id": "sim", "key": "SIM", "name": "Sim"}
+    assert api.post("/projects", json=body, headers=agent).status_code == 201
+    r = api.patch("/projects/sim", json={"goal": "a market model"}, headers=agent)
+    assert r.status_code == 403 and r.json()["error"]["code"] == "HUMAN_REQUIRED"
+    assert api.patch("/projects/sim", json={"context": "ok for agents"}, headers=agent).status_code == 200
+    assert api.patch("/projects/sim", json={"goal": "a market model"}, headers=human).json()["goal"] == "a market model"
+
+
+def test_whoami_reports_kind(api, db_path):
+    _, human = add_token(db_path, "dash", "read", "human")
+    assert api.get("/auth/whoami", headers=bearer(human)).json() == {
+        "auth": "on", "name": "dash", "scope": "read", "kind": "human",
+    }
 
 
 # --- tokens table -----------------------------------------------------------
@@ -241,14 +262,14 @@ def test_token_name_unique_and_scope_checked(db_path, tokens):
 def test_last_used_at_written_at_most_once_a_minute(api, db_path, tokens, clock):
     token_id, token = tokens["read"]
     assert token_row(db_path, token_id)["last_used_at"] is None
-    api.get("/tasks", headers=bearer(token))
+    api.get("/workflows", headers=bearer(token))
     first = token_row(db_path, token_id)["last_used_at"]
     assert first == "2026-01-01T00:00:00Z"
     clock.advance(59)
-    api.get("/tasks", headers=bearer(token))
+    api.get("/workflows", headers=bearer(token))
     assert token_row(db_path, token_id)["last_used_at"] == first
     clock.advance(1)
-    api.get("/tasks", headers=bearer(token))
+    api.get("/workflows", headers=bearer(token))
     assert token_row(db_path, token_id)["last_used_at"] == "2026-01-01T00:01:00Z"
 
 
@@ -290,5 +311,5 @@ def test_auth_on_with_db_admin_token_starts(monkeypatch, tmp_path):
     db_path = tmp_path / "x.db"
     _, token = add_token(db_path, "adm", "admin")
     with TestClient(create_app(db_path)) as c:
-        assert c.get("/tasks", headers=bearer(token)).status_code == 200
-        assert_error(c.get("/tasks", headers=bearer(ADMIN_ENV)), 401, "UNAUTHORIZED", "invalid token")
+        assert c.get("/workflows", headers=bearer(token)).status_code == 200
+        assert_error(c.get("/workflows", headers=bearer(ADMIN_ENV)), 401, "UNAUTHORIZED", "invalid token")

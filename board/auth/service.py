@@ -56,10 +56,12 @@ def new_token() -> str:
     return PLAINTEXT_PREFIX + secrets.token_urlsafe(32)
 
 
-def create_token(conn: sqlite3.Connection, name: str, scope: str) -> tuple[str, str]:
+def create_token(conn: sqlite3.Connection, name: str, scope: str, kind: str = "agent") -> tuple[str, str]:
     """Insert a token and return `(id, plaintext token)`. The plaintext is not stored."""
     if scope not in SCOPES:
         raise ValueError(f"unknown scope {scope!r}")
+    if kind not in ("human", "agent"):
+        raise ValueError(f"unknown kind {kind!r}")
     token = new_token()
     while True:
         new_id = ID_PREFIX + secrets.token_hex(4)
@@ -67,8 +69,8 @@ def create_token(conn: sqlite3.Connection, name: str, scope: str) -> tuple[str, 
             break
     token_id = new_id
     conn.execute(
-        "INSERT INTO api_tokens (id, name, scope, hash, created_at) VALUES (?, ?, ?, ?, ?)",
-        (token_id, name, scope, hash_token(token), clock.now()),
+        "INSERT INTO api_tokens (id, name, scope, kind, hash, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (token_id, name, scope, kind, hash_token(token), clock.now()),
     )
     return token_id, token
 
@@ -102,10 +104,10 @@ class LastUsed:
 def authenticate(db, token: str, admin_token: str | None, last_used: LastUsed) -> Principal | None:
     """Principal for a bearer token, or None if it is unknown or revoked."""
     if admin_token is not None and hmac.compare_digest(token.encode("utf-8"), admin_token.encode("utf-8")):
-        return Principal(ADMIN_ENV_NAME, "admin")
+        return Principal(ADMIN_ENV_NAME, "admin", "human")
     with db.transaction() as conn:
         row = conn.execute(
-            "SELECT id, name, scope FROM api_tokens WHERE hash = ? AND revoked_at IS NULL",
+            "SELECT id, name, scope, kind FROM api_tokens WHERE hash = ? AND revoked_at IS NULL",
             (hash_token(token),),
         ).fetchone()
     if row is None:
@@ -116,10 +118,10 @@ def authenticate(db, token: str, admin_token: str | None, last_used: LastUsed) -
             conn.execute(
                 "UPDATE api_tokens SET last_used_at = ? WHERE id = ?", (clock.fmt_time(now), row["id"])
             )
-    return Principal(row["name"], row["scope"])
+    return Principal(row["name"], row["scope"], row["kind"])
 
 
-INFO_COLUMNS = "id, name, scope, created_at, last_used_at, revoked_at"  # never `hash`
+INFO_COLUMNS = "id, name, scope, kind, created_at, last_used_at, revoked_at"  # never `hash`
 
 
 def name_taken(conn: sqlite3.Connection, name: str) -> bool:

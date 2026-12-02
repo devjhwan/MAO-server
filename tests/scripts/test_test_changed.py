@@ -22,10 +22,10 @@ def test_graph_matches_board_imports():
     assert GRAPH == {
         "auth": {"core"},
         "core": set(),
-        "projects": {"core"},
-        "statuses": {"core"},
-        "tasks": {"auth", "core", "projects", "statuses"},
-        "workflow": {"auth", "core", "projects", "statuses", "tasks"},
+        "events": {"auth", "core"},
+        "projects": {"auth", "core", "events"},
+        "tasks": {"core", "events", "workflows"},
+        "workflows": {"auth", "core", "events", "projects", "tasks"},
     }
 
 
@@ -38,22 +38,22 @@ def test_core_tests_select_all_domains():
 
 
 def test_leaf_domain_selects_itself():
-    assert tc.select(["board/workflow/service.py"], GRAPH) == ({"workflow"}, None)
-    assert tc.select(["tests/workflow/test_lease.py"], GRAPH) == ({"workflow"}, None)
+    assert tc.select(["board/tasks/service.py"], GRAPH) == ({"tasks", "workflows"}, None)
+    assert tc.select(["tests/workflows/test_requests.py"], GRAPH) == ({"tasks", "workflows"}, None)
 
 
 def test_dependency_selects_dependents():
-    assert tc.select(["board/projects/service.py"], GRAPH) == ({"projects", "tasks", "workflow"}, None)
-    assert tc.select(["board/tasks/models.py"], GRAPH) == ({"tasks", "workflow"}, None)
+    assert tc.select(["board/projects/service.py"], GRAPH) == ({"projects", "tasks", "workflows"}, None)
+    assert tc.select(["board/events/service.py"], GRAPH) == ({"events", "projects", "tasks", "workflows"}, None)
 
 
 def test_union_of_changes():
-    paths = ["board/workflow/api.py", "tests/tasks/test_tasks.py"]
-    assert tc.select(paths, GRAPH) == ({"tasks", "workflow"}, None)
+    paths = ["board/auth/api.py", "tests/projects/test_projects.py"]
+    assert tc.select(paths, GRAPH) == ({"auth", "events", "projects", "tasks", "workflows"}, None)
 
 
 def test_windows_separators():
-    assert tc.select(["board\\workflow\\api.py"], GRAPH) == ({"workflow"}, None)
+    assert tc.select(["board\\tasks\\api.py"], GRAPH) == ({"tasks", "workflows"}, None)
 
 
 def test_no_changes_selects_nothing():
@@ -75,7 +75,7 @@ def test_no_changes_selects_nothing():
     ],
 )
 def test_other_paths_run_full_suite(path):
-    assert tc.select(["board/workflow/api.py", path], GRAPH) == (None, path)
+    assert tc.select(["board/tasks/api.py", path], GRAPH) == (None, path)
 
 
 def test_transitive_dependents():

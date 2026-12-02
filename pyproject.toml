@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mao-server"
-version = "0.2.0"
-description = "MAO task board server (FastAPI + SQLite), shared by agent teams"
+version = "0.3.0"
+description = "MAO workflow board server (FastAPI + SQLite): projects, workflows, tasks, events"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
@@ -25,9 +25,6 @@ mao-server = "board.__main__:main"
 [tool.setuptools.packages.find]
 include = ["board", "board.*"]
 namespaces = false
-
-[tool.setuptools.package-data]
-"board.statuses" = ["defaults.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

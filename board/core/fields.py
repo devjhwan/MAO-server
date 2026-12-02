@@ -46,12 +46,6 @@ def _absolute_path(p: str) -> str:
 _URI_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
 
-def _artifact_ref(p: str) -> str:
-    if not (_URI_RE.match(p) or _is_abs(p)):
-        raise ValueError(f"not an absolute path or URI: {p!r}")
-    return p
-
-
 def _each(check: Callable[[str], str]) -> Callable[[list[str]], list[str]]:
     def run(items: list[str]) -> list[str]:
         for item in items:
@@ -89,9 +83,11 @@ def text_list(total: int, *, one_line: bool = False) -> Any:
     return Annotated[(list[str], Field(max_length=config.LIST_MAX_ITEMS), *map(AfterValidator, [*checks, _items_total_bytes(total)]))]
 
 
-# Task ID input: `<KEY>-<n>` (e.g. MS-12; legacy TK-0001 and lowercase also pass the format).
+# IDs. Input is matched case-insensitively and resolved by the services.
 TaskId = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9]{1,5}-\d+$")]
+WorkflowId = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9]{1,5}-[Ww]\d+$")]
 ProjectId = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,31}$")]
+RepoName = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")]
 # Project key: 2-6 chars, uppercase letter first. Input is uppercased before checks.
 PROJECT_KEY_PATTERN = r"^[A-Z][A-Z0-9]{1,5}$"
 RESERVED_PROJECT_KEYS = frozenset({"TK"})  # legacy task ID prefix
@@ -108,30 +104,46 @@ def _not_reserved_key(v: str) -> str:
 
 
 ProjectKey = Annotated[str, BeforeValidator(_upper), Field(pattern=PROJECT_KEY_PATTERN), AfterValidator(_not_reserved_key)]
-LeaseSeconds = Annotated[int, Field(ge=config.LEASE_MIN_SECONDS, le=config.LEASE_MAX_SECONDS)]
 
-# Tasks
-Goal = text(config.GOAL_MAX_BYTES, required=True, one_line=True)
-Context = text(config.CONTEXT_MAX_BYTES)
-Assignee = text(config.ASSIGNEE_MAX_BYTES, required=True, one_line=True)
+# Workflows, criteria, tasks, requests
+Title = text(config.TITLE_MAX_BYTES, required=True, one_line=True)
+WorkflowGoal = text(config.WORKFLOW_GOAL_MAX_BYTES)
+Intent = text(config.INTENT_MAX_BYTES, required=True)
+Interpretation = text(config.INTERPRETATION_MAX_BYTES)
+CriterionText = text(config.CRITERION_MAX_BYTES, required=True, one_line=True)
+Criteria = Annotated[list[CriterionText], Field(max_length=config.CRITERIA_MAX)]
+CriterionNums = Annotated[list[Annotated[int, Field(ge=1)]], Field(max_length=config.CRITERIA_MAX), AfterValidator(_unique)]
+Evidence = text(config.EVIDENCE_MAX_BYTES, required=True)
 ReviewNotes = text(config.REVIEW_NOTES_MAX_BYTES, required=True)
+Reason = text(config.REASON_MAX_BYTES, required=True, one_line=True)
 Constraints = text_list(config.CONSTRAINTS_MAX_BYTES)
-AcceptanceCriteria = text_list(config.ACCEPTANCE_CRITERIA_MAX_BYTES)
-InputFiles = Annotated[
-    list[str], Field(max_length=config.INPUT_FILES_MAX_ITEMS), AfterValidator(_each(_absolute_path)), AfterValidator(_unique),
-]
-Depends = Annotated[list[TaskId], Field(max_length=config.LIST_MAX_ITEMS), AfterValidator(_unique)]
-# Where results live: absolute paths or URIs (https://, file://, s3://, ...).
+Inputs = text_list(config.INPUTS_MAX_BYTES, one_line=True)
+TaskNote = text(config.TASK_NOTE_MAX_BYTES, required=True)
+LeadRisks = text_list(config.LEAD_RISKS_MAX_BYTES, one_line=True)
+RequestText = text(config.REQUEST_TEXT_MAX_BYTES, required=True)
+SessionId = text(config.SESSION_ID_MAX_BYTES, required=True, one_line=True)
+WorkflowDepends = Annotated[list[WorkflowId], Field(max_length=config.WORKFLOW_DEPENDS_MAX)]
+# Where results live: absolute paths, URIs (https://, file://, ...) or commit SHAs.
+_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+
+
+def _artifact(p: str) -> str:
+    if not (_URI_RE.match(p) or _is_abs(p) or _SHA_RE.match(p)):
+        raise ValueError(f"not an absolute path, URI or commit SHA: {p!r}")
+    return p
+
+
 Artifacts = Annotated[
     list[Annotated[str, AfterValidator(_max_bytes(config.ARTIFACT_MAX_BYTES))]],
-    Field(max_length=config.ARTIFACTS_MAX_ITEMS), AfterValidator(_each(_artifact_ref)), AfterValidator(_unique),
+    Field(max_length=config.ARTIFACTS_MAX_ITEMS), AfterValidator(_each(_artifact)), AfterValidator(_unique),
 ]
 
 # Projects
 ProjectName = text(config.PROJECT_NAME_MAX_BYTES, required=True, one_line=True)
-RepoPath = text(config.PROJECT_PATH_MAX_BYTES, one_line=True, path=True)
+RepoPath = text(config.PROJECT_PATH_MAX_BYTES, required=True, one_line=True, path=True)
 Branch = text(config.PROJECT_BRANCH_MAX_BYTES, required=True, one_line=True)
 ProjectContext = text(config.PROJECT_CONTEXT_MAX_BYTES)
+ProjectText = text(config.PROJECT_TEXT_MAX_BYTES)
 SetupCommands = text_list(config.PROJECT_SETUP_MAX_BYTES, one_line=True)
 TestCommand = text(config.PROJECT_TEST_COMMAND_MAX_BYTES, one_line=True)
 Conventions = text_list(config.PROJECT_CONVENTIONS_MAX_BYTES)

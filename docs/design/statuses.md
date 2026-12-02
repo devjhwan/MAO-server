@@ -1,6 +1,6 @@
 # 사용자 정의 태스크 상태와 전이
 
-상태: 설계안 (TK-0004). 대상: MAO 보드 서버 (`board/`).
+상태: **폐기됨**. 스키마 v2(`docs/design/workflow-model.md`)에서 Task·Workflow 상태를 고정하면서 이 기능(`/statuses`, `/transitions`)은 제거되었다. 기록으로만 남긴다. (원래: 설계안 TK-0004)
 
 ## 1. 문제
 

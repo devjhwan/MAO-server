@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from helpers import get, make
+from helpers import make_wf
 
 from board.main import create_app
 
@@ -39,7 +39,7 @@ def test_backup_of_a_live_wal_db_opens_with_all_tables(client, tmp_path):
         holder.execute("BEGIN")
         holder.execute("SELECT count(*) FROM tasks").fetchone()
         holder.execute("COMMIT")
-        task = make(client, goal="survives the backup")
+        task = make_wf(client, title="survives the backup")
         wal = Path(f"{src}-wal")
         assert wal.exists() and wal.stat().st_size > 0
         holder.execute("BEGIN")
@@ -51,29 +51,29 @@ def test_backup_of_a_live_wal_db_opens_with_all_tables(client, tmp_path):
     assert result.returncode == 0, result.stderr
 
     expected = {
-        "tasks", "task_depends", "task_events", "projects", "task_aliases",
-        "statuses", "transitions", "counters", "api_tokens",
+        "projects", "project_repos", "workflows", "workflow_depends", "workflow_repos", "criteria",
+        "tasks", "requests", "events", "task_aliases", "counters", "api_tokens",
     }
     assert expected <= _tables(src)
     assert _tables(dst) == _tables(src)
     with closing(sqlite3.connect(dst)) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
-        assert conn.execute("SELECT goal FROM tasks WHERE id = ?", (task["id"],)).fetchone()[0] == "survives the backup"
+        assert conn.execute("SELECT title FROM workflows WHERE id = ?", (task["id"],)).fetchone()[0] == "survives the backup"
     assert not Path(f"{dst}-wal").exists() and not Path(f"{dst}.tmp").exists()
 
-    # The copy boots the board and serves the task.
+    # The copy boots the board and serves the workflow.
     with TestClient(create_app(dst)) as copy_client:
-        assert get(copy_client, task["id"])["goal"] == "survives the backup"
+        assert copy_client.get(f"/workflows/{task['id']}").json()["title"] == "survives the backup"
 
 
 def test_backup_replaces_an_existing_destination(client, tmp_path):
-    task = make(client)
+    task = make_wf(client)
     dst = tmp_path / "copy.db"
     dst.write_bytes(b"old")
     backup_db.backup(tmp_path / "test.db", dst)
     with closing(sqlite3.connect(dst)) as conn:
-        assert conn.execute("SELECT count(*) FROM tasks WHERE id = ?", (task["id"],)).fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM workflows WHERE id = ?", (task["id"],)).fetchone()[0] == 1
 
 
 def test_backup_errors_exit_1_and_leave_no_file(tmp_path):

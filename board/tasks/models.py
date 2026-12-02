@@ -1,114 +1,69 @@
-"""Task priorities and request/response models. Field types and limits live in
-board/core/fields.py. Statuses are rows of the `statuses` table (board/statuses/),
-read by kind through `StatusSet`."""
+"""Task request/response models (docs/design/workflow-model.md 7). Field types and
+limits live in board/core/fields.py."""
 
-from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from board.core.fields import (
-    AcceptanceCriteria, Artifacts, Assignee, Constraints, Context, Depends, Goal, InputFiles, ProjectId,
-)
+from board.core.fields import Artifacts, Constraints, CriterionNums, Inputs, Reason, TaskNote, Title
 from board.core.models import Patch, Strict
-from board.statuses.models import Kind
 
-
-class Priority(str, Enum):
-    CRITICAL = "CRITICAL"
-    HIGH = "HIGH"
-    MEDIUM = "MEDIUM"
-    LOW = "LOW"
-
-
-JSON_FIELDS = ("input_files", "constraints", "acceptance_criteria", "artifacts")
-TASK_FIELDS = (
-    "project_id", "status", "priority", "assignee", "reviewer", "goal", "context", "input_files",
-    "constraints", "depends", "acceptance_criteria", "artifacts",
-)
-PRIORITIES = list(Priority)
-PRIORITY_RANK = {p.value: i for i, p in enumerate(PRIORITIES)}  # CRITICAL=0 ... LOW=3
+TaskState = Literal["waiting", "in_progress", "done", "blocked", "cancelled"]
+# `after`: a task id of the same workflow, "first", or omitted (= last).
+After = str | None
 
 
 class TaskCreate(Strict):
-    goal: Goal
-    # Omitted: inherited from `dependents` (blockers, escalations); with neither,
-    # creation fails with PROJECT_REQUIRED. Use "inbox" only if no project fits.
-    project_id: ProjectId | None = None
-    context: Context = ""
-    # Every task is routed to a specific worker (agent name or role).
-    assignee: Assignee
-    priority: Priority = Priority.MEDIUM
-    # Role that reviews the work: complete sends the task to REVIEW instead of DONE.
-    reviewer: Assignee | None = None
-    input_files: InputFiles = []
+    title: Title  # outcome-shaped; doubles as the goal
     constraints: Constraints = []
-    depends: Depends = []
-    # Existing tasks that should depend on this new one (e.g. to resolve their
-    # blocker). The new id is appended to each one's `depends`.
-    dependents: Depends = []
-    acceptance_criteria: AcceptanceCriteria = []
+    inputs: Inputs = []  # files, documents, earlier tasks' results
+    criteria: CriterionNums = []  # exit criteria this task contributes to
+    after: After = None
+    reason: Reason | None = None  # required once the plan has started
 
 
 class TaskPatch(Patch):
-    NON_NULL = (
-        "goal", "context", "assignee", "priority",
-        "input_files", "constraints", "depends", "acceptance_criteria", "artifacts",
-    )
-    goal: Goal | None = None
-    priority: Priority | None = None
-    context: Context | None = None
-    assignee: Assignee | None = None
-    reviewer: Assignee | None = None  # null = no review stage
-    input_files: InputFiles | None = None
+    NON_NULL = ("title", "constraints", "inputs", "criteria", "artifacts")
+    title: Title | None = None
     constraints: Constraints | None = None
-    depends: Depends | None = None
-    acceptance_criteria: AcceptanceCriteria | None = None
+    inputs: Inputs | None = None
+    criteria: CriterionNums | None = None
+    artifacts: Artifacts | None = None
+    after: After = None  # move; "first" or a task id
+    reason: Reason | None = None
+
+
+class TaskStateChange(Strict):
+    to: TaskState
+    note: TaskNote | None = None  # done: short when fine, detailed on trouble
+    concern: bool = False  # done: the note reports a failure or worry
+    reason: Reason | None = None  # blocked, cancelled
+    request_id: int | None = Field(default=None, ge=1)  # blocked: the request it waits for
     artifacts: Artifacts | None = None
 
 
 class Task(BaseModel):
-    id: str  # <KEY>-<n>, numbered per project key, never reused
-    former_ids: list[str]  # old IDs that still resolve to this task (task_aliases); usually []
-    project_id: str  # set at creation, never changes ("inbox" if no project fits)
-    status: str  # id of a row in `statuses` (GET /statuses)
-    status_kind: Kind  # kind of `status` (read-only)
-    priority: Priority
-    # Highest priority among this task and every unfinished task that
-    # (transitively) waits on it. Used for claim-next and board order.
-    effective_priority: Priority
-    effective_priority_from: str | None  # task whose priority was inherited; null if own
-    assignee: str
-    reviewer: str | None  # null = complete goes straight to DONE
-    review_notes: str  # feedback from the last rejection; cleared on approval/resubmit
-    review_rejected_count: int  # times a review sent this task back (never reset)
-    goal: str
-    context: str
-    input_files: list[str]
+    id: str  # <KEY>-<n>
+    former_ids: list[str]
+    project_id: str
+    workflow_id: str
+    position: float
+    title: str
     constraints: list[str]
-    depends: list[str]
-    dependents: list[str]  # tasks whose `depends` include this task
-    acceptance_criteria: list[str]
+    inputs: list[str]
+    criteria: list[int]
+    state: TaskState
+    planned: bool  # false: added after the plan started
+    edited: bool  # changed after the plan started
+    blocked_reason: str | None
+    request_id: int | None
+    note: str
+    concern: bool
     artifacts: list[str]
-    lease_id: str | None  # set while `active` or a claimed `review` status
-    lease_expires_at: str | None
-    lease_expired_count: int  # times this task was reclaimed after a missed heartbeat
+    change_reason: str | None  # last add/edit/cancel reason
+    legacy: dict[str, Any] | None  # task-board fields of migrated tasks
     version: int
     created_at: str
     updated_at: str
-
-
-# GET /board: status id -> tasks, one key per status in board order (position, id).
-Board = dict[str, list[Task]]
-
-
-class Event(BaseModel):
-    id: int
-    task_id: str
-    type: str  # created | updated | status_changed | claimed | waiting | paused | ready | lease_expired | deleted | id_changed
-    actor: str | None
-    version: int  # task version after this event (last version for `deleted`)
-    changes: dict[str, list[Any]]  # field -> [old, new]
-    meta: dict[str, Any] | None
-    at: str
-    token: str | None  # authenticated token name; null for system events or MAO_AUTH=off
+    started_at: str | None
+    done_at: str | None

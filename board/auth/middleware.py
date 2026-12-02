@@ -32,8 +32,6 @@ def required_scope(method: str, path: str) -> str:
         return "read"
     if method in READ_METHODS:
         return "read"
-    if _under(path, "/statuses") or _under(path, "/transitions"):
-        return "admin"
     return "write"
 
 

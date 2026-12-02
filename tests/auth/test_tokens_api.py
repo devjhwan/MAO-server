@@ -8,7 +8,7 @@ from board.core import config
 from board.main import create_app
 
 ADMIN_ENV = "b" * 32
-INFO_FIELDS = {"id", "name", "scope", "created_at", "last_used_at", "revoked_at"}
+INFO_FIELDS = {"id", "name", "scope", "kind", "created_at", "last_used_at", "revoked_at"}
 
 
 def bearer(value):
@@ -51,7 +51,7 @@ def test_create_returns_201_with_plaintext_once(on):
     plaintext = body["token"]
     assert plaintext.startswith("mao_") and len(plaintext) == 4 + 43
     # the new token works and is never shown again
-    assert on.get("/auth/whoami", headers=bearer(plaintext)).json() == {"auth": "on", "name": "team-a", "scope": "write"}
+    assert on.get("/auth/whoami", headers=bearer(plaintext)).json() == {"auth": "on", "name": "team-a", "scope": "write", "kind": "agent"}
     listed = on.get("/auth/tokens").json()
     assert all("token" not in t for t in listed)
 
@@ -164,17 +164,17 @@ def test_tokens_without_bearer_401(on):
 
 
 def test_whoami_on(on):
-    assert on.get("/auth/whoami").json() == {"auth": "on", "name": "admin-env", "scope": "admin"}
+    assert on.get("/auth/whoami").json() == {"auth": "on", "name": "admin-env", "scope": "admin", "kind": "human"}
     tok = create(on, "dashboard-jh", "read")
     r = on.get("/auth/whoami", headers=bearer(tok["token"]))
     assert r.status_code == 200
-    assert r.json() == {"auth": "on", "name": "dashboard-jh", "scope": "read"}
+    assert r.json() == {"auth": "on", "name": "dashboard-jh", "scope": "read", "kind": "agent"}
 
 
 def test_whoami_off(client):
     r = client.get("/auth/whoami", headers=bearer("anything"))
     assert r.status_code == 200
-    assert r.json() == {"auth": "off", "name": None, "scope": "admin"}
+    assert r.json() == {"auth": "off", "name": None, "scope": "admin", "kind": "human"}
 
 
 def test_off_tokens_api_needs_no_token(client):

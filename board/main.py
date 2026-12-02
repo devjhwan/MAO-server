@@ -15,15 +15,12 @@ from board.core import config
 from board.core.db import Database
 from board.core.errors import ApiError
 from board.core.migrations import migrate
+from board.events import api as events
+from board.events.service import purge_tool_events
 from board.projects import api as projects
 from board.projects.inbox import ensure_inbox
-from board.projects.keys import backfill_keys
-from board.statuses import api as statuses
-from board.statuses.service import check_task_statuses, seed_statuses
 from board.tasks import api as tasks
-from board.tasks.graph import reconcile
-from board.workflow import api as workflow
-from board.workflow.service import expire_leases
+from board.workflows import api as workflows
 
 _LOC_PREFIXES = {"body", "query", "path"}
 log = logging.getLogger("mao")
@@ -32,20 +29,20 @@ log = logging.getLogger("mao")
 def _sweep(db: Database) -> None:
     try:
         with db.transaction(write=True) as conn:
-            expire_leases(conn)
+            purge_tool_events(conn)
     except Exception:
-        log.exception("lease sweep failed")
+        log.exception("housekeeping sweep failed")
 
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
-    """Background lease sweeper so expired tasks show up as TODO even without writes."""
+    """Background housekeeping: drops old tool events (docs/design/workflow-model.md 9)."""
     stop = asyncio.Event()
 
     async def sweeper() -> None:
         while True:
             try:
-                await asyncio.wait_for(stop.wait(), timeout=config.LEASE_SWEEP_SECONDS)
+                await asyncio.wait_for(stop.wait(), timeout=config.SWEEP_SECONDS)
                 return
             except asyncio.TimeoutError:
                 await asyncio.to_thread(_sweep, app.state.db)
@@ -62,15 +59,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     app = FastAPI(title="MAO Server", version="0.1.0", lifespan=_lifespan)
     app.state.db = Database(db_path or config.DB_PATH)
     app.state.auth_on = auth_on
-    app.state.before_write = expire_leases  # every write sees expired leases (board.core.deps.write)
-    with app.state.db.transaction(write=True) as conn:  # key column/index added by Database
-        ensure_inbox(conn)
-        backfill_keys(conn, config.PROJECT_KEYS)
-    migrate(app.state.db)  # TK- ids -> <KEY>-<n> once (needs inbox and keys)
+    app.state.before_write = lambda conn: None  # hook for work every write must see first (board.core.deps.write)
+    migrate(app.state.db)  # task board (v1) -> workflows (v2) once
     with app.state.db.transaction(write=True) as conn:
-        seed_statuses(conn)  # only when the statuses table is empty
-        check_task_statuses(conn)
-        reconcile(conn)
+        ensure_inbox(conn)
         if auth_on:
             check_admin_available(conn, config.ADMIN_TOKEN)
     if auth_on:
@@ -84,10 +76,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             allow_credentials=False,
             max_age=600,
         )
+    app.include_router(workflows.router)
     app.include_router(tasks.router)
-    app.include_router(workflow.router)
+    app.include_router(events.router)
     app.include_router(projects.router)
-    app.include_router(statuses.router)
     app.include_router(auth.router)
 
     @app.get("/health")

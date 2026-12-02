@@ -27,14 +27,25 @@ def cors_origins(raw: str) -> list[str]:
     return origins
 
 # Field limits (UTF-8 bytes). List limits apply to the sum of all items.
-GOAL_MAX_BYTES = 150
-CONTEXT_MAX_BYTES = 600
-CONSTRAINTS_MAX_BYTES = 300
-ACCEPTANCE_CRITERIA_MAX_BYTES = 500
-ASSIGNEE_MAX_BYTES = 64
-REVIEW_NOTES_MAX_BYTES = 600
+TITLE_MAX_BYTES = 150  # workflow and task titles
+WORKFLOW_GOAL_MAX_BYTES = 500
+INTENT_MAX_BYTES = 8000  # the human's words, verbatim
+INTERPRETATION_MAX_BYTES = 4000
+CRITERION_MAX_BYTES = 300
+EVIDENCE_MAX_BYTES = 2000
+REVIEW_NOTES_MAX_BYTES = 2000
+REASON_MAX_BYTES = 300
+CONSTRAINTS_MAX_BYTES = 1000
+INPUTS_MAX_BYTES = 2000
+TASK_NOTE_MAX_BYTES = 8000
+LEAD_RISKS_MAX_BYTES = 1000
+REQUEST_TEXT_MAX_BYTES = 4000  # questions, answers, verbatim words
+SESSION_ID_MAX_BYTES = 128
+TOOL_NAME_MAX_BYTES = 128
+TOOL_TARGET_MAX_BYTES = 300
+ACTOR_MAX_BYTES = 64
 
-# Projects: shared context every worker of the project gets with its task.
+# Projects
 PROJECT_NAME_MAX_BYTES = 100
 PROJECT_PATH_MAX_BYTES = 1024
 PROJECT_BRANCH_MAX_BYTES = 100
@@ -42,33 +53,24 @@ PROJECT_CONTEXT_MAX_BYTES = 1000
 PROJECT_SETUP_MAX_BYTES = 500
 PROJECT_TEST_COMMAND_MAX_BYTES = 200
 PROJECT_CONVENTIONS_MAX_BYTES = 600
-
-# Keys for projects that predate `key`, filled once at startup: "id=KEY,id=KEY".
-# Projects not listed get a derived key (board/projects/keys.py).
-PROJECT_KEYS = os.environ.get("MAO_PROJECT_KEYS", "")
+PROJECT_TEXT_MAX_BYTES = 4000  # goal, strategy, feedback
+PROJECT_REPOS_MAX = 20
 
 LIST_MAX_ITEMS = 20
-INPUT_FILES_MAX_ITEMS = 50
 ARTIFACTS_MAX_ITEMS = 50
 ARTIFACT_MAX_BYTES = 1024
+CRITERIA_MIN = 3
+CRITERIA_MAX = 7
+WORKFLOW_DEPENDS_MAX = 20
 
-# Leases: an `active` task returns to the default `ready` status if not heartbeated in time.
-LEASE_DEFAULT_SECONDS = 600
-LEASE_MIN_SECONDS = 10
-LEASE_MAX_SECONDS = 86400
-LEASE_SWEEP_SECONDS = float(os.environ.get("MAO_LEASE_SWEEP_SECONDS", "5"))
+# Concurrency caps (docs/design/workflow-model.md 4.3)
+MAX_ACTIVE_WORKFLOWS = int(os.environ.get("MAO_MAX_ACTIVE_WORKFLOWS", "3"))
+MAX_ACTIVE_PER_REPO = int(os.environ.get("MAO_MAX_ACTIVE_PER_REPO", "1"))
 
-# Review circuit breaker: every Nth rejection of a task (N, 2N, ...) the server
-# adds an escalation task that the rejected task waits for. 0 disables it.
-REVIEW_MAX_REJECTIONS = int(os.environ.get("MAO_REVIEW_MAX_REJECTIONS", "3"))
-ESCALATION_ASSIGNEE = os.environ.get("MAO_ESCALATION_ASSIGNEE", "human")
+# Risk signals (4.5)
+STALE_SECONDS = int(os.environ.get("MAO_STALE_SECONDS", "3600"))
+LEAD_LOST_SECONDS = int(os.environ.get("MAO_LEAD_LOST_SECONDS", "300"))
 
-# Task statuses and transitions (docs/design/statuses.md). The DB is seeded from
-# this file when the statuses table is empty; create_app reads it at call time.
-STATUS_DEFAULTS_PATH = Path(
-    os.environ.get("MAO_STATUS_DEFAULTS", Path(__file__).resolve().parents[1] / "statuses" / "defaults.json")
-)
-STATUS_LABEL_MAX_BYTES = 64
-STATUS_DESCRIPTION_MAX_BYTES = 300  # statuses and transitions
-STATUSES_MAX = 32
-TRANSITIONS_MAX = 128
+# Housekeeping: tool events of finished workflows are dropped after this many days.
+TOOL_EVENT_RETENTION_DAYS = int(os.environ.get("MAO_TOOL_EVENT_RETENTION_DAYS", "30"))
+SWEEP_SECONDS = float(os.environ.get("MAO_SWEEP_SECONDS", "3600"))

@@ -19,7 +19,7 @@ def create_token(body: TokenCreate, request: Request):
     with write(request) as conn:
         if service.name_taken(conn, body.name):
             raise ApiError(409, "TOKEN_NAME_TAKEN", f"token name {body.name!r} is already used", field="name")
-        token_id, plaintext = service.create_token(conn, body.name, body.scope)
+        token_id, plaintext = service.create_token(conn, body.name, body.scope, body.kind)
         return {**service.get_token(conn, token_id), "token": plaintext}
 
 
@@ -40,6 +40,6 @@ def revoke_token(token_id: str, request: Request):
 @router.get("/auth/whoami", response_model=WhoAmI)
 def whoami(request: Request):
     if not request.app.state.auth_on:
-        return {"auth": "off", "name": None, "scope": "admin"}
+        return {"auth": "off", "name": None, "scope": "admin", "kind": "human"}
     p = context.current()
-    return {"auth": "on", "name": p.name, "scope": p.scope}
+    return {"auth": "on", "name": p.name, "scope": p.scope, "kind": p.kind}

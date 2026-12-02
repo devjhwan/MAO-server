@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Request, Response
 
-from board.core.deps import read, write
+from board.core.deps import Actor, read, write
 from board.projects import service
 from board.projects.models import Project, ProjectCreate, ProjectPatch
 
@@ -8,9 +8,9 @@ router = APIRouter()
 
 
 @router.post("/projects", status_code=201, response_model=Project)
-def create_project(body: ProjectCreate, request: Request):
+def create_project(body: ProjectCreate, request: Request, actor: Actor):
     with write(request) as conn:
-        return service.create_project(conn, body)
+        return service.create_project(conn, body, actor)
 
 
 @router.get("/projects", response_model=list[Project])
@@ -26,9 +26,9 @@ def get_project(project_id: str, request: Request):
 
 
 @router.patch("/projects/{project_id}", response_model=Project)
-def update_project(project_id: str, body: ProjectPatch, request: Request):
+def update_project(project_id: str, body: ProjectPatch, request: Request, actor: Actor):
     with write(request) as conn:
-        return service.update_project(conn, project_id, body)
+        return service.update_project(conn, project_id, body, actor)
 
 
 @router.delete("/projects/{project_id}", status_code=204)
