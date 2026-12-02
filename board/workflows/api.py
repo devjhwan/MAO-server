@@ -5,7 +5,7 @@ from board.tasks import service as tasks
 from board.tasks.models import Task, TaskCreate
 from board.workflows import requests, service
 from board.workflows.models import (
-    Claim, CriteriaPut, LeadIn, Request as RequestOut, RequestCreate, Resolve, Review, Transition, Workflow,
+    Claim, CriteriaPut, LeadIn, RepoMerged, RepoPatch, Request as RequestOut, RequestCreate, Resolve, Review, Transition, Workflow,
     WorkflowCreate, WorkflowPatch, WorkflowState, WorkflowSummary,
 )
 
@@ -68,9 +68,21 @@ def set_lead(workflow_id: str, body: LeadIn, request: Request, actor: Actor):
 
 
 @router.post("/workflows/{workflow_id}/heartbeat")
-def heartbeat(workflow_id: str, body: LeadIn, request: Request):
+def heartbeat(workflow_id: str, body: LeadIn, request: Request, actor: Actor):
     with write(request) as conn:
-        return service.heartbeat(conn, workflow_id, body)
+        return service.heartbeat(conn, workflow_id, body, actor)
+
+
+@router.patch("/workflows/{workflow_id}/repos/{name}", response_model=Workflow)
+def set_repo(workflow_id: str, name: str, body: RepoPatch, request: Request, actor: Actor):
+    with write(request) as conn:
+        return service.set_repo(conn, workflow_id, name, body, actor)
+
+
+@router.post("/workflows/{workflow_id}/repos/{name}/merged", response_model=Workflow)
+def repo_merged(workflow_id: str, name: str, body: RepoMerged, request: Request, actor: Actor):
+    with write(request) as conn:
+        return service.repo_merged(conn, workflow_id, name, body, actor)
 
 
 @router.post("/workflows/{workflow_id}/tasks", status_code=201, response_model=Task)

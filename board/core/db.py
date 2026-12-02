@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS workflows (
     held_from           TEXT,
     hold_reason         TEXT,
     abandon_reason      TEXT,
-    lead_session_id     TEXT,
+    lead_session_id     TEXT,           -- the lead's app session (the top session messages it)
+    lead_hook_session_id TEXT,          -- the Claude Code session id its hooks send; the first heartbeat binds it
     lead_heartbeat_at   TEXT,
     lead_risks          TEXT NOT NULL DEFAULT '[]',
     version             INTEGER NOT NULL,
@@ -68,6 +69,9 @@ CREATE TABLE IF NOT EXISTS workflow_repos (
     repo        TEXT NOT NULL,  -- project_repos.name of the workflow's project
     branch      TEXT,
     base        TEXT,
+    worktree    TEXT,           -- the lead's worktree, recorded when its home folder is prepared
+    merged_commit TEXT,         -- base tip after the final merge (workflow done)
+    merged_at   TEXT,
     PRIMARY KEY (workflow_id, repo)
 );
 
@@ -79,6 +83,7 @@ CREATE TABLE IF NOT EXISTS criteria (
     evidence       TEXT NOT NULL DEFAULT '',
     review_notes   TEXT NOT NULL DEFAULT '',
     rejected_count INTEGER NOT NULL DEFAULT 0,
+    reviewed_by    TEXT,  -- agent id of the reviewer subagent behind the last verdict
     version        INTEGER NOT NULL,
     updated_at     TEXT NOT NULL,
     PRIMARY KEY (workflow_id, num)

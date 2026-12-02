@@ -250,12 +250,14 @@ Render 비밀(`render.yaml`의 `sync: false`, Render 대시보드 Environment에
 | GET | `/workflows?project_id=&state=&include_legacy=` | 요약 목록 (Task 목록 없음, `task_counts`). legacy는 기본 제외 |
 | GET | `/workflows/{id}` | 전체: 종료 기준, `progress`, `tasks`(실행 순), `open_requests`, `risks`, `lead` |
 | PATCH | `/workflows/{id}` | `title`, `goal`, `interpretation`, `small`(draft에서만), `depends`, `lead_risks` |
-| POST | `/workflows/{id}/transition` | `{action, reason?, evidence?}`. action: `submit`, `start`(small만), `hold`, `resume`, `submit_verification`, `abandon`(사람 전용) |
+| POST | `/workflows/{id}/transition` | `{action, reason?, evidence?, reviewer?}`. action: `submit`, `start`(small만), `hold`, `resume`, `submit_verification`(`evidence`와 통합 리뷰어 `reviewer` 필수), `abandon`(사람 전용) |
 | PUT | `/workflows/{id}/criteria` | `{criteria: [...]}` draft·awaiting_approval에서만, 전체 교체 |
 | POST | `/workflows/{id}/criteria/{n}/claim` | `{evidence}` unmet → in_review |
-| POST | `/workflows/{id}/criteria/{n}/review` | `{verdict: approve\|reject, notes?}` in_review → met / unmet |
-| POST | `/workflows/{id}/lead` | `{session_id}` 리드 세션 등록·교체 |
-| POST | `/workflows/{id}/heartbeat` | `{session_id}` 등록된 세션이 아니면 409 `LEAD_MISMATCH` |
+| POST | `/workflows/{id}/criteria/{n}/review` | `{verdict: approve\|reject, notes?, reviewer}` in_review → met / unmet. `reviewer`는 리뷰어 서브에이전트의 agent id. claim 뒤에 그 Workflow의 hook이 `reviewer/<id>` 도구 호출을 기록하지 않았으면 422 `REVIEWER_NOT_SEEN`. 기준의 `reviewed_by`에 남는다 |
+| POST | `/workflows/{id}/lead` | `{session_id}` 리드 세션(앱 세션) 등록·교체. `lead.hook_session_id`를 비운다 |
+| POST | `/workflows/{id}/heartbeat` | `{session_id}` 앱 세션이나 hook 세션이면 받는다. hook 세션이 비어 있으면 첫 heartbeat가 묶는다(Event `session/hook_bound`). 그 밖에는 409 `LEAD_MISMATCH` |
+| PATCH | `/workflows/{id}/repos/{name}` | `{branch, base, worktree?}` 리드 홈을 준비할 때 기록. 이미 Workflow에 있는 저장소만(없으면 404 `REPO_NOT_FOUND`), 완료·중단 전에만 |
+| POST | `/workflows/{id}/repos/{name}/merged` | `{commit, base}` 최종 머지 기록. `done`일 때만(아니면 409 `NOT_DONE`). `merged_commit`·`merged_at`, Event `workflow/merged` |
 | GET | `/workflows/{id}/events?after=&limit=` | 그 Workflow의 Event |
 
 상태: `draft`, `awaiting_approval`, `in_progress`, `awaiting_human`, `awaiting_verification`, `done`, `on_hold`, `abandoned`. 종료 기준은 3~7개. 활성(`in_progress`, `awaiting_human`, `awaiting_verification`) Workflow 수와 저장소별 활성 수에 상한이 있다(409 `CAPACITY`).

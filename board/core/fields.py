@@ -122,6 +122,9 @@ TaskNote = text(config.TASK_NOTE_MAX_BYTES, required=True)
 LeadRisks = text_list(config.LEAD_RISKS_MAX_BYTES, one_line=True)
 RequestText = text(config.REQUEST_TEXT_MAX_BYTES, required=True)
 SessionId = text(config.SESSION_ID_MAX_BYTES, required=True, one_line=True)
+# A subagent's id as Claude Code reports it (hooks send `<agent_type>/<agent_id>`).
+AgentId = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")]
+CommitSha = Annotated[str, Field(pattern=r"^[0-9a-fA-F]{7,64}$")]
 WorkflowDepends = Annotated[list[WorkflowId], Field(max_length=config.WORKFLOW_DEPENDS_MAX)]
 # Where results live: absolute paths, URIs (https://, file://, ...) or commit SHAs.
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")

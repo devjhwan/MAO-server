@@ -5,7 +5,7 @@ import pytest
 
 from board.core import config
 from helpers import (
-    CRITERIA, ask, error, get_wf, make_task, make_wf, resolve, running_wf, transition, tstate,
+    CRITERIA, ask, error, get_wf, make_task, make_wf, resolve, review, reviewer_seen, running_wf, transition, tstate,
 )
 
 REPO_PROJECT = {
@@ -23,7 +23,7 @@ def mao(client):
 def finish_criteria(client, wf_id, nums=(1, 2, 3)):
     for n in nums:
         assert client.post(f"/workflows/{wf_id}/criteria/{n}/claim", json={"evidence": f"check {n} ok"}).status_code == 200
-        assert client.post(f"/workflows/{wf_id}/criteria/{n}/review", json={"verdict": "approve"}).status_code == 200
+        assert review(client, wf_id, n).status_code == 200
 
 
 # ---------- creation ----------
@@ -32,7 +32,8 @@ def test_create_workflow(client, mao):
     wf = make_wf(client, project_id=mao, title="Simulation frame", intent="build the frame\nplease",
                  goal="a frame models plug into", repos=[{"repo": "server"}], criteria=CRITERIA)
     assert wf["id"] == "MAO-W1" and wf["state"] == "draft" and wf["version"] == 1
-    assert wf["intent"] == "build the frame\nplease" and wf["repos"] == [{"repo": "server", "branch": None, "base": None}]
+    assert wf["intent"] == "build the frame\nplease" and wf["repos"] == [{"repo": "server", "branch": None, "base": None, "worktree": None,
+                                                                             "merged_commit": None, "merged_at": None}]
     assert [(c["num"], c["text"], c["state"]) for c in wf["criteria"]] == [(1, CRITERIA[0], "unmet"), (2, CRITERIA[1], "unmet"), (3, CRITERIA[2], "unmet")]
     assert wf["progress"] == {"met": 0, "total": 3} and wf["tasks"] == [] and wf["open_requests"] == []
     assert make_wf(client, project_id=mao)["id"] == "MAO-W2"
@@ -136,13 +137,19 @@ def test_verification_flow(client):
     tstate(client, t["id"], "in_progress")
     tstate(client, t["id"], "done", note="done fine")
     assert error(transition(client, wf["id"], "submit_verification")) == (422, "EVIDENCE_REQUIRED")
-    r = transition(client, wf["id"], "submit_verification", evidence="integration review: no issues").json()
+    ok = "integration review: no issues"
+    assert error(transition(client, wf["id"], "submit_verification", evidence=ok)) == (422, "REVIEWER_REQUIRED")
+    # rev-1 reviewed the criteria, but has made no call since the last approval
+    assert error(transition(client, wf["id"], "submit_verification", evidence=ok, reviewer="rev-1")) == (
+        422, "REVIEWER_NOT_SEEN")
+    reviewer_seen(client, wf["id"], "int-1")
+    r = transition(client, wf["id"], "submit_verification", evidence=ok, reviewer="reviewer/int-1").json()
     assert r["state"] == "awaiting_verification" and r["verify_requested_at"] is not None
     [req] = r["open_requests"]
-    assert req["kind"] == "verification" and req["payload"] == {"integration_review": "integration review: no issues"}
+    assert req["kind"] == "verification" and req["payload"] == {"integration_review": ok, "reviewer": "int-1"}
     resolve(client, req["id"], "reject", answer="the log is empty")
     assert get_wf(client, wf["id"])["state"] == "in_progress"
-    req = transition(client, wf["id"], "submit_verification", evidence="fixed").json()["open_requests"][0]
+    req = transition(client, wf["id"], "submit_verification", evidence="fixed", reviewer="int-1").json()["open_requests"][0]
     resolve(client, req["id"], "approve")
     done = get_wf(client, wf["id"])
     assert done["state"] == "done" and done["done_at"] is not None
@@ -173,18 +180,22 @@ def test_criteria_locked_after_start(client):
 def test_claim_and_review(client):
     wf = running_wf(client)
     base = f"/workflows/{wf['id']}/criteria"
-    assert error(client.post(f"{base}/1/review", json={"verdict": "approve"})) == (409, "INVALID_CRITERION_STATE")
+    assert error(review(client, wf["id"], 1)) == (409, "INVALID_CRITERION_STATE")
     r = client.post(f"{base}/1/claim", json={"evidence": "pytest tests/test_loop.py passed"}).json()
     assert r["criteria"][0]["state"] == "in_review" and r["criteria"][0]["evidence"].startswith("pytest")
+    assert r["criteria"][0]["reviewed_by"] is None
     assert error(client.post(f"{base}/1/claim", json={"evidence": "again"})) == (409, "INVALID_CRITERION_STATE")
-    assert error(client.post(f"{base}/1/review", json={"verdict": "reject"})) == (422, "NOTES_REQUIRED")
-    r = client.post(f"{base}/1/review", json={"verdict": "reject", "notes": "only 10 steps ran"}).json()
+    assert error(review(client, wf["id"], 1, "reject")) == (422, "NOTES_REQUIRED")
+    r = review(client, wf["id"], 1, "reject", reviewer="rev-a", notes="only 10 steps ran").json()
     c = r["criteria"][0]
-    assert (c["state"], c["review_notes"], c["rejected_count"]) == ("unmet", "only 10 steps ran", 1)
+    assert (c["state"], c["review_notes"], c["rejected_count"], c["reviewed_by"]) == ("unmet", "only 10 steps ran", 1, "rev-a")
     assert {"code": "review_rejected", "count": 1, "message": "criteria reviews rejected 1 time(s)"} in r["risks"]
     client.post(f"{base}/1/claim", json={"evidence": "100 steps"})
-    r = client.post(f"{base}/1/review", json={"verdict": "approve"}).json()
+    r = review(client, wf["id"], 1, reviewer="rev-b").json()
     assert r["criteria"][0]["state"] == "met" and r["progress"] == {"met": 1, "total": 3}
+    assert r["criteria"][0]["reviewed_by"] == "rev-b"
+    ev = client.get("/events", params={"workflow_id": wf["id"], "subject": "criterion"}).json()[-1]
+    assert (ev["type"], ev["meta"]) == ("approved", {"reviewer": "rev-b"})
     assert error(client.post(f"{base}/9/claim", json={"evidence": "x"})) == (404, "CRITERION_NOT_FOUND")
 
 
@@ -242,15 +253,95 @@ def test_blocking_question_pauses_workflow(client):
 def test_lead_and_heartbeat(client, clock):
     wf = running_wf(client)
     assert any(r["code"] == "lead_lost" for r in wf["risks"])
+    assert error(client.post(f"/workflows/{wf['id']}/heartbeat", json={"session_id": "s-1"})) == (409, "LEAD_MISMATCH")
     r = client.post(f"/workflows/{wf['id']}/lead", json={"session_id": "s-1"}).json()
-    assert r["lead"] == {"session_id": "s-1", "heartbeat_at": "2026-01-01T00:00:00Z"}
+    assert r["lead"] == {"session_id": "s-1", "hook_session_id": None, "heartbeat_at": "2026-01-01T00:00:00Z"}
     assert not any(x["code"] == "lead_lost" for x in r["risks"])
     clock.advance(config.LEAD_LOST_SECONDS + 1)
     assert any(x["code"] == "lead_lost" for x in get_wf(client, wf["id"])["risks"])
     hb = client.post(f"/workflows/{wf['id']}/heartbeat", json={"session_id": "s-1"})
     assert hb.json() == {"session_id": "s-1", "heartbeat_at": "2026-01-01T00:05:01Z"}
     assert not any(x["code"] == "lead_lost" for x in get_wf(client, wf["id"])["risks"])
-    assert error(client.post(f"/workflows/{wf['id']}/heartbeat", json={"session_id": "s-2"})) == (409, "LEAD_MISMATCH")
+    assert get_wf(client, wf["id"])["lead"]["hook_session_id"] is None  # the app session id binds nothing
+
+
+def test_first_hook_heartbeat_binds_the_hook_session(client, clock):
+    wf = running_wf(client)
+    url = f"/workflows/{wf['id']}/heartbeat"
+    client.post(f"/workflows/{wf['id']}/lead", json={"session_id": "local_app"})
+    clock.advance(10)
+    assert client.post(url, json={"session_id": "cc-1"}, headers={"X-Actor": "lead:x"}).status_code == 200
+    lead = get_wf(client, wf["id"])["lead"]
+    assert lead == {"session_id": "local_app", "hook_session_id": "cc-1", "heartbeat_at": "2026-01-01T00:00:10Z"}
+    ev = client.get("/events", params={"workflow_id": wf["id"], "subject": "session"}).json()[-1]
+    assert (ev["subject_id"], ev["type"], ev["changes"]) == ("cc-1", "hook_bound", {"lead_hook_session_id": [None, "cc-1"]})
+    assert client.post(url, json={"session_id": "cc-1"}).status_code == 200
+    assert client.post(url, json={"session_id": "local_app"}).status_code == 200
+    r = client.post(url, json={"session_id": "cc-2"})
+    assert error(r) == (409, "LEAD_MISMATCH") and r.json()["error"]["hook_session_id"] == "cc-1"
+    # a new lead unbinds the hook session; the next heartbeat binds the new one
+    r = client.post(f"/workflows/{wf['id']}/lead", json={"session_id": "local_app2"}).json()
+    assert r["lead"]["hook_session_id"] is None
+    assert client.post(url, json={"session_id": "cc-2"}).status_code == 200
+    assert error(client.post(url, json={"session_id": "cc-1"})) == (409, "LEAD_MISMATCH")
+    assert get_wf(client, wf["id"])["lead"]["hook_session_id"] == "cc-2"
+
+
+def test_review_needs_a_reviewer_seen_after_the_claim(client):
+    wf = running_wf(client)
+    base = f"/workflows/{wf['id']}/criteria"
+    r = client.post(f"{base}/1/review", json={"verdict": "approve"})
+    assert error(r) == (422, "VALIDATION_ERROR")
+    reviewer_seen(client, wf["id"], "early")  # before the claim: does not count
+    client.post(f"{base}/1/claim", json={"evidence": "ok"})
+    assert error(review(client, wf["id"], 1, reviewer="early", seen=False)) == (422, "REVIEWER_NOT_SEEN")
+    # the lead's own calls, or another agent type with the same id, do not count
+    client.post("/events/tool", json={"workflow_id": wf["id"], "session_id": "s", "agent_id": "lead/x1", "tool": "Read", "ok": True})
+    assert error(review(client, wf["id"], 1, reviewer="x1", seen=False)) == (422, "REVIEWER_NOT_SEEN")
+    other = running_wf(client)
+    reviewer_seen(client, other["id"], "elsewhere")  # another workflow's reviewer
+    assert error(review(client, wf["id"], 1, reviewer="elsewhere", seen=False)) == (422, "REVIEWER_NOT_SEEN")
+    reviewer_seen(client, wf["id"], "early")
+    r = review(client, wf["id"], 1, reviewer="reviewer/early", seen=False).json()
+    assert r["criteria"][0]["reviewed_by"] == "early"
+
+
+# ---------- workflow repos: branch, base, merge ----------
+
+def test_set_repo_branch_and_base(client, mao):
+    wf = running_wf(client, project_id=mao, repos=[{"repo": "server"}])
+    url = f"/workflows/{wf['id']}/repos"
+    body = {"branch": f"mao/{wf['id']}", "base": "main", "worktree": "C:/h/server"}
+    r = client.patch(f"{url}/server", json=body).json()
+    assert r["repos"] == [{"repo": "server", "branch": f"mao/{wf['id']}", "base": "main", "worktree": "C:/h/server",
+                           "merged_commit": None, "merged_at": None}]
+    ev = client.get("/events", params={"workflow_id": wf["id"], "subject": "workflow"}).json()[-1]
+    assert ev["type"] == "repo_set" and ev["meta"] == {"repo": "server"} and ev["changes"]["base"] == [None, "main"]
+    n = len(client.get("/events", params={"workflow_id": wf["id"]}).json())
+    client.patch(f"{url}/server", json=body)  # same values: no event
+    assert len(client.get("/events", params={"workflow_id": wf["id"]}).json()) == n
+    assert error(client.patch(f"{url}/dash", json=body)) == (404, "REPO_NOT_FOUND")  # no adding repos
+    assert error(client.patch(f"{url}/server", json={"branch": "x"})) == (422, "VALIDATION_ERROR")
+    assert error(client.patch(f"{url}/server", json={**body, "worktree": "relative"})) == (422, "VALIDATION_ERROR")
+
+
+def test_repo_merged_only_when_done(client, mao):
+    wf = running_wf(client, project_id=mao, repos=[{"repo": "server"}])
+    url = f"/workflows/{wf['id']}/repos/server/merged"
+    assert error(client.post(url, json={"commit": "abc1234", "base": "main"})) == (409, "NOT_DONE")
+    finish_criteria(client, wf["id"])
+    reviewer_seen(client, wf["id"], "int")
+    req = transition(client, wf["id"], "submit_verification", evidence="ok", reviewer="int").json()["open_requests"][0]
+    resolve(client, req["id"], "approve")
+    assert error(client.post(url, json={"commit": "not-a-sha", "base": "main"})) == (422, "VALIDATION_ERROR")
+    assert error(client.post(f"/workflows/{wf['id']}/repos/dash/merged", json={"commit": "abc1234", "base": "main"})) == (
+        404, "REPO_NOT_FOUND")
+    [repo] = client.post(url, json={"commit": "abc1234def", "base": "main"}).json()["repos"]
+    assert (repo["merged_commit"], repo["base"]) == ("abc1234def", "main") and repo["merged_at"] is not None
+    ev = client.get("/events", params={"workflow_id": wf["id"], "subject": "workflow"}).json()[-1]
+    assert ev["type"] == "merged" and ev["meta"] == {"repo": "server", "commit": "abc1234def", "base": "main", "branch": None}
+    assert error(client.patch(f"/workflows/{wf['id']}/repos/server", json={"branch": "b", "base": "main"})) == (
+        409, "WORKFLOW_CLOSED")
 
 
 def test_stale_risk(client, clock):

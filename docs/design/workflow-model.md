@@ -30,12 +30,13 @@ project_repos   project_id FK, name, path, default_branch, setup JSON, test_comm
                 PK(project_id, name)
 workflows       id PK, num UNIQUE, project_id FK, title, goal, intent, interpretation,
                 state, small, legacy, held_from, hold_reason, abandon_reason,
-                lead_session_id, lead_heartbeat_at, lead_risks JSON,
+                lead_session_id, lead_hook_session_id, lead_heartbeat_at, lead_risks JSON,
                 version, created_at, updated_at, started_at, verify_requested_at, done_at
 workflow_depends workflow_id FK, depends_on FK, PK(both)
-workflow_repos  workflow_id FK, repo, branch, base, PK(workflow_id, repo)
+workflow_repos  workflow_id FK, repo, branch, base, worktree, merged_commit, merged_at,
+                PK(workflow_id, repo)
 criteria        workflow_id FK, num, text, state, evidence, review_notes, rejected_count,
-                version, updated_at, PK(workflow_id, num)
+                reviewed_by, version, updated_at, PK(workflow_id, num)
 tasks           id PK, num UNIQUE, project_id, workflow_id FK, position REAL, title,
                 constraints JSON, inputs JSON, criteria JSON, state, planned, edited,
                 blocked_reason, request_id, note, concern, artifacts JSON, change_reason,
@@ -64,7 +65,7 @@ api_tokens      (+ kind 'human' | 'agent')
 | `start` | draft → in_progress | `small`인 Workflow만. 기준 3~7개, 선행 완료, 상한 |
 | `hold` | draft·awaiting_approval·활성(검증 대기 제외) → on_hold | `reason` 필수. `held_from`에 이전 상태 |
 | `resume` | on_hold → `held_from` | 활성으로 돌아가면 선행 완료와 상한 확인 |
-| `submit_verification` | in_progress → awaiting_verification | 모든 기준 `met`, 대기·진행·막힘 Task 없음, 열린 막는 요청 없음, `evidence`(통합 리뷰 결과) 필수. `verification` 요청(막음)을 만든다 |
+| `submit_verification` | in_progress → awaiting_verification | 모든 기준 `met`, 대기·진행·막힘 Task 없음, 열린 막는 요청 없음, `evidence`(통합 리뷰 결과)와 `reviewer`(통합 리뷰어의 agent id) 필수. 마지막 기준 승인 뒤에 `reviewer/<id>` 도구 호출이 기록되어 있어야 한다(5절, 없으면 422 `REVIEWER_NOT_SEEN`). `verification` 요청(막음, `payload = {integration_review, reviewer}`)을 만든다 |
 | `abandon` | 완료·중단이 아닌 모든 상태 → abandoned | `reason` 필수. **사람 전용** |
 
 자동 전환 (서버가 함):
@@ -82,6 +83,12 @@ api_tokens      (+ kind 'human' | 'agent')
 
 `title`, `goal`, `interpretation`, `small`, `depends`, `lead_risks`, `expected_version`. 완료·중단 뒤에는 `lead_risks`만. `intent`(원문)는 생성 때만 쓰고 바꿀 수 없다. 대상 저장소는 생성 때 정하고, 이후 추가는 `repo` 요청으로만.
 
+### 4.4a 대상 저장소의 브랜치와 머지
+
+- `PATCH /workflows/{id}/repos/{name} {branch, base, worktree?}`: 리드 홈 폴더를 준비할 때(MCP `prepare_workflow_home`) 실제 브랜치·기준 브랜치·worktree 경로를 기록한다. 에이전트 토큰도 쓸 수 있다. 이미 Workflow에 있는 저장소만(없으면 404 `REPO_NOT_FOUND`, 저장소 추가는 `repo` 요청으로만), 완료·중단 전에만. 바뀐 값이 있으면 Event `workflow/repo_set`.
+- `POST /workflows/{id}/repos/{name}/merged {commit, base}`: 최종 머지(MCP `merge_workflow`)가 저장소마다 보고한다. `done`일 때만(아니면 409 `NOT_DONE`). `merged_commit`(머지 뒤 기준 브랜치 끝), `merged_at`을 저장하고 Event `workflow/merged`(`meta = {repo, commit, base, branch}`).
+- 응답의 `repos[]` = `{repo, branch, base, worktree, merged_commit, merged_at}`.
+
 ### 4.5 위험 신호 (응답의 `risks`, 저장하지 않고 계산)
 
 | code | 조건 |
@@ -96,15 +103,18 @@ api_tokens      (+ kind 'human' | 'agent')
 
 ### 4.6 리드 세션
 
-- `POST /workflows/{id}/lead {session_id}`: 리드 등록·교체. Event `session/lead_started`.
-- `POST /workflows/{id}/heartbeat {session_id}`: 등록된 세션과 다르면 409 `LEAD_MISMATCH`.
+리드에는 세션 id가 둘이다. 데스크톱 앱의 세션 id(`lead_session_id`, top이 리드에게 메시지를 보낼 때 쓴다)와 Claude Code가 hooks에 주는 session_id(`lead_hook_session_id`)는 서로 다르다.
+
+- `POST /workflows/{id}/lead {session_id}`: 리드(앱 세션) 등록·교체. `lead_hook_session_id`를 비운다. Event `session/lead_started`.
+- `POST /workflows/{id}/heartbeat {session_id}`: `session_id`가 `lead_session_id`나 `lead_hook_session_id`이면 받는다. `lead_hook_session_id`가 비어 있으면 첫 heartbeat의 id를 거기 묶는다(Event `session/hook_bound`). 그 밖에는(또는 리드가 없으면) 409 `LEAD_MISMATCH`.
+- 응답의 `lead` = `{session_id, hook_session_id, heartbeat_at}`.
 
 ## 5. 종료 기준
 
 - 상태: `unmet`, `in_review`, `met`, `removed`. 응답에 열린 기준 변경 요청이 가리키는 기준은 `discussing: true`.
 - `PUT /workflows/{id}/criteria {criteria: [text, ...]}`: draft·awaiting_approval에서만, 전체 교체(번호 1부터).
 - `POST /workflows/{id}/criteria/{n}/claim {evidence}`: in_progress, `unmet` → `in_review`.
-- `POST /workflows/{id}/criteria/{n}/review {verdict: approve|reject, notes?}`: `in_review` → `met` 또는 `unmet`(`rejected_count` + 1, notes 필수). 리뷰어는 리드가 띄운 서브에이전트라 같은 토큰을 쓴다. 서버는 판정을 Event로 남길 뿐 리뷰어를 구분하지 못한다 (프로세스 규칙).
+- `POST /workflows/{id}/criteria/{n}/review {verdict: approve|reject, notes?, reviewer}`: `in_review` → `met` 또는 `unmet`(`rejected_count` + 1, notes 필수). 리뷰어는 리드가 띄운 서브에이전트라 같은 토큰을 쓰므로, `reviewer`(Agent 도구가 리드에게 돌려준 그 서브에이전트의 agent id, `reviewer/` 접두는 있어도 된다)로 구분한다. 서버는 그 기준의 마지막 claim 뒤에 이 Workflow의 hook이 `meta.agent_id = "reviewer/<id>"`인 `tool` Event를 기록했는지 확인하고, 없으면 422 `REVIEWER_NOT_SEEN`. 기준의 `reviewed_by`와 Event `meta.reviewer`에 남는다. 리드가 다른 id를 대는 것까지 막지는 못하지만, 실제로 돌았던 리뷰어 서브에이전트만 댈 수 있다.
 - 시작 뒤 변경은 `criteria_change` 요청으로만 (6절).
 
 ## 6. 요청
@@ -149,7 +159,7 @@ api_tokens      (+ kind 'human' | 'agent')
 
 - `subject`: `project`, `workflow`, `criterion`, `task`, `request`, `session`, `tool`.
 - 모든 상태 변경과 필드 변경은 서비스가 기록한다 (`changes = {필드: [이전, 이후]}`).
-- `POST /events/tool {workflow_id, session_id, agent_id?, tool, target?, ok, duration_ms?, transcript_path?}`: hooks가 보낸다. `target`은 300바이트로 자른다.
+- `POST /events/tool {workflow_id, session_id, agent_id?, tool, target?, ok, duration_ms?, transcript_path?}`: hooks가 보낸다. `agent_id`는 서브에이전트 호출이면 `<agent_type>/<agent_id>`(예 `reviewer/a1b2`)로 `meta.agent_id`에 남는다. `target`은 300바이트로 자른다.
 - `GET /events?after=&workflow_id=&task_id=&subject=&limit=`, `GET /workflows/{id}/events`, `GET /tasks/{id}/history`.
 - 정리: 완료·중단된 지 `MAO_TOOL_EVENT_RETENTION_DAYS`(기본 30)일이 지난 Workflow의 `tool` Event를 주기적으로 지운다.
 

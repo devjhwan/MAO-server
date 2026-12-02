@@ -15,7 +15,12 @@ from board.events.service import last_event_at, record
 from board.projects.service import require_project
 from board.tasks import queries as tasks
 from board.workflows import requests, state
-from board.workflows.models import Claim, CriteriaPut, LeadIn, Review, Transition, WorkflowCreate, WorkflowPatch
+from board.workflows.models import (
+    Claim, CriteriaPut, LeadIn, RepoMerged, RepoPatch, Review, Transition, WorkflowCreate, WorkflowPatch,
+)
+
+
+REVIEWER_TYPE = "reviewer"  # hooks label a subagent's tool calls `<agent_type>/<agent_id>`
 
 
 def _allocate(conn: sqlite3.Connection, project_id: str) -> tuple[str, int]:
@@ -77,13 +82,15 @@ def _summary(conn: sqlite3.Connection, wf: dict[str, Any]) -> dict[str, Any]:
         "lead_risks": json.loads(wf["lead_risks"]),
         "depends": state.depends_of(conn, wf["id"]),
         "repos": [dict(r) for r in conn.execute(
-            "SELECT repo, branch, base FROM workflow_repos WHERE workflow_id = ? ORDER BY repo", (wf["id"],))],
+            "SELECT repo, branch, base, worktree, merged_commit, merged_at FROM workflow_repos"
+            " WHERE workflow_id = ? ORDER BY repo", (wf["id"],))],
         "criteria": criteria,
         "progress": {"met": sum(c["state"] == "met" for c in live), "total": len(live)},
         "task_counts": tasks.counts(conn, wf["id"]),
         "open_requests": requests.open_for(conn, wf["id"]),
         "risks": risks(conn, wf, criteria),
-        "lead": {"session_id": wf["lead_session_id"], "heartbeat_at": wf["lead_heartbeat_at"]},
+        "lead": {"session_id": wf["lead_session_id"], "hook_session_id": wf["lead_hook_session_id"],
+                 "heartbeat_at": wf["lead_heartbeat_at"]},
     }
     return out
 
@@ -256,8 +263,17 @@ def transition(conn: sqlite3.Connection, workflow_id: str, body: Transition, act
             (wf["id"],))]
         if open_tasks:
             raise ApiError(409, "TASKS_OPEN", f"tasks not finished: {', '.join(open_tasks)}", tasks=open_tasks)
+        if not body.reviewer:
+            raise ApiError(422, "REVIEWER_REQUIRED", "submit_verification needs the integration reviewer's agent id",
+                           field="reviewer")
+        reviewer = _reviewer_id(body.reviewer)
+        last_approval = conn.execute(
+            "SELECT COALESCE(MAX(id), 0) FROM events WHERE workflow_id = ? AND subject = 'criterion' AND type = 'approved'",
+            (wf["id"],)).fetchone()[0]
+        _require_reviewer_seen(conn, wf["id"], reviewer, last_approval, "the last criterion approval")
         wf = state.set_state(conn, wf, "awaiting_verification", actor, verify_requested_at=now())
-        requests.insert(conn, wf, "verification", True, {"integration_review": body.evidence}, actor)
+        requests.insert(conn, wf, "verification", True, {"integration_review": body.evidence, "reviewer": reviewer},
+                        actor)
     elif a == "abandon":
         need("draft", "awaiting_approval", "in_progress", "awaiting_human", "awaiting_verification", "on_hold")
         need_reason()
@@ -291,13 +307,13 @@ def _criterion(conn: sqlite3.Connection, wf_id: str, num: int) -> sqlite3.Row:
 
 
 def _set_criterion(conn: sqlite3.Connection, wf: dict[str, Any], num: int, before: sqlite3.Row, type_: str,
-                   actor: str | None, **cols: Any) -> None:
+                   actor: str | None, meta: dict[str, Any] | None = None, **cols: Any) -> None:
     sets = ", ".join(f"{c} = ?" for c in cols)
     conn.execute(f"UPDATE criteria SET {sets}, version = version + 1, updated_at = ? WHERE workflow_id = ? AND num = ?",
                  [*cols.values(), now(), wf["id"], num])
     state.bump(conn, wf["id"])
     record(conn, "criterion", f"{wf['id']}#{num}", type_, actor, project_id=wf["project_id"], workflow_id=wf["id"],
-           changes={c: [before[c], v] for c, v in cols.items() if before[c] != v})
+           changes={c: [before[c], v] for c, v in cols.items() if before[c] != v}, meta=meta)
 
 
 def claim_criterion(conn: sqlite3.Connection, workflow_id: str, num: int, body: Claim, actor: str | None) -> dict[str, Any]:
@@ -311,19 +327,46 @@ def claim_criterion(conn: sqlite3.Connection, workflow_id: str, num: int, body: 
     return get_workflow(conn, wf["id"])
 
 
+def _reviewer_id(raw: str) -> str:
+    """The bare agent id (a `reviewer/` prefix, as hooks label it, is dropped)."""
+    return raw[len(REVIEWER_TYPE) + 1:] if raw.startswith(REVIEWER_TYPE + "/") else raw
+
+
+def _require_reviewer_seen(conn: sqlite3.Connection, wf_id: str, reviewer: str, after_event: int, since: str) -> None:
+    """422 REVIEWER_NOT_SEEN unless the workflow's hooks recorded a tool event of the
+    reviewer subagent `reviewer/<id>` after event `after_event`."""
+    seen = conn.execute(
+        "SELECT 1 FROM events WHERE workflow_id = ? AND subject = 'tool' AND id > ?"
+        " AND json_extract(meta, '$.agent_id') = ? LIMIT 1",
+        (wf_id, after_event, f"{REVIEWER_TYPE}/{reviewer}"),
+    ).fetchone()
+    if seen is None:
+        raise ApiError(422, "REVIEWER_NOT_SEEN",
+                       f"no tool call of subagent {REVIEWER_TYPE}/{reviewer} recorded for {wf_id} since {since}: "
+                       "run a fresh reviewer subagent and pass the agent id the Agent tool returned",
+                       field="reviewer", reviewer=reviewer)
+
+
 def review_criterion(conn: sqlite3.Connection, workflow_id: str, num: int, body: Review, actor: str | None) -> dict[str, Any]:
     wf = state.load(conn, workflow_id)
     state.require_open(wf)
     row = _criterion(conn, wf["id"], num)
     if row["state"] != "in_review":
         raise ApiError(409, "INVALID_CRITERION_STATE", f"criterion {num} is {row['state']}, not in_review")
+    if body.verdict == "reject" and not body.notes:
+        raise ApiError(422, "NOTES_REQUIRED", "a rejection needs notes", field="notes")
+    reviewer = _reviewer_id(body.reviewer)
+    claimed = conn.execute(
+        "SELECT COALESCE(MAX(id), 0) FROM events WHERE subject = 'criterion' AND subject_id = ? AND type = 'claimed'",
+        (f"{wf['id']}#{num}",)).fetchone()[0]
+    _require_reviewer_seen(conn, wf["id"], reviewer, claimed, f"criterion {num} was claimed")
+    meta = {"reviewer": reviewer}
     if body.verdict == "approve":
-        _set_criterion(conn, wf, num, row, "approved", actor, state="met", review_notes=body.notes or "")
+        _set_criterion(conn, wf, num, row, "approved", actor, meta, state="met", review_notes=body.notes or "",
+                       reviewed_by=reviewer)
     else:
-        if not body.notes:
-            raise ApiError(422, "NOTES_REQUIRED", "a rejection needs notes", field="notes")
-        _set_criterion(conn, wf, num, row, "rejected", actor, state="unmet", review_notes=body.notes,
-                       rejected_count=row["rejected_count"] + 1)
+        _set_criterion(conn, wf, num, row, "rejected", actor, meta, state="unmet", review_notes=body.notes,
+                       rejected_count=row["rejected_count"] + 1, reviewed_by=reviewer)
     return get_workflow(conn, wf["id"])
 
 
@@ -333,16 +376,72 @@ def set_lead(conn: sqlite3.Connection, workflow_id: str, body: LeadIn, actor: st
     wf = state.load(conn, workflow_id)
     state.require_open(wf)
     ts = now()
-    state.bump(conn, wf["id"], lead_session_id=body.session_id, lead_heartbeat_at=ts)
+    state.bump(conn, wf["id"], lead_session_id=body.session_id, lead_hook_session_id=None, lead_heartbeat_at=ts)
     record(conn, "session", body.session_id, "lead_started", actor, project_id=wf["project_id"], workflow_id=wf["id"],
            changes={"lead_session_id": [wf["lead_session_id"], body.session_id]})
     return get_workflow(conn, wf["id"])
 
 
-def heartbeat(conn: sqlite3.Connection, workflow_id: str, body: LeadIn) -> dict[str, Any]:
+def heartbeat(conn: sqlite3.Connection, workflow_id: str, body: LeadIn, actor: str | None = None) -> dict[str, Any]:
+    """The lead is alive. `session_id` is the lead's app session (record_lead) or the
+    Claude Code session its hooks report: the first heartbeat with an unknown id after
+    a lead was recorded binds it as `lead_hook_session_id`."""
     wf = state.load(conn, workflow_id)
-    if wf["lead_session_id"] != body.session_id:
-        raise ApiError(409, "LEAD_MISMATCH", f"{wf['id']}'s lead is {wf['lead_session_id']}", lead=wf["lead_session_id"])
+    sid = body.session_id
     ts = now()
+    if wf["lead_session_id"] is None:
+        raise ApiError(409, "LEAD_MISMATCH", f"{wf['id']} has no lead recorded", lead=None)
+    if sid not in (wf["lead_session_id"], wf["lead_hook_session_id"]):
+        if wf["lead_hook_session_id"] is not None:
+            raise ApiError(409, "LEAD_MISMATCH",
+                           f"{wf['id']}'s lead is {wf['lead_session_id']} (hooks {wf['lead_hook_session_id']})",
+                           lead=wf["lead_session_id"], hook_session_id=wf["lead_hook_session_id"])
+        conn.execute("UPDATE workflows SET lead_hook_session_id = ? WHERE id = ?", (sid, wf["id"]))
+        record(conn, "session", sid, "hook_bound", actor, project_id=wf["project_id"], workflow_id=wf["id"],
+               changes={"lead_hook_session_id": [None, sid]}, meta={"lead_session_id": wf["lead_session_id"]})
     conn.execute("UPDATE workflows SET lead_heartbeat_at = ? WHERE id = ?", (ts, wf["id"]))
-    return {"session_id": body.session_id, "heartbeat_at": ts}
+    return {"session_id": sid, "heartbeat_at": ts}
+
+
+# ---------- workflow repos: the lead's branches and the final merge ----------
+
+def _workflow_repo(conn: sqlite3.Connection, wf: dict[str, Any], name: str) -> sqlite3.Row:
+    row = conn.execute("SELECT * FROM workflow_repos WHERE workflow_id = ? AND repo = ?", (wf["id"], name)).fetchone()
+    if row is None:
+        raise ApiError(404, "REPO_NOT_FOUND", f"{wf['id']} has no repo {name}: a repo is added only through a repo request")
+    return row
+
+
+def set_repo(conn: sqlite3.Connection, workflow_id: str, name: str, body: RepoPatch, actor: str | None) -> dict[str, Any]:
+    """Record the branch, base (and worktree) the lead works on for a repo already on the workflow."""
+    wf = state.load(conn, workflow_id)
+    state.require_open(wf)
+    row = _workflow_repo(conn, wf, name)
+    new = {"branch": body.branch, "base": body.base}
+    if body.worktree is not None:
+        new["worktree"] = body.worktree
+    changes = {c: [row[c], v] for c, v in new.items() if row[c] != v}
+    if changes:
+        sets = ", ".join(f"{c} = ?" for c in changes)
+        conn.execute(f"UPDATE workflow_repos SET {sets} WHERE workflow_id = ? AND repo = ?",
+                     [new[c] for c in changes] + [wf["id"], name])
+        state.bump(conn, wf["id"])
+        record(conn, "workflow", wf["id"], "repo_set", actor, project_id=wf["project_id"], workflow_id=wf["id"],
+               changes=changes, meta={"repo": name})
+    return get_workflow(conn, wf["id"])
+
+
+def repo_merged(conn: sqlite3.Connection, workflow_id: str, name: str, body: RepoMerged, actor: str | None) -> dict[str, Any]:
+    """The final merge of one repo's workflow branch into its base (after the human's verification)."""
+    wf = state.load(conn, workflow_id)
+    if wf["state"] != "done" or wf["legacy"]:
+        raise ApiError(409, "NOT_DONE", f"{wf['id']} is {wf['state']}: merges are recorded only once it is done")
+    row = _workflow_repo(conn, wf, name)
+    ts = now()
+    conn.execute("UPDATE workflow_repos SET merged_commit = ?, merged_at = ?, base = COALESCE(base, ?)"
+                 " WHERE workflow_id = ? AND repo = ?", (body.commit, ts, body.base, wf["id"], name))
+    state.bump(conn, wf["id"])
+    record(conn, "workflow", wf["id"], "merged", actor, project_id=wf["project_id"], workflow_id=wf["id"],
+           changes={"merged_commit": [row["merged_commit"], body.commit]},
+           meta={"repo": name, "commit": body.commit, "base": body.base, "branch": row["branch"]})
+    return get_workflow(conn, wf["id"])

@@ -5,7 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from board.core.fields import (
-    Criteria, CriterionText, Evidence, Intent, Interpretation, LeadRisks, ProjectId, Reason, RepoName, RepoPath,
+    AgentId, CommitSha, Criteria, CriterionText, Evidence, Intent, Interpretation, LeadRisks, ProjectId, Reason, RepoName, RepoPath,
     Branch, RequestText, ReviewNotes, SessionId, Title, WorkflowDepends, WorkflowGoal,
 )
 from board.core.models import Patch, Strict
@@ -50,6 +50,7 @@ class Transition(Strict):
     action: Action
     reason: Reason | None = None  # hold, abandon
     evidence: Evidence | None = None  # submit_verification: the integration review result
+    reviewer: AgentId | None = None  # submit_verification: agent id of the integration reviewer
 
 
 class LeadIn(Strict):
@@ -67,6 +68,19 @@ class Claim(Strict):
 class Review(Strict):
     verdict: Literal["approve", "reject"]
     notes: ReviewNotes | None = None
+    reviewer: AgentId  # agent id of the reviewer subagent (the id the Agent tool returned)
+
+
+class RepoPatch(Strict):
+    """Where the lead works on a workflow repo, recorded when its home folder is prepared."""
+    branch: Branch
+    base: Branch
+    worktree: RepoPath | None = None
+
+
+class RepoMerged(Strict):
+    commit: CommitSha  # the base's tip after the merge
+    base: Branch
 
 
 class RepoAsk(Strict):
@@ -120,6 +134,7 @@ class Criterion(BaseModel):
     evidence: str
     review_notes: str
     rejected_count: int
+    reviewed_by: str | None  # agent id of the reviewer behind the last verdict
     discussing: bool  # an open criteria_change request names it
     updated_at: str
 
@@ -128,6 +143,9 @@ class WorkflowRepo(BaseModel):
     repo: str
     branch: str | None
     base: str | None
+    worktree: str | None
+    merged_commit: str | None
+    merged_at: str | None
 
 
 class Risk(BaseModel):
@@ -137,7 +155,8 @@ class Risk(BaseModel):
 
 
 class Lead(BaseModel):
-    session_id: str | None
+    session_id: str | None  # the app session (record_lead)
+    hook_session_id: str | None  # the Claude Code session its hooks report; bound by the first heartbeat
     heartbeat_at: str | None
 
 

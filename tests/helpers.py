@@ -43,6 +43,21 @@ def resolve(client, request_id, decision, **extra):
     return client.post(f"/requests/{request_id}/resolve", json={"decision": decision, **extra})
 
 
+def reviewer_seen(client, wf_id, agent="rev-1", tool="Read"):
+    """A tool call of the reviewer subagent `reviewer/<agent>`, as the hook reports it."""
+    r = client.post("/events/tool", json={"workflow_id": wf_id, "session_id": "hook-s", "agent_id": f"reviewer/{agent}",
+                                          "tool": tool, "ok": True})
+    assert r.status_code == 201, r.text
+
+
+def review(client, wf_id, num, verdict="approve", reviewer="rev-1", seen=True, **extra):
+    """Review criterion `num` as reviewer `reviewer` (first recording one of its tool calls)."""
+    if seen:
+        reviewer_seen(client, wf_id, reviewer)
+    return client.post(f"/workflows/{wf_id}/criteria/{num}/review",
+                       json={"verdict": verdict, "reviewer": reviewer, **extra})
+
+
 def get_wf(client, wf_id):
     return client.get(f"/workflows/{wf_id}").json()
 
