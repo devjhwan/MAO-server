@@ -97,7 +97,7 @@ api_tokens      (+ kind 'human' | 'agent')
 | `tasks_added` | 계획 이후 추가된 Task ≥ 1 |
 | `tasks_edited` | 계획 이후 수정된 Task ≥ 1 |
 | `stale` | 활성인데 마지막 Event가 `MAO_STALE_SECONDS`(기본 3600)보다 오래됨 |
-| `lead_lost` | 활성인데 리드 heartbeat가 없거나 `MAO_LEAD_LOST_SECONDS`(기본 300)보다 오래됨 |
+| `lead_lost` | `in_progress`인데 리드 heartbeat가 없거나, 마지막 heartbeat와 마지막으로 `in_progress`가 된 때 중 늦은 쪽이 `MAO_LEAD_LOST_SECONDS`(기본 300)보다 오래됨. 사람을 기다리는 `awaiting_human`·`awaiting_verification`에서는 계산하지 않는다: hook은 도구 호출 때만 heartbeat를 보내므로 기다리는 리드는 조용한 게 정상이다 |
 
 리드가 덧붙이는 위험은 `lead_risks`(문자열 목록).
 
@@ -159,7 +159,7 @@ api_tokens      (+ kind 'human' | 'agent')
 
 - `subject`: `project`, `workflow`, `criterion`, `task`, `request`, `session`, `tool`.
 - 모든 상태 변경과 필드 변경은 서비스가 기록한다 (`changes = {필드: [이전, 이후]}`).
-- `POST /events/tool {workflow_id, session_id, agent_id?, tool, target?, ok, duration_ms?, transcript_path?}`: hooks가 보낸다. `agent_id`는 서브에이전트 호출이면 `<agent_type>/<agent_id>`(예 `reviewer/a1b2`)로 `meta.agent_id`에 남는다. `target`은 300바이트로 자른다.
+- `POST /events/tool {workflow_id, session_id, agent_id?, tool, target?, ok, duration_ms?, transcript_path?}`: hooks가 보낸다. `agent_id`는 서브에이전트 호출이면 `<agent_type>/<agent_id>`(예 `reviewer/a1b2`)로 `meta.agent_id`에 남는다. `target`은 300바이트로 자른다. hooks는 `transcript_path`를 앱 내부 폴더를 가린 채(`<app-internal>/…`) 보낸다.
 - `GET /events?after=&workflow_id=&task_id=&subject=&limit=`, `GET /workflows/{id}/events`, `GET /tasks/{id}/history`.
 - 정리: 완료·중단된 지 `MAO_TOOL_EVENT_RETENTION_DAYS`(기본 30)일이 지난 Workflow의 `tool` Event를 주기적으로 지운다.
 

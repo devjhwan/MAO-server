@@ -50,6 +50,13 @@ def _age(ts: str | None) -> float | None:
     return (clock.utcnow() - datetime.fromisoformat(ts.replace("Z", "+00:00"))).total_seconds()
 
 
+def _entered_at(conn: sqlite3.Connection, wf_id: str, to: str) -> str | None:
+    """When the workflow last moved into state `to` (its latest state_changed Event), or None."""
+    return conn.execute(
+        "SELECT MAX(at) FROM events WHERE workflow_id = ? AND subject = 'workflow' AND type = 'state_changed'"
+        " AND json_extract(changes, '$.state[1]') = ?", (wf_id, to)).fetchone()[0]
+
+
 def risks(conn: sqlite3.Connection, wf: dict[str, Any], criteria: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """System risk signals (4.5), computed on read."""
     out = []
@@ -66,7 +73,15 @@ def risks(conn: sqlite3.Connection, wf: dict[str, Any], criteria: list[dict[str,
         age = _age(last_event_at(conn, wf["id"]))
         if age is not None and age > config.STALE_SECONDS:
             out.append({"code": "stale", "message": f"no activity for {int(age // 60)} min"})
+    # Only while the lead should be working: in awaiting_human / awaiting_verification it waits for the
+    # human, and its hooks heartbeat only on tool calls, so silence there is expected. Back in
+    # in_progress, silence counts from the later of the last heartbeat and that return.
+    if wf["state"] == "in_progress":
         beat = _age(wf["lead_heartbeat_at"])
+        if beat is not None:
+            since = _age(_entered_at(conn, wf["id"], "in_progress"))
+            if since is not None:
+                beat = min(beat, since)
         if beat is None or beat > config.LEAD_LOST_SECONDS:
             out.append({"code": "lead_lost", "message": "no lead heartbeat" if beat is None else f"lead silent for {int(beat)} s"})
     return out

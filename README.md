@@ -23,7 +23,7 @@ docker compose down -v           # 데이터(볼륨)까지 삭제
 - 호스트의 `127.0.0.1`에만 포트를 연다 (기본은 인증이 없으므로 외부 노출 금지). 포트 변경: `$env:MAO_PORT=9000; docker compose up -d`
 - DB는 named volume `mao-data`(컨테이너 `/data/mao.db`)에 저장되어 재시작·재빌드 후에도 유지된다.
 
-환경 변수: `MAO_DB_PATH`(기본 `data/mao.db`), `MAO_HOST`, `MAO_PORT`, `MAO_AUTH`(기본 `off`, `on`/`off` 외 값이면 기동 실패), `MAO_ADMIN_TOKEN`(부트스트랩 admin 토큰, DB에 저장 안 함, 32자 이상; 빈 값은 없음과 같다), `MAO_CORS_ORIGINS`(기본 빈 값, 아래 "CORS"), `MAO_MAX_ACTIVE_WORKFLOWS`(기본 3), `MAO_MAX_ACTIVE_PER_REPO`(기본 1), `MAO_STALE_SECONDS`(기본 3600), `MAO_LEAD_LOST_SECONDS`(기본 300), `MAO_TOOL_EVENT_RETENTION_DAYS`(기본 30), `MAO_SWEEP_SECONDS`(정리 작업 주기, 기본 3600). 이미지 진입점만 읽는 `LITESTREAM_*`는 아래 "클라우드 배포".
+환경 변수: `MAO_DB_PATH`(기본: MAO-server 폴더의 부모 폴더의 `data/mao.db`, 컨테이너에서는 `/data/mao.db`), `MAO_HOST`, `MAO_PORT`, `MAO_AUTH`(기본 `off`, `on`/`off` 외 값이면 기동 실패), `MAO_ADMIN_TOKEN`(부트스트랩 admin 토큰, DB에 저장 안 함, 32자 이상; 빈 값은 없음과 같다), `MAO_CORS_ORIGINS`(기본 빈 값, 아래 "CORS"), `MAO_MAX_ACTIVE_WORKFLOWS`(기본 3), `MAO_MAX_ACTIVE_PER_REPO`(기본 1), `MAO_STALE_SECONDS`(기본 3600), `MAO_LEAD_LOST_SECONDS`(기본 300), `MAO_TOOL_EVENT_RETENTION_DAYS`(기본 30), `MAO_SWEEP_SECONDS`(정리 작업 주기, 기본 3600). 이미지 진입점만 읽는 `LITESTREAM_*`는 아래 "클라우드 배포".
 DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 시작할 때 옛 DB를 지금 형식으로 맞춘다(아래 "마이그레이션과 업그레이드").
 
 ### 인증

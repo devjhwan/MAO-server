@@ -145,6 +145,7 @@ def test_verification_flow(client):
     reviewer_seen(client, wf["id"], "int-1")
     r = transition(client, wf["id"], "submit_verification", evidence=ok, reviewer="reviewer/int-1").json()
     assert r["state"] == "awaiting_verification" and r["verify_requested_at"] is not None
+    assert not any(x["code"] == "lead_lost" for x in r["risks"])  # the lead waits for the human: not lost
     [req] = r["open_requests"]
     assert req["kind"] == "verification" and req["payload"] == {"integration_review": ok, "reviewer": "int-1"}
     resolve(client, req["id"], "reject", answer="the log is empty")
@@ -263,6 +264,23 @@ def test_lead_and_heartbeat(client, clock):
     assert hb.json() == {"session_id": "s-1", "heartbeat_at": "2026-01-01T00:05:01Z"}
     assert not any(x["code"] == "lead_lost" for x in get_wf(client, wf["id"])["risks"])
     assert get_wf(client, wf["id"])["lead"]["hook_session_id"] is None  # the app session id binds nothing
+
+
+def test_lead_lost_only_while_the_lead_should_be_working(client, clock):
+    """Waiting on the human is not a lost lead; back in in_progress it gets LEAD_LOST_SECONDS again."""
+    wf = running_wf(client)
+
+    def lost():
+        return any(x["code"] == "lead_lost" for x in get_wf(client, wf["id"])["risks"])
+
+    client.post(f"/workflows/{wf['id']}/lead", json={"session_id": "s-1"})
+    q = ask(client, wf["id"], kind="question", question="sqlite or postgres?", blocking=True).json()
+    clock.advance(config.LEAD_LOST_SECONDS + 1)
+    assert get_wf(client, wf["id"])["state"] == "awaiting_human" and not lost()
+    resolve(client, q["id"], "answer", answer="sqlite", verbatim="sqlite로 가자")
+    assert get_wf(client, wf["id"])["state"] == "in_progress" and not lost()  # silence counts from the return
+    clock.advance(config.LEAD_LOST_SECONDS + 1)
+    assert lost()
 
 
 def test_first_hook_heartbeat_binds_the_hook_session(client, clock):
