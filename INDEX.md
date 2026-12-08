@@ -99,6 +99,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `tests/core/test_deps.py` - a failed `write` transaction leaves no changes.
 - `tests/core/test_migration.py` - v1 -> v2 startup migration (projects and repos, legacy workflows, task mapping, events, aliases, numbering, rollback, version 0 refused).
 - `tests/core/v1_schema.sql` - the v1 task-board schema used by the migration tests.
+- `tests/core/test_legacy_data.py` - a DB upgraded from the task board: legacy workflow, `legacy`/`former_ids`, old-ID lookups, read-only, numbering.
 - `tests/core/test_deploy_render.py` - `load_yaml` (block YAML subset); render.yaml service/disk/env/secrets, ci.yml, README lists the Render secrets.
 - `tests/core/test_packaging.py` - Dockerfile/.dockerignore/compose agree with code and pyproject; every board/ subpackage packaged; Litestream pin, entrypoint branches, env-only litestream.yml.
 - `tests/events/test_events.py` - tool events from hooks, target cut, validation, workflow event paging, retention purge.
