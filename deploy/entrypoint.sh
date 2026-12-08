@@ -6,7 +6,7 @@
 # /data; files with more than one hard link are skipped); otherwise warn. Then
 # run everything below as `mao` via setpriv. Started as another user (`-u 1000`):
 # no chown, no privilege drop.
-# Without MAO_JOBS_REPLICA_URL: run the board as before.
+# Without LITESTREAM_REPLICA_URL: run the board as before.
 # With it: restore the DB from the replica if the volume is empty, then run the
 # board under `litestream replicate`, which streams WAL changes to the bucket.
 # Arguments, if any, replace the board command (e.g. a one-off shell).
@@ -77,7 +77,7 @@ if [ "$#" -gt 0 ]; then
     exec $as_mao "$@"
 fi
 
-if [ -z "${MAO_JOBS_REPLICA_URL:-}" ]; then
+if [ -z "${LITESTREAM_REPLICA_URL:-}" ]; then
     exec $as_mao python -m board
 fi
 

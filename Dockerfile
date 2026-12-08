@@ -1,5 +1,5 @@
 # mao-server. See README.md.
-# Litestream, pinned (deploy/litestream.yml; used only with MAO_JOBS_REPLICA_URL).
+# Litestream, pinned (deploy/litestream.yml; used only with LITESTREAM_REPLICA_URL).
 FROM litestream/litestream:0.3.13 AS litestream
 
 FROM python:3.13-slim
@@ -32,5 +32,5 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health').status == 200 else 1)"
 
 # deploy/entrypoint.sh (drops to mao): plain `python -m board`, or under Litestream when
-# MAO_JOBS_REPLICA_URL is set.
+# LITESTREAM_REPLICA_URL is set.
 ENTRYPOINT ["/bin/sh", "/app/deploy/entrypoint.sh"]
