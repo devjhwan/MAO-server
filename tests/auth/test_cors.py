@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from board.core import config
 from board.main import create_app
+from helpers import WF
 
 ADMIN_ENV = "a" * 32
 ORIGIN = "https://board.example.com"
@@ -80,8 +81,8 @@ def test_401_and_403_carry_cors_headers(cors_client):
     )
     assert created.status_code == 201
     r = cors_client.post(
-        "/tasks",
-        json={"goal": "g", "assignee": "w", "project_id": "inbox"},
+        "/workflows",
+        json=WF,
         headers={"Origin": ORIGIN, "Authorization": f"Bearer {created.json()['token']}"},
     )
     assert r.status_code == 403

@@ -93,8 +93,13 @@ def test_off_ignores_authorization_header(client):
 
 
 def test_off_principal_is_none(client):
-    assert context.current() is None
-    assert "WWW-Authenticate" not in client.get("/workflows").headers
+    @client.app.get("/_principal")
+    def _principal():  # test-only route: what the endpoint sees
+        return {"ctx": context.current()}
+
+    r = client.get("/_principal", headers=bearer("bogus"))
+    assert r.json() == {"ctx": None}
+    assert "WWW-Authenticate" not in r.headers
 
 
 # --- public paths -----------------------------------------------------------
@@ -106,7 +111,7 @@ def test_public_paths_need_no_token(api, path):
 
 
 def test_options_is_public(api):
-    assert api.options("/workflows").status_code != 401
+    assert api.options("/workflows").status_code == 405  # routed past auth; no OPTIONS handler without CORS
 
 
 # --- 401 --------------------------------------------------------------------
@@ -191,7 +196,6 @@ def test_scope_map(method, path, scope):
 def test_principal_in_state_and_contextvar(api, tokens):
     r = api.get("/_principal", headers=bearer(tokens["read"][1]))
     assert r.json() == {"ctx": ["t-read", "read", "agent"], "state": ["t-read", "read", "agent"]}
-    assert context.current() is None
 
 
 def test_existing_helpers_work_with_token(api, tokens):
