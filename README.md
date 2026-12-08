@@ -128,6 +128,8 @@ docker-compose.yml     mao-server (127.0.0.1:8000, mao-data 볼륨)
 
 에이전트 팀과 대시보드는 HTTP API만 쓴다. 엔드포인트·필드·에러 코드를 바꾸면 Multi-Agent-Orchestration의 `mao_mcp/`와 MAO-dashboard를 함께 고친다. 1 → 2 전환에서 태스크 보드 API(`/board`, `/tasks/claim-next`, `/tasks/{id}/status`, `/tasks/{id}/heartbeat`, `DELETE /tasks/{id}`, `/statuses*`, `/transitions*`)는 없어졌다.
 
+시작 승인 단계도 없어졌다("추가만" 규칙의 예외): 전환 `submit`, 상태 `awaiting_approval`, 요청 `interpretation`, 에러 `APPROVAL_REQUIRED`. `start`가 draft를 바로 시작한다. `small` 필드는 계속 받지만 시작 조건에 쓰지 않는다. 옛 DB에 남은 `awaiting_approval`(`held_from` 포함)은 서버 시작 때 `draft`가 되고, 열린 `interpretation` 요청은 `withdrawn`이 된다.
+
 ## 클라우드 배포
 
 설계: `docs/design/deploy.md` 5.1, 5.8-5.12. 코드: `render.yaml`, `Dockerfile`, `deploy/` (`entrypoint.sh`, `litestream.yml`), `scripts/backup_db.py`, `.github/workflows/ci.yml`. 로컬 compose는 그대로다.
@@ -250,8 +252,8 @@ Render 비밀(`render.yaml`의 `sync: false`, Render 대시보드 Environment에
 | GET | `/workflows?project_id=&state=&include_legacy=` | 요약 목록 (Task 목록 없음, `task_counts`). legacy는 기본 제외 |
 | GET | `/workflows/{id}` | 전체: 종료 기준, `progress`, `tasks`(실행 순), `open_requests`, `risks`, `lead` |
 | PATCH | `/workflows/{id}` | `title`, `goal`, `interpretation`, `small`(draft에서만), `depends`, `lead_risks` |
-| POST | `/workflows/{id}/transition` | `{action, reason?, evidence?, reviewer?}`. action: `submit`, `start`(small만), `hold`, `resume`, `submit_verification`(`evidence`와 통합 리뷰어 `reviewer` 필수), `abandon`(사람 전용) |
-| PUT | `/workflows/{id}/criteria` | `{criteria: [...]}` draft·awaiting_approval에서만, 전체 교체 |
+| POST | `/workflows/{id}/transition` | `{action, reason?, evidence?, reviewer?}`. action: `start`(draft → in_progress, 사람의 승인 없이. 기준 3~7개, 선행 완료, 상한. `small`과 무관), `hold`, `resume`, `submit_verification`(`evidence`와 통합 리뷰어 `reviewer` 필수), `abandon`(사람 전용) |
+| PUT | `/workflows/{id}/criteria` | `{criteria: [...]}` draft에서만, 전체 교체 |
 | POST | `/workflows/{id}/criteria/{n}/claim` | `{evidence}` unmet → in_review |
 | POST | `/workflows/{id}/criteria/{n}/review` | `{verdict: approve\|reject, notes?, reviewer}` in_review → met / unmet. `reviewer`는 리뷰어 서브에이전트의 agent id. claim 뒤에 그 Workflow의 hook이 `reviewer/<id>` 도구 호출을 기록하지 않았으면 422 `REVIEWER_NOT_SEEN`. 기준의 `reviewed_by`에 남는다 |
 | POST | `/workflows/{id}/lead` | `{session_id}` 리드 세션(앱 세션) 등록·교체. `lead.hook_session_id`를 비운다 |
@@ -260,7 +262,7 @@ Render 비밀(`render.yaml`의 `sync: false`, Render 대시보드 Environment에
 | POST | `/workflows/{id}/repos/{name}/merged` | `{commit, base}` 최종 머지 기록. `done`일 때만(아니면 409 `NOT_DONE`). `merged_commit`·`merged_at`, Event `workflow/merged` |
 | GET | `/workflows/{id}/events?after=&limit=` | 그 Workflow의 Event |
 
-상태: `draft`, `awaiting_approval`, `in_progress`, `awaiting_human`, `awaiting_verification`, `done`, `on_hold`, `abandoned`. 종료 기준은 3~7개. 활성(`in_progress`, `awaiting_human`, `awaiting_verification`) Workflow 수와 저장소별 활성 수에 상한이 있다(409 `CAPACITY`).
+상태: `draft`, `in_progress`, `awaiting_human`, `awaiting_verification`, `done`, `on_hold`, `abandoned`. 종료 기준은 3~7개. 활성(`in_progress`, `awaiting_human`, `awaiting_verification`) Workflow 수와 저장소별 활성 수에 상한이 있다(409 `CAPACITY`).
 
 ### Task
 
@@ -284,7 +286,7 @@ Task 상태: `waiting`, `in_progress`, `done`, `blocked`, `cancelled`. 삭제는
 | GET | `/requests/{id}` | 조회 |
 | POST | `/requests/{id}/resolve` | `{decision: approve\|reject\|answer\|withdraw, answer?, verbatim?}` |
 
-`interpretation`(`submit`이 만듦)과 `verification`(`submit_verification`이 만듦)도 요청이다. `criteria_change`·`verification`은 사람 전용, 나머지는 사람 토큰이 아니면 `verbatim`(사람의 말 그대로)이 필요하다. 막는 요청이 열리면 Workflow는 `awaiting_human`으로 바뀌고, 모두 닫히면 돌아온다.
+`verification`(`submit_verification`이 만듦)도 요청이다. `criteria_change`·`verification`은 사람 전용, 나머지는 사람 토큰이 아니면 `verbatim`(사람의 말 그대로)이 필요하다. 막는 요청이 열리면 Workflow는 `awaiting_human`으로 바뀌고, 모두 닫히면 돌아온다.
 
 ### Event
 

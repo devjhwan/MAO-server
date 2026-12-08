@@ -63,8 +63,8 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 ## board/workflows/
 
 - `board/workflows/state.py` - `load`, `require_open`, `bump`, `set_state` (records the event), `ACTIVE`/`TERMINAL`, criteria count check, `check_capacity` (total and per repo), `check_depends_done`, `check_can_activate`, `sync_waiting` (in_progress <-> awaiting_human).
-- `board/workflows/service.py` - create/get/list/update, `transition` (submit, start, hold, resume, submit_verification, abandon), `put_criteria`, `claim_criterion`, `review_criterion` (reviewer must be seen: `REVIEWER_NOT_SEEN`), `set_lead`, `heartbeat` (binds `lead_hook_session_id`), `set_repo`, `repo_merged`, `risks` (review_rejected, tasks_added, tasks_edited, stale, lead_lost only in in_progress).
-- `board/workflows/requests.py` - requests (inbox): `create` (question, repo, criteria_change), `insert` (interpretation, verification), `resolve` (decisions, human-only and verbatim rules, approval effects), `escalate`, `withdraw_all`, `list_requests`.
+- `board/workflows/service.py` - create/get/list/update, `transition` (start, hold, resume, submit_verification, abandon), `put_criteria`, `claim_criterion`, `review_criterion` (reviewer must be seen: `REVIEWER_NOT_SEEN`), `set_lead`, `heartbeat` (binds `lead_hook_session_id`), `set_repo`, `repo_merged`, `risks` (review_rejected, tasks_added, tasks_edited, stale, lead_lost only in in_progress).
+- `board/workflows/requests.py` - requests (inbox): `create` (question, repo, criteria_change), `insert` (verification), `resolve` (decisions, human-only and verbatim rules, approval effects), `escalate`, `withdraw_all`, `list_requests`, `retire_start_approval` (startup cleanup of old approval rows).
 - `board/workflows/models.py` - `WorkflowCreate`, `WorkflowPatch`, `Transition`, `LeadIn`, `CriteriaPut`, `Claim`, `Review`, `RepoPatch`, `RepoMerged`, `RequestCreate`, `Resolve`, `Request`, `Criterion`, `Risk`, `WorkflowSummary`, `Workflow`.
 - `board/workflows/api.py` - routes `/workflows*` (incl. criteria, lead, heartbeat, repos, tasks and requests under a workflow), `/requests*`.
 
@@ -104,7 +104,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `tests/events/test_events.py` - tool events from hooks, target cut, validation, workflow event paging, retention purge.
 - `tests/projects/test_projects.py` - project CRUD with repos, validation, keys, workflow counts, inbox.
 - `tests/tasks/test_tasks.py` - task create/order/insert, planned vs added, edits with reasons, one in progress, done note, cancel, block with request escalation.
-- `tests/workflows/test_workflows.py` - workflow create/list/patch, depends cycles, submit/approve/reject, start, hold/resume, verification, abandon, criteria claim/review (reviewer seen), caps, awaiting_human, lead heartbeat and hook session binding, repo branch/merge records, risks.
+- `tests/workflows/test_workflows.py` - workflow create/list/patch, depends cycles, start without approval, hold/resume, verification, abandon, criteria claim/review (reviewer seen), caps, awaiting_human, lead heartbeat and hook session binding, repo branch/merge records, risks.
 - `tests/workflows/test_start_approval_cleanup.py` - startup cleanup of old `awaiting_approval` / `interpretation` rows (draft, withdrawn, idempotent).
 - `tests/workflows/test_requests.py` - questions, inbox listing, repo requests, criteria changes (human-only, applied), withdraw, events.
 - `tests/scripts/test_backup_db.py` - backup of a live WAL DB opens with all tables and boots the board; replace, error exits.

@@ -53,7 +53,7 @@ api_tokens      (+ kind 'human' | 'agent')
 
 ### 4.1 상태
 
-`draft` 초안, `awaiting_approval` 승인 대기, `in_progress` 진행 중, `awaiting_human` 사람 대기, `awaiting_verification` 검증 대기, `done` 완료, `on_hold` 보류, `abandoned` 중단.
+`draft` 초안, `in_progress` 진행 중, `awaiting_human` 사람 대기, `awaiting_verification` 검증 대기, `done` 완료, `on_hold` 보류, `abandoned` 중단.
 
 "활성" = `in_progress`, `awaiting_human`, `awaiting_verification`. 동시 실행 상한(4.3)은 활성 Workflow를 센다.
 
@@ -61,23 +61,21 @@ api_tokens      (+ kind 'human' | 'agent')
 
 | action | 전환 | 조건 |
 |---|---|---|
-| `submit` | draft → awaiting_approval | 종료 기준 3~7개. `interpretation` 요청(막음)을 만든다 |
-| `start` | draft → in_progress | `small`인 Workflow만. 기준 3~7개, 선행 완료, 상한 |
-| `hold` | draft·awaiting_approval·활성(검증 대기 제외) → on_hold | `reason` 필수. `held_from`에 이전 상태 |
+| `start` | draft → in_progress | 사람의 승인 없이 시작한다(`small`과 무관). 기준 3~7개, 선행 완료, 상한 |
+| `hold` | draft·활성(검증 대기 제외) → on_hold | `reason` 필수. `held_from`에 이전 상태 |
 | `resume` | on_hold → `held_from` | 활성으로 돌아가면 선행 완료와 상한 확인 |
 | `submit_verification` | in_progress → awaiting_verification | 모든 기준 `met`, 대기·진행·막힘 Task 없음, 열린 막는 요청 없음, `evidence`(통합 리뷰 결과)와 `reviewer`(통합 리뷰어의 agent id) 필수. 마지막 기준 승인 뒤에 `reviewer/<id>` 도구 호출이 기록되어 있어야 한다(5절, 없으면 422 `REVIEWER_NOT_SEEN`). `verification` 요청(막음, `payload = {integration_review, reviewer}`)을 만든다 |
 | `abandon` | 완료·중단이 아닌 모든 상태 → abandoned | `reason` 필수. **사람 전용** |
 
 자동 전환 (서버가 함):
 - in_progress에서 막는 요청이 열리면 → awaiting_human. 마지막 막는 요청이 닫히면 → in_progress.
-- `interpretation` 승인 → in_progress (상한에 걸리면 on_hold, `held_from` = in_progress, `hold_reason` = 상한). 거절 → draft (답이 피드백).
 - `verification` 승인 → done. 거절 → in_progress.
 
 ### 4.3 동시 실행 상한
 
 - 활성 Workflow ≤ `MAO_MAX_ACTIVE_WORKFLOWS`(기본 3).
 - 같은 저장소(`workflow_repos.repo`, 같은 Project)를 가진 활성 Workflow ≤ `MAO_MAX_ACTIVE_PER_REPO`(기본 1).
-- 넘으면 409 `CAPACITY` (예외: interpretation 승인은 on_hold로 보냄).
+- 넘으면 409 `CAPACITY`.
 
 ### 4.4 필드 수정 `PATCH /workflows/{id}`
 
@@ -112,7 +110,7 @@ api_tokens      (+ kind 'human' | 'agent')
 ## 5. 종료 기준
 
 - 상태: `unmet`, `in_review`, `met`, `removed`. 응답에 열린 기준 변경 요청이 가리키는 기준은 `discussing: true`.
-- `PUT /workflows/{id}/criteria {criteria: [text, ...]}`: draft·awaiting_approval에서만, 전체 교체(번호 1부터).
+- `PUT /workflows/{id}/criteria {criteria: [text, ...]}`: draft에서만, 전체 교체(번호 1부터).
 - `POST /workflows/{id}/criteria/{n}/claim {evidence}`: in_progress, `unmet` → `in_review`.
 - `POST /workflows/{id}/criteria/{n}/review {verdict: approve|reject, notes?, reviewer}`: `in_review` → `met` 또는 `unmet`(`rejected_count` + 1, notes 필수). 리뷰어는 리드가 띄운 서브에이전트라 같은 토큰을 쓰므로, `reviewer`(Agent 도구가 리드에게 돌려준 그 서브에이전트의 agent id, `reviewer/` 접두는 있어도 된다)로 구분한다. 서버는 그 기준의 마지막 claim 뒤에 이 Workflow의 hook이 `meta.agent_id = "reviewer/<id>"`인 `tool` Event를 기록했는지 확인하고, 없으면 422 `REVIEWER_NOT_SEEN`. 기준의 `reviewed_by`와 Event `meta.reviewer`에 남는다. 리드가 다른 id를 대는 것까지 막지는 못하지만, 실제로 돌았던 리뷰어 서브에이전트만 댈 수 있다.
 - 시작 뒤 변경은 `criteria_change` 요청으로만 (6절).
@@ -121,7 +119,6 @@ api_tokens      (+ kind 'human' | 'agent')
 
 | kind | 만드는 곳 | 막음 | 해결 권한 |
 |---|---|---|---|
-| `interpretation` | `submit` 전환 | 항상 | 위임 가능 (원문 필수) |
 | `question` | `POST /workflows/{id}/requests` | `blocking`으로 선택 | 위임 가능 (원문 필수) |
 | `repo` | 같은 곳, `payload.repo = {name, path?, default_branch?}` | 항상 아님 | 위임 가능 (원문 필수) |
 | `criteria_change` | 같은 곳, `payload.changes = [{num?, text?}]` (num 없음 = 추가, text 없음 = 제거) | 항상 | **사람 전용** |
@@ -181,3 +178,10 @@ api_tokens      (+ kind 'human' | 'agent')
 6. `api_tokens`에 `kind` 열 추가 (기존 토큰은 `agent`).
 
 user_version 0(TK- ID 시절)의 DB는 이전 서버 버전으로 먼저 올려야 한다 (시작 시 RuntimeError).
+
+### 11.1 시작 승인 제거 뒤 정리
+
+시작 승인(`submit` → `awaiting_approval` → `interpretation` 요청)은 없앴다. 서버는 시작할 때마다(스키마 버전은 그대로, 여러 번 해도 같다) 남은 항목을 고치고 `actor = system` Event를 남긴다.
+
+- 상태 `awaiting_approval` → `draft`. `held_from = awaiting_approval` → `draft`.
+- 열린 `interpretation` 요청 → `withdrawn`. 이미 결정된 요청과 Event는 이력으로 남는다.
