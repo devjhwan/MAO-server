@@ -79,9 +79,8 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 ## docs/design/ (Korean design notes)
 
 - `docs/design/workflow-model.md` - workflow data model and API (redesign phase 1): schema v2, states and transitions, criteria, requests, tasks, events, tokens, v1 -> v2 migration.
-- `docs/design/deploy.md` - cloud deploy design (Q1 answered: Render): SQLite disk + Litestream, in-server bearer tokens (scopes, /auth API), CORS, TLS, secrets, CI/CD, local data move, steps.
-- `docs/design/statuses.md` - superseded proposal (user-defined task statuses), removed in schema v2.
-- `docs/design/task-ids.md` - design of per-project task IDs `<KEY>-<n>`, inbox project, TK- migration (still the task ID scheme).
+- `docs/design/deploy.md` - current cloud deploy spec (Render): SQLite disk + Litestream, in-server bearer tokens (scopes, /auth API), CORS, TLS, secrets, CI/CD, local data move, decisions Q1-Q5.
+- `docs/design/task-ids.md` - current task ID rules: project `key`, per-key `<KEY>-<n>` numbering, inbox, ID resolution and old-ID aliases.
 
 ## scripts/
 
