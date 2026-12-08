@@ -166,18 +166,9 @@ api_tokens      (+ kind 'human' | 'agent')
 - `/auth/whoami`에 `kind`.
 - 대시보드용 토큰은 `kind = human`으로 새로 만든다.
 
-## 11. 기존 DB 이전 (user_version 1 → 2)
+## 11. 서버 시작 때의 DB
 
-시작할 때 한 트랜잭션으로 한다. 실패하면 DB는 그대로다.
-
-1. 옛 테이블을 `v1_` 접두로 이름만 바꿔 남긴다: `tasks`, `task_depends`, `task_events`, `projects`, `statuses`, `transitions`.
-2. 새 스키마를 만든다.
-3. Project 복사. `repo_path`가 있으면 저장소 하나(`name` = 경로 마지막 폴더의 slug)로 옮긴다.
-4. Task가 있는 Project마다 legacy Workflow `<KEY>-W1`(상태 `done`, `legacy = 1`, 제목 "Legacy tasks")을 만들고 Task를 옮긴다. 옛 상태의 kind가 `done`이면 `done`, 아니면 `cancelled`(이유 "legacy: was <상태>"). `title` = 옛 `goal`, `inputs` = 옛 `input_files`, 나머지 옛 필드는 `legacy` JSON.
-5. `v1_task_events`를 `events`(`subject = task`)로 id를 유지해 복사.
-6. `api_tokens`에 `kind` 열 추가 (기존 토큰은 `agent`).
-
-user_version 0(TK- ID 시절)의 DB는 이전 서버 버전으로 먼저 올려야 한다 (시작 시 RuntimeError).
+태스크 보드(`user_version` 1 이하) DB는 아무것도 쓰지 않고 `RuntimeError`로 거절한다. v1 → 2 이전 코드는 없다. 이전을 마친 DB의 legacy Workflow(`legacy = 1`, 읽기 전용), Task의 `legacy` JSON, 옛 ID 별칭은 그대로 읽는다.
 
 ### 11.1 시작 승인 제거 뒤 정리
 

@@ -5,7 +5,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 
 ## Root
 
-- `README.md` - Korean user doc: run, auth (scopes, token kinds), CORS, v1 -> v2 migration and upgrade, tests, code layout, API compatibility, cloud deploy (Litestream/R2, Render setup and secrets, CI, local data move), API tables (projects, workflows, tasks, requests, events, tokens), error format.
+- `README.md` - Korean user doc: run, auth (scopes, token kinds), CORS, DB schema version, tests, code layout, API compatibility, cloud deploy (Litestream/R2, Render setup and secrets, CI, local data move), API tables (projects, workflows, tasks, requests, events, tokens), error format.
 - `pyproject.toml` - package `mao-server` 0.3.0 (fastapi, uvicorn; dev: pytest, httpx; packages found by `board*` include), `mao-server` script, pytest `pythonpath = tests`.
 - `render.yaml` - Render Blueprint: one Docker web service (starter, frankfurt, main, `autoDeployTrigger: checksPass`), 1 GB disk at `/data`, `/health` check, `MAO_AUTH=on`, `MAO_DB_PATH`, secrets `sync: false`.
 - `Dockerfile` - python:3.13-slim image with `board/`, `deploy/` and a pinned Litestream binary, `/data` volume, healthcheck on `/health`, no `USER` (starts as root), entrypoint `deploy/entrypoint.sh`.
@@ -77,7 +77,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 
 ## docs/design/ (Korean design notes)
 
-- `docs/design/workflow-model.md` - workflow data model and API (redesign phase 1): schema v2, states and transitions, criteria, requests, tasks, events, tokens, v1 -> v2 migration.
+- `docs/design/workflow-model.md` - workflow data model and API (redesign phase 1): schema v2, states and transitions, criteria, requests, tasks, events, tokens, DB checks at startup.
 - `docs/design/deploy.md` - current cloud deploy spec (Render): SQLite disk + Litestream, in-server bearer tokens (scopes, /auth API), CORS, TLS, secrets, CI/CD, local data move, decisions Q1-Q5.
 - `docs/design/task-ids.md` - current task ID rules: project `key`, per-key `<KEY>-<n>` numbering, inbox, ID resolution and old-ID aliases.
 

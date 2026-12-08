@@ -24,7 +24,7 @@ docker compose down -v           # 데이터(볼륨)까지 삭제
 - DB는 named volume `mao-data`(컨테이너 `/data/mao.db`)에 저장되어 재시작·재빌드 후에도 유지된다.
 
 환경 변수: `MAO_DB_PATH`(기본: MAO-server 폴더의 부모 폴더의 `data/mao.db`, 컨테이너에서는 `/data/mao.db`), `MAO_HOST`, `MAO_PORT`, `MAO_AUTH`(기본 `off`, `on`/`off` 외 값이면 기동 실패), `MAO_ADMIN_TOKEN`(부트스트랩 admin 토큰, DB에 저장 안 함, 32자 이상; 빈 값은 없음과 같다), `MAO_CORS_ORIGINS`(기본 빈 값, 아래 "CORS"), `MAO_MAX_ACTIVE_WORKFLOWS`(기본 3), `MAO_MAX_ACTIVE_PER_REPO`(기본 1), `MAO_STALE_SECONDS`(기본 3600), `MAO_LEAD_LOST_SECONDS`(기본 300), `MAO_TOOL_EVENT_RETENTION_DAYS`(기본 30), `MAO_SWEEP_SECONDS`(정리 작업 주기, 기본 3600). 이미지 진입점만 읽는 `LITESTREAM_*`는 아래 "클라우드 배포".
-DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 시작할 때 옛 DB를 지금 형식으로 맞춘다(아래 "마이그레이션과 업그레이드").
+DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 태스크 보드(v1) DB는 열지 않는다(아래 "DB 스키마").
 
 ### 인증
 
@@ -49,20 +49,9 @@ DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 시작할 때 옛 D
 - 인증 미들웨어 바깥에 있어서 preflight(`OPTIONS`)는 토큰 없이 답하고, 401/403 응답에도 CORS 헤더가 붙는다.
 - `*`가 들어 있으면 기동 실패: `RuntimeError("MAO_CORS_ORIGINS must list exact origins, not *")`.
 
-### 마이그레이션과 업그레이드
+### DB 스키마
 
-`PRAGMA user_version`으로 스키마 번호를 매긴다. 새 DB는 바로 `2`로 만든다. 서버는 시작할 때 `board/core/migrations.py`로 옛 DB를 올린 뒤 예약 프로젝트 `inbox`를 보장한다.
-
-`1 -> 2` (태스크 보드 → Workflow, 한 번만, 명세 `docs/design/workflow-model.md` 11):
-
-- 옛 테이블(`tasks`, `task_depends`, `task_events`, `projects`, `statuses`, `transitions`)은 지우지 않고 `v1_` 접두로 이름만 바꿔 남긴다.
-- 프로젝트를 새 테이블로 옮기고, `repo_path`가 있으면 저장소 하나(`name` = 경로 마지막 폴더의 slug)로 옮긴다.
-- 태스크가 있는 프로젝트마다 완료 상태의 legacy Workflow `<KEY>-W1`("Legacy tasks")을 만들고 태스크를 넣는다. 옛 상태의 kind가 `done`이면 `done`, 아니면 `cancelled`(이유 `legacy: was <상태>`). `goal` → `title`, `input_files` → `inputs`, 나머지 옛 필드는 Task의 `legacy` JSON에 남는다. 태스크 ID와 별칭(`former_ids`)은 그대로다.
-- 옛 이력은 id를 유지한 채 `events`(`subject = task`)로 복사한다. `api_tokens`에 `kind` 열(기존 토큰은 `agent`)을 더한다.
-- 하나의 쓰기 트랜잭션이다. 실패하면 전부 롤백되고 서버가 시작하지 않는다(DB는 옛 상태 그대로).
-- `user_version 0`(TK- ID 시절)의 DB는 이전 서버 릴리스로 먼저 열어 1로 올려야 한다(시작 시 `RuntimeError`).
-
-업그레이드 절차: 진행 중 작업을 멈추고, 서버를 멈추고 DB를 복사해 둔 뒤(`scripts/backup_db.py`) 새 서버를 띄운다. 로그의 `workflow migration: ...` 줄을 확인한다. 대시보드용 `human` 토큰을 새로 발급한다. MCP 래퍼와 대시보드는 새 API를 쓰는 버전으로 바꾼다.
+`PRAGMA user_version`으로 스키마 번호를 매긴다. 새 DB는 `2`로 만든다. 태스크 보드(`user_version` 1 이하) DB로 시작하면 파일을 바꾸지 않고 `RuntimeError`로 멈춘다. 이 서버는 그 DB를 올리지 않으므로 이전 서버 릴리스로 먼저 올린다.
 
 ### 테스트
 
@@ -94,7 +83,6 @@ board/                 도메인별 패키지 (각각 api.py: HTTP 라우트, mo
   core/                공용 기반
     config.py          포트·경로·인증 설정·필드 제한값·동시 실행 상한·위험 신호 기준
     db.py              SQLite 스키마 (user_version 2), 트랜잭션
-    migrations.py      시작 시 마이그레이션 (태스크 보드 v1 -> Workflow v2)
     errors.py, fields.py, models.py, clock.py, helpers.py, deps.py
   events/              활동 기록 (record, 목록, hooks의 도구 호출, 보관 기한 정리)
   projects/            프로젝트, 저장소 목록, 목표·전략·피드백, 예약 프로젝트 inbox
@@ -109,7 +97,6 @@ board/                 도메인별 패키지 (각각 api.py: HTTP 라우트, mo
 tests/                 pytest, 도메인별 폴더 (auth/, core/, events/, projects/, tasks/, workflows/)
   helpers.py           공용 HTTP 헬퍼
   board_fixtures.py    fixture (client, server_url, clock)
-  core/v1_schema.sql   마이그레이션 테스트용 옛 스키마
 scripts/
   test_changed.py      바뀐 도메인의 테스트만 실행
   backup_db.py         실행 중에도 안전한 SQLite 복사본 (sqlite3 backup API)
@@ -174,7 +161,7 @@ Litestream은 `Dockerfile`에서 버전을 고정한다(`litestream/litestream:0
 1. R2 버킷과 API 토큰(해당 버킷 Object Read & Write)을 만든다(위 "이미지와 Litestream 복제").
 2. 로컬 보드를 옮겨 오려면 서비스를 만들기 전에 아래 "로컬 보드 데이터 옮기기"를 한다(빈 디스크일 때만 복제본을 되살리기 때문).
 3. Render 대시보드: New -> Blueprint -> GitHub 저장소 `devjhwan/MAO-server` 연결. Render가 `render.yaml`을 읽고 `sync: false` 비밀 값을 묻는다(아래 표). 값은 Render에만 둔다.
-4. 생성(Apply)하면 첫 빌드·배포가 된다. 확인: `curl https://<서비스>.onrender.com/health` -> `{"status":"ok"}`. 로그에 Litestream restore/replicate와 마이그레이션·시드 결과가 보인다.
+4. 생성(Apply)하면 첫 빌드·배포가 된다. 확인: `curl https://<서비스>.onrender.com/health` -> `{"status":"ok"}`. 로그에 Litestream restore/replicate가 보인다.
 5. 에이전트 팀·디스패처의 `MAO_URL`을 그 주소로, 대시보드 출처를 `MAO_CORS_ORIGINS`에 넣는다.
 
 Render 비밀(`render.yaml`의 `sync: false`, Render 대시보드 Environment에서 입력·변경):
@@ -222,7 +209,7 @@ Render 비밀(`render.yaml`의 `sync: false`, Render 대시보드 Environment에
    ```
    (`-e 이름`만 쓰면 현재 셸의 `$env:LITESTREAM_...` 값을 넘긴다. `-u 0`은 필요 없다: 진입점이 `/data`를 `mao` 소유로 바꾼 뒤 `mao`로 실행한다.) 로그에 snapshot을 썼다는 줄이 나오면 Ctrl+C. 확인: 같은 `docker run`에서 마지막 줄을 `mao-server litestream snapshots -config /app/deploy/litestream.yml /data/mao.db`로 바꿔 snapshot이 보이면 된다.
 4. 그다음 Render 서비스를 만든다(위 "Render" 3번, 같은 `LITESTREAM_REPLICA_URL`). 이미 빈 DB로 띄웠다면 디스크에 `mao.db`가 있어 되살리지 않는다: 3번을 새 경로(`LITESTREAM_REPLICA_URL`)로 하고, Render Shell에서 `rm -f /data/mao.db /data/mao.db-wal /data/mao.db-shm && rm -rf /data/.mao.db-litestream` 한 뒤 서비스 env의 `LITESTREAM_REPLICA_URL`을 새 경로로 바꿔 재배포한다(옛 경로 객체는 지운다).
-5. `MAO_AUTH=on`, `MAO_ADMIN_TOKEN`으로 기동하고 로그에서 마이그레이션 결과를 확인한 뒤 `GET /workflows?include_legacy=true`가 로컬과 같은지 비교한다.
+5. `MAO_AUTH=on`, `MAO_ADMIN_TOKEN`으로 기동한 뒤 `GET /workflows?include_legacy=true`가 로컬과 같은지 비교한다.
 6. 토큰 발급: 에이전트 세션마다 write(`kind: agent`), 대시보드 사용자마다 write(`kind: human`, 승인 버튼용).
 7. 로컬 compose는 지우지 않고 멈춰 둔다(되돌릴 곳).
 

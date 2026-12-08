@@ -109,7 +109,7 @@
 1. 진행 중 작업을 끝내거나 멈추고 에이전트 세션(MCP)을 닫는다.
 2. `docker compose stop` 후 `scripts/backup_db.py`로 볼륨에서 DB를 꺼낸다.
 3. Render 서비스를 만들기 전에 로컬에서 이미지로 `litestream replicate`를 돌려 `mao.db`를 R2 복제본으로 올린다. 빈 디스크로 처음 뜰 때 진입점이 그것을 `/data/mao.db`로 내려받는다(Render 디스크에 직접 파일을 복사하지 않는다).
-4. `MAO_AUTH=on`, `MAO_ADMIN_TOKEN`으로 기동하고 로그에서 마이그레이션 결과를 확인한 뒤 `GET /workflows?include_legacy=true`가 로컬과 같은지 비교한다.
+4. `MAO_AUTH=on`, `MAO_ADMIN_TOKEN`으로 기동한 뒤 `GET /workflows?include_legacy=true`가 로컬과 같은지 비교한다.
 5. 토큰 발급: 에이전트에는 write(`kind: agent`), 대시보드 사용자에는 write(`kind: human`, 승인 버튼용).
 6. 프로젝트 저장소 경로(`repos[].path`)는 바꾸지 않는다. 에이전트 팀이 로컬에서 돈다(Q5).
 7. 로컬 compose는 지우지 않고 멈춰 둔다(되돌릴 곳).
