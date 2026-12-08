@@ -45,7 +45,7 @@
 
 `board/auth/` 패키지의 HTTP 미들웨어(`@app.middleware("http")` 방식; 동기 엔드포인트까지 contextvar가 전달됨을 확인함). 순서: 경로가 공개면 통과 -> `Authorization: Bearer <t>` 파싱 -> 토큰 조회 -> 필요 범위 비교.
 
-- 공개: `GET /health`, `/docs`, `/redoc`, `/openapi.json`(Q4), `OPTIONS`(CORS preflight).
+- 공개: `GET /health`, `/docs`, `/docs/oauth2-redirect`, `/redoc`, `/openapi.json`(Q4), `OPTIONS`(CORS preflight).
 - 필요 범위: `/auth/tokens*` 전부 `admin`; `GET /auth/whoami` `read`; 그 밖 `GET`/`HEAD` `read`, `POST`/`PATCH`/`PUT`/`DELETE` `write`.
 - 실패 응답(공통 에러 형식, 헤더 `WWW-Authenticate: Bearer`):
   - 헤더 없음·형식 틀림: 401 `{"error": {"code": "UNAUTHORIZED", "message": "missing bearer token"}}`

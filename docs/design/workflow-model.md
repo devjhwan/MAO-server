@@ -1,10 +1,10 @@
-# Workflow 데이터 모델과 API (재설계 1단계)
+# Workflow 데이터 모델과 API
 
-상태: 구현 중. 상위 설계는 Multi-Agent-Orchestration `docs/design/workflow.md`(이하 "상위 설계")이고, 이 문서는 그 6절 1단계를 서버에 옮기는 명세다. 결정 사항(ID 형식, 상태 정의 기능 제거)은 상위 설계 7절 1·2번의 답이다.
+상태: 구현됨. 상위 설계는 Multi-Agent-Orchestration `docs/design/workflow.md`(이하 "상위 설계")이고, 이 문서는 그 6절 1단계(서버)의 명세다. 결정 사항(ID 형식, 상태 정의 기능 제거)은 상위 설계 7절 1·2번의 답이다.
 
-## 1. 바뀌는 것 한눈에
+## 1. 태스크 보드(v1)에서 바뀐 것
 
-| 지금 | 바뀐 뒤 |
+| 이전 (v1, 없어짐) | 현재 |
 |---|---|
 | Project = 저장소 하나 (`repo_path`, `setup`, `test_command`) | Project에 저장소 여러 개 (`repos`), 목표·전략·피드백 |
 | Task가 보드의 최상위 단위, `depends` 그래프, 역할 큐(`claim-next`), Task lease | Workflow 아래의 순차 체크리스트. 의존은 Workflow 사이에만 |
@@ -13,12 +13,12 @@
 | `task_events` | `events` (Workflow, Task, 종료 기준, 요청, 리드 세션, 도구 호출) |
 | 토큰 scope만 | scope + 주체 종류(`human` / `agent`) |
 
-삭제되는 API: `GET /board`, `POST /tasks/claim-next`, `POST /tasks/{id}/status`, `POST /tasks/{id}/heartbeat`, `DELETE /tasks/{id}`, `/statuses*`, `/transitions*`. MCP 래퍼와 대시보드는 2·3단계에서 새 API로 옮긴다.
+삭제된 API: `GET /board`, `POST /tasks/claim-next`, `POST /tasks/{id}/status`, `POST /tasks/{id}/heartbeat`, `DELETE /tasks/{id}`, `/statuses*`, `/transitions*`.
 
 ## 2. ID
 
 - Workflow: `<KEY>-W<n>` (예 `MAO-W3`). 키별 카운터 `counters('wf:<KEY>')`. 대소문자 무시.
-- Task: 지금처럼 `<KEY>-<n>`, 키별 카운터 `counters('key:<KEY>')`를 그대로 이어 쓴다. 옛 ID 별칭(`task_aliases`)도 유지.
+- Task: `<KEY>-<n>`(`docs/design/task-ids.md`), 키별 카운터 `counters('key:<KEY>')`를 v1에서 이어 쓴다. 옛 ID 별칭(`task_aliases`)도 유지.
 - 요청: 정수 id. 화면에는 `R-<id>`.
 
 ## 3. 스키마 (user_version 2)
