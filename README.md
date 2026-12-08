@@ -96,7 +96,7 @@ claude mcp add --transport http mao http://127.0.0.1:8000/mcp --header "Authoriz
 `MAO_GITHUB_WEBHOOK_SECRET`을 넣고 `MAO_ROUTINE_TOKEN_<프로젝트>`를 추가합니다. GitHub 저장소의 webhook은
 `https://<주소>/webhooks/github`, `application/json`, 이벤트는 Pull requests와 Check runs입니다.
 
-DB를 Cloudflare R2에 백업하려면 `MAO_JOBS_REPLICA_URL`, `LITESTREAM_ENDPOINT`,
+DB를 Cloudflare R2에 백업하려면 `LITESTREAM_REPLICA_URL`, `LITESTREAM_ENDPOINT`,
 `LITESTREAM_ACCESS_KEY_ID`, `LITESTREAM_SECRET_ACCESS_KEY`도 넣습니다. 수동 백업은
 `python scripts/backup_db.py SRC DST`입니다.
 

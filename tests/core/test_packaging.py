@@ -55,7 +55,7 @@ def test_dockerfile_pins_litestream_and_uses_the_entrypoint():
 def test_entrypoint_runs_the_board_with_or_without_litestream():
     script = ENTRYPOINT.read_text(encoding="utf-8")
     assert script.startswith("#!/bin/sh\n") and "\r" not in script
-    assert 'if [ -z "${MAO_JOBS_REPLICA_URL:-}" ]; then\n    exec $as_mao python -m board\nfi' in script
+    assert 'if [ -z "${LITESTREAM_REPLICA_URL:-}" ]; then\n    exec $as_mao python -m board\nfi' in script
     assert "$as_mao litestream restore -config \"$config\" -if-db-not-exists -if-replica-exists \"$MAO_JOBS_DB_PATH\"" in script
     assert 'exec $as_mao litestream replicate -config "$config" -exec "python -m board"' in script
     assert "config=/app/deploy/litestream.yml" in script
@@ -65,7 +65,7 @@ def test_litestream_config_reads_everything_from_env():
     text = LITESTREAM_YML.read_text(encoding="utf-8")
     body = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     assert "path: ${MAO_JOBS_DB_PATH}" in body
-    assert "url: ${MAO_JOBS_REPLICA_URL}" in body
+    assert "url: ${LITESTREAM_REPLICA_URL}" in body
     assert "endpoint: ${LITESTREAM_ENDPOINT}" in body
     # No secrets in files: Litestream reads the keys from its own env vars.
     assert "access-key-id" not in body and "secret-access-key" not in body
@@ -120,12 +120,12 @@ def _run_entrypoint(tmp_path, env_extra, *args, uid=1000, data_root=None):
 @pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
 def test_entrypoint_without_replica_url_runs_the_board(tmp_path):
     assert _run_entrypoint(tmp_path, {}) == ["python -m board"]
-    assert _run_entrypoint(tmp_path / "x", {"MAO_JOBS_REPLICA_URL": ""}) == ["python -m board"]
+    assert _run_entrypoint(tmp_path / "x", {"LITESTREAM_REPLICA_URL": ""}) == ["python -m board"]
 
 
 @pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
 def test_entrypoint_with_replica_url_restores_then_replicates(tmp_path):
-    calls = _run_entrypoint(tmp_path, {"MAO_JOBS_REPLICA_URL": "s3://bucket/mao.db"})
+    calls = _run_entrypoint(tmp_path, {"LITESTREAM_REPLICA_URL": "s3://bucket/mao.db"})
     assert calls == [
         "litestream restore -config /app/deploy/litestream.yml -if-db-not-exists -if-replica-exists /data/jobs.db",
         "litestream replicate -config /app/deploy/litestream.yml -exec python -m board",
@@ -134,7 +134,7 @@ def test_entrypoint_with_replica_url_restores_then_replicates(tmp_path):
 
 @pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
 def test_entrypoint_runs_given_arguments_instead(tmp_path):
-    assert _run_entrypoint(tmp_path, {"MAO_JOBS_REPLICA_URL": "s3://b/p"}, "python", "-V") == ["python -V"]
+    assert _run_entrypoint(tmp_path, {"LITESTREAM_REPLICA_URL": "s3://b/p"}, "python", "-V") == ["python -V"]
 
 
 DROP = "setpriv --reuid=mao --regid=mao --init-groups --"
@@ -186,7 +186,7 @@ def test_entrypoint_as_root_chowns_the_data_dir_then_drops_to_mao(tmp_path):
     chown = _chown(root)
     assert calls == [chown, DROP + " python -m board", "python -m board"]
 
-    env = {"MAO_JOBS_DB_PATH": db, "MAO_JOBS_REPLICA_URL": "s3://b/p"}
+    env = {"MAO_JOBS_DB_PATH": db, "LITESTREAM_REPLICA_URL": "s3://b/p"}
     calls = _run_entrypoint(tmp_path / "r", env, uid=0, data_root=root)
     assert calls == [
         chown,
@@ -337,7 +337,7 @@ def test_entrypoint_refuses_dotdot_and_creates_nothing(tmp_path, volume_exists):
 
 @pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
 def test_entrypoint_as_non_root_neither_chowns_nor_drops(tmp_path):
-    calls = _run_entrypoint(tmp_path, {"MAO_JOBS_REPLICA_URL": "s3://b/p"}, uid=1000)
+    calls = _run_entrypoint(tmp_path, {"LITESTREAM_REPLICA_URL": "s3://b/p"}, uid=1000)
     assert not any(c.startswith(("find", "setpriv")) for c in calls)
 
 

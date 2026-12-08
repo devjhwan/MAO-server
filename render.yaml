@@ -1,6 +1,6 @@
 # Render Blueprint (README "Render").
 # One paid web service built from ./Dockerfile, with a 1 GB persistent disk at /data
-# (SQLite; Litestream streams it to Cloudflare R2 when MAO_JOBS_REPLICA_URL is set).
+# (SQLite; Litestream streams it to Cloudflare R2 when LITESTREAM_REPLICA_URL is set).
 # A service with a disk runs as exactly one instance and is stopped before the new
 # deploy starts, so two servers never share the DB.
 # Secrets are sync: false: Render asks for them in the dashboard; never put values here.
@@ -32,7 +32,7 @@ services:
         sync: false
       - key: MAO_GITHUB_WEBHOOK_SECRET
         sync: false
-      - key: MAO_JOBS_REPLICA_URL
+      - key: LITESTREAM_REPLICA_URL
         sync: false
       - key: LITESTREAM_ENDPOINT
         sync: false
