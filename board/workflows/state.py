@@ -113,7 +113,7 @@ def check_can_activate(conn: sqlite3.Connection, wf: dict[str, Any]) -> None:
 def open_blocking(conn: sqlite3.Connection, workflow_id: str) -> int:
     return conn.execute(
         "SELECT COUNT(*) FROM requests WHERE workflow_id = ? AND state = 'open' AND blocking = 1"
-        " AND kind NOT IN ('interpretation', 'verification')", (workflow_id,),
+        " AND kind != 'verification'", (workflow_id,),
     ).fetchone()[0]
 
 

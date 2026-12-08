@@ -18,8 +18,8 @@ def transition(client, wf_id, action, **extra):
 
 
 def running_wf(client, **fields):
-    """A small workflow with three criteria, started (in_progress)."""
-    wf = make_wf(client, small=True, criteria=CRITERIA, **fields)
+    """A workflow with three criteria, started (in_progress)."""
+    wf = make_wf(client, criteria=CRITERIA, **fields)
     r = transition(client, wf["id"], "start")
     assert r.status_code == 200, r.text
     return r.json()

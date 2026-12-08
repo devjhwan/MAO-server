@@ -13,11 +13,10 @@ from board.projects.service import add_repo
 from board.workflows import state
 from board.workflows.models import RequestCreate, Resolve
 
-DELEGABLE = ("interpretation", "question", "repo")  # the top session may resolve them with the human's words
+DELEGABLE = ("question", "repo")  # the top session may resolve them with the human's words
 HUMAN_ONLY = ("criteria_change", "verification")
 WITHDRAWABLE = ("question", "repo", "criteria_change")
 DECISIONS = {
-    "interpretation": ("approve", "reject"),
     "question": ("answer",),
     "repo": ("approve", "reject"),
     "criteria_change": ("approve", "reject"),
@@ -157,15 +156,7 @@ def _apply_criteria_changes(conn: sqlite3.Connection, wf: dict[str, Any], change
 
 def _approve(conn: sqlite3.Connection, wf: dict[str, Any], req: dict[str, Any], actor: str | None) -> None:
     kind = req["kind"]
-    if kind == "interpretation":
-        try:
-            state.check_can_activate(conn, wf)
-        except ApiError as e:
-            state.set_state(conn, wf, "on_hold", actor, meta={"by_request": req["id"]},
-                            held_from="in_progress", hold_reason=e.message[:300])
-        else:
-            state.set_state(conn, wf, "in_progress", actor, meta={"by_request": req["id"]})
-    elif kind == "repo":
+    if kind == "repo":
         repo = req["payload"]["repo"]
         if wf["state"] in state.ACTIVE:
             state.check_capacity(conn, wf, [repo["name"]])
@@ -181,9 +172,7 @@ def _approve(conn: sqlite3.Connection, wf: dict[str, Any], req: dict[str, Any], 
 
 
 def _reject(conn: sqlite3.Connection, wf: dict[str, Any], req: dict[str, Any], actor: str | None) -> None:
-    if req["kind"] == "interpretation":
-        state.set_state(conn, wf, "draft", actor, meta={"by_request": req["id"]})
-    elif req["kind"] == "verification":
+    if req["kind"] == "verification":
         state.set_state(conn, wf, "in_progress", actor, meta={"by_request": req["id"]})
 
 
@@ -205,7 +194,7 @@ def resolve(conn: sqlite3.Connection, request_id: int, body: Resolve, actor: str
             raise ApiError(422, "VERBATIM_REQUIRED", "resolving for the human needs their words in `verbatim`", field="verbatim")
         if decision == "answer" and not body.answer:
             raise ApiError(422, "ANSWER_REQUIRED", "an answer needs `answer`", field="answer")
-        if decision == "reject" and kind in ("interpretation", "verification") and not body.answer:
+        if decision == "reject" and kind == "verification" and not body.answer:
             raise ApiError(422, "ANSWER_REQUIRED", "say why in `answer` so the work can be fixed", field="answer")
         if decision == "approve":
             _approve(conn, wf, req, actor)

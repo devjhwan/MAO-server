@@ -239,22 +239,13 @@ def transition(conn: sqlite3.Connection, workflow_id: str, body: Transition, act
         if not body.reason:
             raise ApiError(422, "REASON_REQUIRED", f"{a} needs a reason", field="reason")
 
-    if a == "submit":
+    if a == "start":
         need("draft")
-        state.check_criteria_count(state.criteria_count(conn, wf["id"]))
-        wf = state.set_state(conn, wf, "awaiting_approval", actor)
-        requests.insert(conn, wf, "interpretation", True,
-                        {"intent": wf["intent"], "interpretation": wf["interpretation"], "goal": wf["goal"],
-                         "criteria": [c["text"] for c in _criteria(conn, wf["id"]) if c["state"] != "removed"]}, actor)
-    elif a == "start":
-        need("draft")
-        if not wf["small"]:
-            raise ApiError(409, "APPROVAL_REQUIRED", "only small workflows start without approval: use submit")
         state.check_criteria_count(state.criteria_count(conn, wf["id"]))
         state.check_can_activate(conn, wf)
         state.set_state(conn, wf, "in_progress", actor)
     elif a == "hold":
-        need("draft", "awaiting_approval", "in_progress", "awaiting_human")
+        need("draft", "in_progress", "awaiting_human")
         need_reason()
         state.set_state(conn, wf, "on_hold", actor, held_from=cur, hold_reason=body.reason)
     elif a == "resume":
@@ -290,7 +281,7 @@ def transition(conn: sqlite3.Connection, workflow_id: str, body: Transition, act
         requests.insert(conn, wf, "verification", True, {"integration_review": body.evidence, "reviewer": reviewer},
                         actor)
     elif a == "abandon":
-        need("draft", "awaiting_approval", "in_progress", "awaiting_human", "awaiting_verification", "on_hold")
+        need("draft", "in_progress", "awaiting_human", "awaiting_verification", "on_hold")
         need_reason()
         require_human("abandoning a workflow")
         requests.withdraw_all(conn, wf["id"], actor)
@@ -303,7 +294,7 @@ def transition(conn: sqlite3.Connection, workflow_id: str, body: Transition, act
 def put_criteria(conn: sqlite3.Connection, workflow_id: str, body: CriteriaPut, actor: str | None) -> dict[str, Any]:
     wf = state.load(conn, workflow_id)
     state.require_open(wf)
-    if wf["state"] not in ("draft", "awaiting_approval"):
+    if wf["state"] != "draft":
         raise ApiError(409, "CRITERIA_LOCKED", "after the start, criteria change only through a criteria_change request")
     before = [c["text"] for c in _criteria(conn, wf["id"])]
     if before != body.criteria:

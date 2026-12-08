@@ -80,42 +80,31 @@ def test_depends_cycle_rejected(client, mao):
 
 # ---------- states ----------
 
-def test_submit_needs_three_to_seven_criteria(client):
+def test_start_needs_three_to_seven_criteria(client):
     wf = make_wf(client, criteria=["only one"])
-    assert error(transition(client, wf["id"], "submit")) == (422, "CRITERIA_COUNT")
+    assert error(transition(client, wf["id"], "start")) == (422, "CRITERIA_COUNT")
+    client.put(f"/workflows/{wf['id']}/criteria", json={"criteria": [f"c{i}" for i in range(8)]})
+    assert error(transition(client, wf["id"], "start")) == (422, "CRITERIA_COUNT")
     client.put(f"/workflows/{wf['id']}/criteria", json={"criteria": CRITERIA})
-    r = transition(client, wf["id"], "submit")
-    assert r.json()["state"] == "awaiting_approval"
-    [req] = r.json()["open_requests"]
-    assert req["kind"] == "interpretation" and req["blocking"] and req["payload"]["criteria"] == CRITERIA
+    r = transition(client, wf["id"], "start").json()
+    assert r["state"] == "in_progress" and r["started_at"] is not None and r["open_requests"] == []
 
 
-def test_approval_flow_with_verbatim(client):
+@pytest.mark.parametrize("small", [False, True])
+def test_start_from_draft_whatever_small_is(client, small):
+    wf = make_wf(client, small=small, criteria=CRITERIA)
+    r = transition(client, wf["id"], "start").json()
+    assert (r["state"], r["small"]) == ("in_progress", small)
+    assert error(client.patch(f"/workflows/{wf['id']}", json={"small": not small})) == (409, "INVALID_STATE")
+
+
+def test_there_is_no_start_approval(client):
     wf = make_wf(client, criteria=CRITERIA)
-    req = transition(client, wf["id"], "submit").json()["open_requests"][0]
-    assert error(resolve(client, req["id"], "approve")) == (422, "VERBATIM_REQUIRED")
-    assert error(resolve(client, req["id"], "answer", answer="x", verbatim="ok")) == (422, "INVALID_DECISION")
-    r = resolve(client, req["id"], "approve", verbatim="좋아, 그렇게 해")
-    assert r.json()["state"] == "approved" and r.json()["verbatim"] == "좋아, 그렇게 해"
-    wf = get_wf(client, wf["id"])
-    assert wf["state"] == "in_progress" and wf["started_at"] is not None
-    assert error(resolve(client, req["id"], "approve", verbatim="again")) == (409, "REQUEST_CLOSED")
-
-
-def test_rejected_interpretation_goes_back_to_draft(client):
-    wf = make_wf(client, criteria=CRITERIA)
-    req = transition(client, wf["id"], "submit").json()["open_requests"][0]
-    assert error(resolve(client, req["id"], "reject", verbatim="no")) == (422, "ANSWER_REQUIRED")
-    resolve(client, req["id"], "reject", answer="the goal is wrong", verbatim="아니야")
-    assert get_wf(client, wf["id"])["state"] == "draft"
-
-
-def test_start_only_for_small(client):
-    wf = make_wf(client, criteria=CRITERIA)
-    assert error(transition(client, wf["id"], "start")) == (409, "APPROVAL_REQUIRED")
-    client.patch(f"/workflows/{wf['id']}", json={"small": True})
-    assert transition(client, wf["id"], "start").json()["state"] == "in_progress"
-    assert error(client.patch(f"/workflows/{wf['id']}", json={"small": False})) == (409, "INVALID_STATE")
+    assert error(transition(client, wf["id"], "submit")) == (422, "VALIDATION_ERROR")
+    assert error(client.get("/workflows", params={"state": "awaiting_approval"})) == (422, "VALIDATION_ERROR")
+    assert error(ask(client, wf["id"], kind="interpretation")) == (422, "VALIDATION_ERROR")
+    after = get_wf(client, wf["id"])
+    assert after["state"] == "draft" and after["open_requests"] == []
 
 
 def test_hold_and_resume(client):
@@ -148,6 +137,8 @@ def test_verification_flow(client):
     assert not any(x["code"] == "lead_lost" for x in r["risks"])  # the lead waits for the human: not lost
     [req] = r["open_requests"]
     assert req["kind"] == "verification" and req["payload"] == {"integration_review": ok, "reviewer": "int-1"}
+    assert error(resolve(client, req["id"], "withdraw")) == (422, "INVALID_DECISION")
+    assert error(resolve(client, req["id"], "reject")) == (422, "ANSWER_REQUIRED")
     resolve(client, req["id"], "reject", answer="the log is empty")
     assert get_wf(client, wf["id"])["state"] == "in_progress"
     req = transition(client, wf["id"], "submit_verification", evidence="fixed", reviewer="int-1").json()["open_requests"][0]
@@ -219,17 +210,17 @@ def test_capacity_per_repo(client, mao):
     assert transition(client, free["id"], "start").status_code == 200
 
 
-def test_approval_over_capacity_goes_on_hold(client, monkeypatch):
+def test_capacity_checked_on_start_and_resume(client, monkeypatch):
     monkeypatch.setattr(config, "MAX_ACTIVE_WORKFLOWS", 1)
     first = running_wf(client)
     wf = make_wf(client, criteria=CRITERIA)
-    req = transition(client, wf["id"], "submit").json()["open_requests"][0]
-    resolve(client, req["id"], "approve", verbatim="ok")
-    held = get_wf(client, wf["id"])
-    assert (held["state"], held["held_from"]) == ("on_hold", "in_progress") and "already active" in held["hold_reason"]
-    assert error(transition(client, wf["id"], "resume")) == (409, "CAPACITY")
+    assert error(transition(client, wf["id"], "start")) == (409, "CAPACITY")
+    assert get_wf(client, wf["id"])["state"] == "draft"
     transition(client, first["id"], "hold", reason="pause")
-    assert transition(client, wf["id"], "resume").json()["state"] == "in_progress"
+    assert transition(client, wf["id"], "start").json()["state"] == "in_progress"
+    assert error(transition(client, first["id"], "resume")) == (409, "CAPACITY")
+    transition(client, wf["id"], "hold", reason="pause")
+    assert transition(client, first["id"], "resume").json()["state"] == "in_progress"
 
 
 def test_depends_must_be_done(client):

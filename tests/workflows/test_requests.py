@@ -18,8 +18,11 @@ def test_question_answer(client, wf):
     q = ask(client, wf, kind="question", question="sqlite or postgres?").json()
     assert (q["kind"], q["blocking"], q["state"], q["project_id"]) == ("question", False, "open", "mao")
     assert error(resolve(client, q["id"], "answer", verbatim="sqlite")) == (422, "ANSWER_REQUIRED")
+    assert error(resolve(client, q["id"], "answer", answer="sqlite")) == (422, "VERBATIM_REQUIRED")
+    assert error(resolve(client, q["id"], "approve", verbatim="ok")) == (422, "INVALID_DECISION")
     r = resolve(client, q["id"], "answer", answer="sqlite", verbatim="sqlite로").json()
     assert (r["state"], r["answer"], r["verbatim"]) == ("answered", "sqlite", "sqlite로")
+    assert error(resolve(client, q["id"], "answer", answer="x", verbatim="again")) == (409, "REQUEST_CLOSED")
 
 
 def test_inbox_lists_open_requests(client, wf):
@@ -74,9 +77,6 @@ def test_withdraw_rules(client, wf):
     assert get_wf(client, wf)["state"] == "awaiting_human"
     resolve(client, q["id"], "withdraw")
     assert get_wf(client, wf)["state"] == "in_progress"
-    other = make_wf(client, criteria=["a", "b", "c"])
-    interp = client.post(f"/workflows/{other['id']}/transition", json={"action": "submit"}).json()["open_requests"][0]
-    assert error(resolve(client, interp["id"], "withdraw")) == (422, "INVALID_DECISION")
 
 
 def test_request_on_task_of_other_workflow(client, wf):

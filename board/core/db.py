@@ -121,7 +121,7 @@ CREATE TABLE IF NOT EXISTS requests (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     workflow_id TEXT NOT NULL REFERENCES workflows(id),
     task_id     TEXT,
-    kind        TEXT NOT NULL,  -- interpretation | question | repo | criteria_change | verification
+    kind        TEXT NOT NULL,  -- question | repo | criteria_change | verification
     blocking    INTEGER NOT NULL,
     state       TEXT NOT NULL,  -- open | approved | rejected | answered | withdrawn
     payload     TEXT NOT NULL DEFAULT '{}',

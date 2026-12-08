@@ -12,10 +12,10 @@ from board.core.models import Patch, Strict
 from board.tasks.models import Task
 
 WorkflowState = Literal[
-    "draft", "awaiting_approval", "in_progress", "awaiting_human", "awaiting_verification", "done",
+    "draft", "in_progress", "awaiting_human", "awaiting_verification", "done",
     "on_hold", "abandoned",
 ]
-Action = Literal["submit", "start", "hold", "resume", "submit_verification", "abandon"]
+Action = Literal["start", "hold", "resume", "submit_verification", "abandon"]
 
 
 class WorkflowRepoIn(Strict):
@@ -30,7 +30,7 @@ class WorkflowCreate(Strict):
     intent: Intent  # the human's words, verbatim; never changes
     goal: WorkflowGoal = ""
     interpretation: Interpretation = ""
-    small: bool = False  # small requests may start without the approval step
+    small: bool = False  # kept for existing clients; does not affect the start
     depends: WorkflowDepends = []  # workflows that must be done first
     repos: list[WorkflowRepoIn] = Field(default=[], max_length=20)
     criteria: Criteria = []
