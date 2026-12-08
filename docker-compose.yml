@@ -1,15 +1,13 @@
-# The MAO board. Agent teams (Claude sessions on this host) reach it at http://127.0.0.1:8000.
-# Keep the project name so the mao-data volume carries over.
-name: mao-server
+# Local run at http://127.0.0.1:8000. Secrets come from .env (see README.md).
+name: mao-jobs  # not mao-server: that is the old board with its own data
 
 services:
-  mao-server:
+  server:
     build: .
-    image: mao-server:latest
-    container_name: mao-server
+    image: mao-jobs:latest
     ports:
-      # Bind to host loopback only: the API has no auth.
       - "127.0.0.1:${MAO_PORT:-8000}:8000"
+    env_file: .env
     volumes:
       - mao-data:/data
     restart: unless-stopped

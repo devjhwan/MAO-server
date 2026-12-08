@@ -1,4 +1,4 @@
-# CI (docs/design/deploy.md 5.11, README "CI"): tests on pull requests and main pushes.
+# CI: tests on pull requests and main pushes.
 # Render builds and deploys main itself (render.yaml, autoDeployTrigger: checksPass),
 # so this workflow holds no deploy job and no secrets.
 name: ci

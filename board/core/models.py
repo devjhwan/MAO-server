@@ -1,22 +1,13 @@
-"""Base classes for the API request models."""
+"""Field types and the base class of the API request models."""
 
-from typing import ClassVar
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, StringConstraints
 
 
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")  # unknown fields are rejected
 
 
-class Patch(Strict):
-    """Partial update: omitted = unchanged; fields in NON_NULL can't be set to null."""
-    NON_NULL: ClassVar[tuple[str, ...]] = ()
-    expected_version: int | None = None
-
-    @model_validator(mode="after")
-    def _reject_null(self) -> "Patch":
-        for name in self.NON_NULL:
-            if name in self.model_fields_set and getattr(self, name) is None:
-                raise ValueError(f"{name} cannot be null")
-        return self
+Line = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200, pattern=r"^[^\r\n]+$")]
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]

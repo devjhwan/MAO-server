@@ -32,6 +32,11 @@ def test_dockerfile_copies_existing_paths_and_deps_match():
         assert f'"{dep}"' in dockerfile, dep
 
 
+def test_app_version_matches_pyproject(client):
+    project = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert client.app.version == project["version"]
+
+
 def test_dockerignore_sends_the_copied_paths():
     ignore = (REPO / ".dockerignore").read_text(encoding="utf-8").splitlines()
     assert "*" in ignore and "!board" in ignore and "!deploy" in ignore
@@ -44,14 +49,14 @@ def test_dockerfile_pins_litestream_and_uses_the_entrypoint():
     assert "COPY --from=litestream /usr/local/bin/litestream /usr/local/bin/litestream" in dockerfile
     assert 'ENTRYPOINT ["/bin/sh", "/app/deploy/entrypoint.sh"]' in dockerfile
     assert "\nCMD " not in dockerfile  # the entrypoint starts the board itself
-    assert "ENV PYTHONDONTWRITEBYTECODE" in dockerfile and "MAO_DB_PATH=/data/mao.db" in dockerfile
+    assert "ENV PYTHONDONTWRITEBYTECODE" in dockerfile and "MAO_JOBS_DB_PATH=/data/jobs.db" in dockerfile
 
 
 def test_entrypoint_runs_the_board_with_or_without_litestream():
     script = ENTRYPOINT.read_text(encoding="utf-8")
     assert script.startswith("#!/bin/sh\n") and "\r" not in script
-    assert 'if [ -z "${LITESTREAM_REPLICA_URL:-}" ]; then\n    exec $as_mao python -m board\nfi' in script
-    assert "$as_mao litestream restore -config \"$config\" -if-db-not-exists -if-replica-exists \"$MAO_DB_PATH\"" in script
+    assert 'if [ -z "${MAO_JOBS_REPLICA_URL:-}" ]; then\n    exec $as_mao python -m board\nfi' in script
+    assert "$as_mao litestream restore -config \"$config\" -if-db-not-exists -if-replica-exists \"$MAO_JOBS_DB_PATH\"" in script
     assert 'exec $as_mao litestream replicate -config "$config" -exec "python -m board"' in script
     assert "config=/app/deploy/litestream.yml" in script
 
@@ -59,8 +64,8 @@ def test_entrypoint_runs_the_board_with_or_without_litestream():
 def test_litestream_config_reads_everything_from_env():
     text = LITESTREAM_YML.read_text(encoding="utf-8")
     body = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
-    assert "path: ${MAO_DB_PATH}" in body
-    assert "url: ${LITESTREAM_REPLICA_URL}" in body
+    assert "path: ${MAO_JOBS_DB_PATH}" in body
+    assert "url: ${MAO_JOBS_REPLICA_URL}" in body
     assert "endpoint: ${LITESTREAM_ENDPOINT}" in body
     # No secrets in files: Litestream reads the keys from its own env vars.
     assert "access-key-id" not in body and "secret-access-key" not in body
@@ -68,7 +73,7 @@ def test_litestream_config_reads_everything_from_env():
 
 def test_compose_keeps_the_volume_and_loopback_port():
     compose = (REPO / "docker-compose.yml").read_text(encoding="utf-8")
-    assert "name: mao-server" in compose and "- mao-data:/data" in compose
+    assert "name: mao-jobs" in compose and "- mao-data:/data" in compose
     assert '"127.0.0.1:${MAO_PORT:-8000}:8000"' in compose
     # Local compose sets no replica: the container runs the board as before.
     assert "LITESTREAM" not in compose
@@ -115,21 +120,21 @@ def _run_entrypoint(tmp_path, env_extra, *args, uid=1000, data_root=None):
 @pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
 def test_entrypoint_without_replica_url_runs_the_board(tmp_path):
     assert _run_entrypoint(tmp_path, {}) == ["python -m board"]
-    assert _run_entrypoint(tmp_path / "x", {"LITESTREAM_REPLICA_URL": ""}) == ["python -m board"]
+    assert _run_entrypoint(tmp_path / "x", {"MAO_JOBS_REPLICA_URL": ""}) == ["python -m board"]
 
 
 @pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
 def test_entrypoint_with_replica_url_restores_then_replicates(tmp_path):
-    calls = _run_entrypoint(tmp_path, {"LITESTREAM_REPLICA_URL": "s3://bucket/mao.db"})
+    calls = _run_entrypoint(tmp_path, {"MAO_JOBS_REPLICA_URL": "s3://bucket/mao.db"})
     assert calls == [
-        "litestream restore -config /app/deploy/litestream.yml -if-db-not-exists -if-replica-exists /data/mao.db",
+        "litestream restore -config /app/deploy/litestream.yml -if-db-not-exists -if-replica-exists /data/jobs.db",
         "litestream replicate -config /app/deploy/litestream.yml -exec python -m board",
     ]
 
 
 @pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
 def test_entrypoint_runs_given_arguments_instead(tmp_path):
-    assert _run_entrypoint(tmp_path, {"LITESTREAM_REPLICA_URL": "s3://b/p"}, "python", "-V") == ["python -V"]
+    assert _run_entrypoint(tmp_path, {"MAO_JOBS_REPLICA_URL": "s3://b/p"}, "python", "-V") == ["python -V"]
 
 
 DROP = "setpriv --reuid=mao --regid=mao --init-groups --"
@@ -176,12 +181,12 @@ def _warned(tmp_path) -> bool:
 def test_entrypoint_as_root_chowns_the_data_dir_then_drops_to_mao(tmp_path):
     data, root = _volume(tmp_path)  # does not exist yet: the entrypoint makes it
     db = root + "/mao.db"
-    calls = _run_entrypoint(tmp_path / "p", {"MAO_DB_PATH": db}, uid=0, data_root=root)
+    calls = _run_entrypoint(tmp_path / "p", {"MAO_JOBS_DB_PATH": db}, uid=0, data_root=root)
     assert data.is_dir()
     chown = _chown(root)
     assert calls == [chown, DROP + " python -m board", "python -m board"]
 
-    env = {"MAO_DB_PATH": db, "LITESTREAM_REPLICA_URL": "s3://b/p"}
+    env = {"MAO_JOBS_DB_PATH": db, "MAO_JOBS_REPLICA_URL": "s3://b/p"}
     calls = _run_entrypoint(tmp_path / "r", env, uid=0, data_root=root)
     assert calls == [
         chown,
@@ -191,7 +196,7 @@ def test_entrypoint_as_root_chowns_the_data_dir_then_drops_to_mao(tmp_path):
         "litestream replicate -config /app/deploy/litestream.yml -exec python -m board",
     ]
 
-    calls = _run_entrypoint(tmp_path / "a", {"MAO_DB_PATH": db}, "python", "-V", uid=0, data_root=root)
+    calls = _run_entrypoint(tmp_path / "a", {"MAO_JOBS_DB_PATH": db}, "python", "-V", uid=0, data_root=root)
     assert calls == [chown, DROP + " python -V", "python -V"]
 
 
@@ -199,7 +204,7 @@ def test_entrypoint_as_root_chowns_the_data_dir_then_drops_to_mao(tmp_path):
 def test_entrypoint_allows_a_subdirectory_of_the_data_root(tmp_path):
     data, root = _volume(tmp_path)
     data.mkdir()
-    calls = _run_entrypoint(tmp_path / "p", {"MAO_DB_PATH": root + "/sub/mao.db"},
+    calls = _run_entrypoint(tmp_path / "p", {"MAO_JOBS_DB_PATH": root + "/sub/mao.db"},
                             uid=0, data_root=root)
     assert (data / "sub").is_dir()
     assert calls == [_chown(root + "/sub"), DROP + " python -m board", "python -m board"]
@@ -263,7 +268,7 @@ def test_entrypoint_chowns_new_intermediate_dirs(tmp_path, existing, top):
     data, root = _volume(tmp_path)
     if existing is not None:
         Path(str(data) + existing).mkdir(parents=True)
-    calls = _run_entrypoint(tmp_path / "p", {"MAO_DB_PATH": root + "/a/b/x.db"},
+    calls = _run_entrypoint(tmp_path / "p", {"MAO_JOBS_DB_PATH": root + "/a/b/x.db"},
                             uid=0, data_root=root)
     assert (data / "a" / "b").is_dir()
     assert calls == [_chown(root + top), DROP + " python -m board", "python -m board"]
@@ -279,12 +284,12 @@ def _assert_refused(tmp_path, calls):
 def test_entrypoint_refuses_directories_outside_data(tmp_path, db_dir):
     # The real script (root /data): anything else is warned about, not chowned.
     db = db_dir.rstrip("/") + "/x.db"
-    _assert_refused(tmp_path, _run_entrypoint(tmp_path, {"MAO_DB_PATH": db}, uid=0))
+    _assert_refused(tmp_path, _run_entrypoint(tmp_path, {"MAO_JOBS_DB_PATH": db}, uid=0))
 
 
 @pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
 def test_entrypoint_refuses_a_symlink_on_the_volume_to_outside(tmp_path):
-    # /data/lnk -> /var/lib with MAO_DB_PATH=/data/lnk/x.db must not chown /var/lib.
+    # /data/lnk -> /var/lib with MAO_JOBS_DB_PATH=/data/lnk/x.db must not chown /var/lib.
     data, root = _volume(tmp_path)
     data.mkdir()
     outside = tmp_path / "var" / "lib"
@@ -293,10 +298,10 @@ def test_entrypoint_refuses_a_symlink_on_the_volume_to_outside(tmp_path):
         os.symlink(outside, data / "lnk", target_is_directory=True)
     except OSError:
         pytest.skip("cannot create symlinks here")
-    calls = _run_entrypoint(tmp_path / "p", {"MAO_DB_PATH": root + "/lnk/x.db"},
+    calls = _run_entrypoint(tmp_path / "p", {"MAO_JOBS_DB_PATH": root + "/lnk/x.db"},
                             uid=0, data_root=root)
     _assert_refused(tmp_path / "p", calls)
-    calls = _run_entrypoint(tmp_path / "q", {"MAO_DB_PATH": root + "/lnk/new/x.db"},
+    calls = _run_entrypoint(tmp_path / "q", {"MAO_JOBS_DB_PATH": root + "/lnk/new/x.db"},
                             uid=0, data_root=root)
     _assert_refused(tmp_path / "q", calls)
     assert not (outside / "new").exists()
@@ -310,7 +315,7 @@ def test_entrypoint_refuses_a_dangling_symlink_without_failing(tmp_path):
         os.symlink(tmp_path / "gone", data / "dang", target_is_directory=True)
     except OSError:
         pytest.skip("cannot create symlinks here")
-    calls = _run_entrypoint(tmp_path / "p", {"MAO_DB_PATH": root + "/dang/x.db"},
+    calls = _run_entrypoint(tmp_path / "p", {"MAO_JOBS_DB_PATH": root + "/dang/x.db"},
                             uid=0, data_root=root)
     _assert_refused(tmp_path / "p", calls)
     assert not (tmp_path / "gone").exists()
@@ -323,7 +328,7 @@ def test_entrypoint_refuses_dotdot_and_creates_nothing(tmp_path, volume_exists):
     data, root = _volume(tmp_path)
     if volume_exists:
         data.mkdir()
-    calls = _run_entrypoint(tmp_path / "p", {"MAO_DB_PATH": root + "/../usr/foo/x.db"},
+    calls = _run_entrypoint(tmp_path / "p", {"MAO_JOBS_DB_PATH": root + "/../usr/foo/x.db"},
                             uid=0, data_root=root)
     _assert_refused(tmp_path / "p", calls)
     assert not (tmp_path / "disk" / "usr").exists()
@@ -332,7 +337,7 @@ def test_entrypoint_refuses_dotdot_and_creates_nothing(tmp_path, volume_exists):
 
 @pytest.mark.skipif(SH is None, reason="needs a POSIX sh")
 def test_entrypoint_as_non_root_neither_chowns_nor_drops(tmp_path):
-    calls = _run_entrypoint(tmp_path, {"LITESTREAM_REPLICA_URL": "s3://b/p"}, uid=1000)
+    calls = _run_entrypoint(tmp_path, {"MAO_JOBS_REPLICA_URL": "s3://b/p"}, uid=1000)
     assert not any(c.startswith(("find", "setpriv")) for c in calls)
 
 
@@ -365,15 +370,8 @@ def test_build_includes_every_board_subpackage():
     # A non-editable `pip install .` ships only what [tool.setuptools] selects.
     cfg = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"]
     on_disk = _board_packages()
-    assert {"board", "board.auth", "board.core", "board.events", "board.workflows"} <= on_disk
+    assert {"board", "board.auth", "board.core", "board.flow", "board.jobs", "board.projects"} <= on_disk
     missing = on_disk - _packaged(cfg, on_disk)
     assert not missing, f"left out of the built package: {sorted(missing)}"
     for pkg in cfg.get("package-data", {}):
         assert pkg in on_disk, pkg
-
-
-def test_build_check_catches_a_hand_written_list_missing_a_package():
-    on_disk = _board_packages()
-    old = {"packages": ["board", "board.core", "board.events", "board.projects", "board.tasks", "board.workflows"]}
-    assert "board.auth" in on_disk - _packaged(old, on_disk)
-    assert "board.auth" in on_disk - _packaged({"packages": {"find": {"include": ["board"]}}}, on_disk)

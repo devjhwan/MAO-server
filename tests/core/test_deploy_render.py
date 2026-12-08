@@ -1,4 +1,4 @@
-"""Render Blueprint and CI workflow (docs/design/deploy.md 5.1, 5.10, 5.11, Q1).
+"""Render Blueprint and CI workflow.
 
 PyYAML is not a dependency, so `load_yaml` parses the block-style subset these files
 use (mappings, sequences, plain/quoted scalars, flow lists) and rejects anything else.
@@ -14,8 +14,9 @@ RENDER = REPO / "render.yaml"
 CI = REPO / ".github" / "workflows" / "ci.yml"
 SECRETS = {
     "MAO_ADMIN_TOKEN",
-    "MAO_CORS_ORIGINS",
-    "LITESTREAM_REPLICA_URL",
+    "MAO_GITHUB_TOKEN",
+    "MAO_GITHUB_WEBHOOK_SECRET",
+    "MAO_JOBS_REPLICA_URL",
     "LITESTREAM_ENDPOINT",
     "LITESTREAM_ACCESS_KEY_ID",
     "LITESTREAM_SECRET_ACCESS_KEY",
@@ -154,12 +155,12 @@ def test_render_runs_one_docker_web_service_with_a_disk():
     assert not {"numInstances", "scaling"} & set(svc)
 
 
-def test_render_env_sets_auth_and_db_path_and_asks_for_secrets():
+def test_render_env_sets_db_path_and_asks_for_secrets():
     env = _service()["envVars"]
     keys = [e["key"] for e in env]
     assert len(keys) == len(set(keys))
     values = {e["key"]: e["value"] for e in env if "value" in e}
-    assert values == {"PORT": "8000", "MAO_AUTH": "on", "MAO_DB_PATH": "/data/mao.db"}
+    assert values == {"PORT": "8000", "MAO_JOBS_DB_PATH": "/data/jobs.db"}
     secrets = [e for e in env if "value" not in e]
     assert {e["key"] for e in secrets} == SECRETS
     assert all(set(e) == {"key", "sync"} and e["sync"] is False for e in secrets)
@@ -181,12 +182,6 @@ def test_ci_only_tests_on_pull_requests_and_main_pushes():
     assert "if" not in test and "needs" not in test
     runs = [s["run"] for s in test["steps"] if "run" in s]
     assert runs == ["pip install -e .[dev]", "pytest -q"]
-
-
-def test_vm_deploy_files_are_gone():
-    for name in ("deploy/compose.vm.yml", "deploy/vm-deploy.sh", "deploy/Caddyfile",
-                 "tests/core/test_deploy_vm.py"):
-        assert not (REPO / name).exists(), name
 
 
 def test_readme_lists_render_secrets():

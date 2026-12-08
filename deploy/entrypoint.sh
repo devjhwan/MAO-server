@@ -1,12 +1,12 @@
 #!/bin/sh
-# Container entrypoint (docs/design/deploy.md 5.8).
-# Started as root (the image default): if the directory of MAO_DB_PATH is /data
+# Container entrypoint.
+# Started as root (the image default): if the directory of MAO_JOBS_DB_PATH is /data
 # or below it (physical path), create it and make it, the directories created
 # for it and what is in it owned by `mao` (a Render disk mounts root-owned at
 # /data; files with more than one hard link are skipped); otherwise warn. Then
 # run everything below as `mao` via setpriv. Started as another user (`-u 1000`):
 # no chown, no privilege drop.
-# Without LITESTREAM_REPLICA_URL: run the board as before.
+# Without MAO_JOBS_REPLICA_URL: run the board as before.
 # With it: restore the DB from the replica if the volume is empty, then run the
 # board under `litestream replicate`, which streams WAL changes to the bucket.
 # Arguments, if any, replace the board command (e.g. a one-off shell).
@@ -40,10 +40,10 @@ physical_dir() {
     echo "$dir$rest"
 }
 
-export MAO_DB_PATH="${MAO_DB_PATH:-/data/mao.db}"
+export MAO_JOBS_DB_PATH="${MAO_JOBS_DB_PATH:-/data/jobs.db}"
 as_mao=""
 if [ "$(id -u)" = 0 ]; then
-    data_dir=$(physical_dir "$(dirname "$MAO_DB_PATH")") || data_dir=""
+    data_dir=$(physical_dir "$(dirname "$MAO_JOBS_DB_PATH")") || data_dir=""
     case "$data_dir" in
         "$data_root"|"$data_root"/*)
             # Chown from the topmost directory created below (not above
@@ -65,8 +65,8 @@ if [ "$(id -u)" = 0 ]; then
                 || echo "entrypoint: could not chown $data_dir to mao" >&2
             ;;
         *)
-            echo "entrypoint: warning: not chowning $MAO_DB_PATH: its directory" \
-                "is outside $data_root; put MAO_DB_PATH under $data_root" >&2
+            echo "entrypoint: warning: not chowning $MAO_JOBS_DB_PATH: its directory" \
+                "is outside $data_root; put MAO_JOBS_DB_PATH under $data_root" >&2
             ;;
     esac
     export HOME=/home/mao
@@ -77,7 +77,7 @@ if [ "$#" -gt 0 ]; then
     exec $as_mao "$@"
 fi
 
-if [ -z "${LITESTREAM_REPLICA_URL:-}" ]; then
+if [ -z "${MAO_JOBS_REPLICA_URL:-}" ]; then
     exec $as_mao python -m board
 fi
 
@@ -86,5 +86,5 @@ export LITESTREAM_REGION="${LITESTREAM_REGION:-auto}"
 export LITESTREAM_ENDPOINT="${LITESTREAM_ENDPOINT:-}"
 config=/app/deploy/litestream.yml
 
-$as_mao litestream restore -config "$config" -if-db-not-exists -if-replica-exists "$MAO_DB_PATH"
+$as_mao litestream restore -config "$config" -if-db-not-exists -if-replica-exists "$MAO_JOBS_DB_PATH"
 exec $as_mao litestream replicate -config "$config" -exec "python -m board"
