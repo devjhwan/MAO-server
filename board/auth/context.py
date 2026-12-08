@@ -1,6 +1,6 @@
 """Authenticated principal of the current request (docs/design/deploy.md 5.4).
 
-The auth middleware sets it; it stays None with MAO_AUTH=off, for the lease sweep
+The auth middleware sets it; it stays None with MAO_AUTH=off
 and for startup work.
 """
 

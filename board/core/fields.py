@@ -84,7 +84,6 @@ def text_list(total: int, *, one_line: bool = False) -> Any:
 
 
 # IDs. Input is matched case-insensitively and resolved by the services.
-TaskId = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9]{1,5}-\d+$")]
 WorkflowId = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9]{1,5}-[Ww]\d+$")]
 ProjectId = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,31}$")]
 RepoName = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")]

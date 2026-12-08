@@ -40,7 +40,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `board/core/config.py` - env settings (`MAO_DB_PATH`, `MAO_HOST`, `MAO_PORT`, `MAO_AUTH`, `MAO_ADMIN_TOKEN`, `MAO_CORS_ORIGINS` + `cors_origins`, `MAO_MAX_ACTIVE_WORKFLOWS`, `MAO_MAX_ACTIVE_PER_REPO`, `MAO_STALE_SECONDS`, `MAO_LEAD_LOST_SECONDS`, `MAO_TOOL_EVENT_RETENTION_DAYS`, `MAO_SWEEP_SECONDS`), field byte limits, criteria count bounds.
 - `board/core/db.py` - SQLite `SCHEMA` v2 (projects, project_repos, workflows, workflow_depends, workflow_repos, criteria, tasks, requests, events, task_aliases, counters, api_tokens), `SCHEMA_VERSION`, `is_v1`, `create_schema`, `Database` (a new DB gets the schema; a v1 DB is left to migrate).
 - `board/core/migrations.py` - `migrate(db)`: v1 task board -> v2 workflows in one transaction (`v1_` tables kept, legacy `<KEY>-W1` workflows, events copied); refuses user_version 0; `repo_name`.
-- `board/core/deps.py` - request dependencies: `read`/`write` transactions (write runs `app.state.before_write`, request body in a savepoint), `Actor` from the X-Actor header.
+- `board/core/deps.py` - request dependencies: `read`/`write` transactions, `Actor` from the X-Actor header.
 - `board/core/errors.py` - `ApiError` rendered as `{"error": {code, message, field?}}`.
 - `board/core/fields.py` - validated pydantic field types (`text`, `text_list`, byte limits, one-line, absolute paths, ids, workflow/task/request fields, `Artifacts` = paths, URIs or commit SHAs).
 - `board/core/models.py` - request model bases `Strict` (no extra fields) and `Patch`.

@@ -6,8 +6,6 @@ from typing import Annotated, Iterator
 
 from fastapi import Depends, Header, Request
 
-from board.core.errors import ApiError
-
 
 @contextmanager
 def read(request: Request) -> Iterator[sqlite3.Connection]:
@@ -17,24 +15,9 @@ def read(request: Request) -> Iterator[sqlite3.Connection]:
 
 @contextmanager
 def write(request: Request) -> Iterator[sqlite3.Connection]:
-    """Write transaction that first runs the app's `before_write` hook (work every
-    write must see first; none today).
-
-    The request body runs inside a savepoint: if it fails with an ApiError, only its
-    own changes are undone and the hook's work is still committed.
-    """
-    error: ApiError | None = None
+    """Write transaction: a request that fails leaves no changes."""
     with request.app.state.db.transaction(write=True) as conn:
-        request.app.state.before_write(conn)
-        conn.execute("SAVEPOINT request")
-        try:
-            yield conn
-        except ApiError as e:
-            conn.execute("ROLLBACK TO request")
-            error = e
-        conn.execute("RELEASE request")
-    if error is not None:
-        raise error
+        yield conn
 
 
 def _actor(x_actor: Annotated[str | None, Header(max_length=64)] = None) -> str | None:

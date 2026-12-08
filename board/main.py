@@ -57,10 +57,9 @@ async def _lifespan(app: FastAPI):
 def create_app(db_path: str | Path | None = None) -> FastAPI:
     auth_on = check_settings(config.AUTH, config.ADMIN_TOKEN)
     cors_origins = config.cors_origins(config.CORS_ORIGINS)
-    app = FastAPI(title="MAO Server", version="0.1.0", lifespan=_lifespan)
+    app = FastAPI(title="MAO Server", version="0.3.0", lifespan=_lifespan)
     app.state.db = Database(db_path or config.DB_PATH)
     app.state.auth_on = auth_on
-    app.state.before_write = lambda conn: None  # hook for work every write must see first (board.core.deps.write)
     migrate(app.state.db)  # task board (v1) -> workflows (v2) once
     with app.state.db.transaction(write=True) as conn:
         ensure_inbox(conn)

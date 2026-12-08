@@ -10,8 +10,6 @@ from board.auth import context
 from board.core import clock, config
 from board.core.helpers import dumps, truncate_bytes
 
-SUBJECTS = ("project", "workflow", "criterion", "task", "request", "session", "tool")
-
 
 def record(
     conn: sqlite3.Connection, subject: str, subject_id: str | None, type_: str, actor: str | None, *,

@@ -32,6 +32,11 @@ def test_dockerfile_copies_existing_paths_and_deps_match():
         assert f'"{dep}"' in dockerfile, dep
 
 
+def test_app_version_matches_pyproject(client):
+    project = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert client.app.version == project["version"]
+
+
 def test_dockerignore_sends_the_copied_paths():
     ignore = (REPO / ".dockerignore").read_text(encoding="utf-8").splitlines()
     assert "*" in ignore and "!board" in ignore and "!deploy" in ignore
