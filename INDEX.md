@@ -24,7 +24,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 
 ## board/ (FastAPI app)
 
-- `board/main.py` - `create_app(db_path)`: startup (migrate v1 -> v2, inbox), auth settings check (`MAO_AUTH=on` installs the auth middleware), CORS middleware outside auth when `MAO_CORS_ORIGINS` is set, wires routers (workflows, tasks, events, projects, auth), `app.state.auth_on`, ApiError handler, `/health`, lifespan with the housekeeping sweep (`purge_tool_events`).
+- `board/main.py` - `create_app(db_path)`: startup (migrate v1 -> v2, inbox, `retire_start_approval`), auth settings check (`MAO_AUTH=on` installs the auth middleware), CORS middleware outside auth when `MAO_CORS_ORIGINS` is set, wires routers (workflows, tasks, events, projects, auth), `app.state.auth_on`, ApiError handler, `/health`, lifespan with the housekeeping sweep (`purge_tool_events`).
 - `board/__main__.py` - `main()`: runs uvicorn with config HOST/PORT (`python -m board`).
 
 ## board/auth/ (bearer-token auth, MAO_AUTH=on)
@@ -105,6 +105,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `tests/projects/test_projects.py` - project CRUD with repos, validation, keys, workflow counts, inbox.
 - `tests/tasks/test_tasks.py` - task create/order/insert, planned vs added, edits with reasons, one in progress, done note, cancel, block with request escalation.
 - `tests/workflows/test_workflows.py` - workflow create/list/patch, depends cycles, submit/approve/reject, start, hold/resume, verification, abandon, criteria claim/review (reviewer seen), caps, awaiting_human, lead heartbeat and hook session binding, repo branch/merge records, risks.
+- `tests/workflows/test_start_approval_cleanup.py` - startup cleanup of old `awaiting_approval` / `interpretation` rows (draft, withdrawn, idempotent).
 - `tests/workflows/test_requests.py` - questions, inbox listing, repo requests, criteria changes (human-only, applied), withdraw, events.
 - `tests/scripts/test_backup_db.py` - backup of a live WAL DB opens with all tables and boots the board; replace, error exits.
 - `tests/scripts/test_test_changed.py` - domain selection in scripts/test_changed.py.

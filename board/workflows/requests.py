@@ -217,3 +217,23 @@ def withdraw_all(conn: sqlite3.Connection, workflow_id: str, actor: str | None) 
                      (actor, now(), req["id"]))
         record(conn, "request", str(req["id"]), "resolved", actor, project_id=req["project_id"],
                workflow_id=workflow_id, changes={"state": ["open", "withdrawn"]}, meta={"kind": req["kind"], "abandoned": True})
+
+
+def retire_start_approval(conn: sqlite3.Connection) -> None:
+    """Startup cleanup for DBs from before workflows started without approval: `awaiting_approval`
+    (also as `held_from`) becomes `draft`, open `interpretation` requests are withdrawn. Idempotent."""
+    actor, meta = "system", {"start_approval_removed": True}
+    for row in conn.execute("SELECT * FROM workflows WHERE state = 'awaiting_approval'").fetchall():
+        state.set_state(conn, dict(row), "draft", actor, meta=meta)
+    for row in conn.execute("SELECT * FROM workflows WHERE held_from = 'awaiting_approval'").fetchall():
+        state.bump(conn, row["id"], held_from="draft")
+        record(conn, "workflow", row["id"], "updated", actor, project_id=row["project_id"], workflow_id=row["id"],
+               version=row["version"] + 1, changes={"held_from": ["awaiting_approval", "draft"]}, meta=meta)
+    for req in list_requests(conn, "open"):
+        if req["kind"] != "interpretation":
+            continue
+        conn.execute("UPDATE requests SET state = 'withdrawn', resolved_by = ?, resolved_at = ? WHERE id = ?",
+                     (actor, now(), req["id"]))
+        record(conn, "request", str(req["id"]), "resolved", actor, project_id=req["project_id"],
+               workflow_id=req["workflow_id"], changes={"state": ["open", "withdrawn"]},
+               meta={"kind": req["kind"], **meta})

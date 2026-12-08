@@ -21,6 +21,7 @@ from board.projects import api as projects
 from board.projects.inbox import ensure_inbox
 from board.tasks import api as tasks
 from board.workflows import api as workflows
+from board.workflows.requests import retire_start_approval
 
 _LOC_PREFIXES = {"body", "query", "path"}
 log = logging.getLogger("mao")
@@ -63,6 +64,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     migrate(app.state.db)  # task board (v1) -> workflows (v2) once
     with app.state.db.transaction(write=True) as conn:
         ensure_inbox(conn)
+        retire_start_approval(conn)
         if auth_on:
             check_admin_available(conn, config.ADMIN_TOKEN)
     if auth_on:
