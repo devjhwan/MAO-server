@@ -97,6 +97,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `tests/auth/test_cors.py` - MAO_CORS_ORIGINS: preflight without token, unlisted origin, CORS headers on 401/403, empty env, `*` RuntimeError.
 - `tests/auth/test_event_token.py` - events carry the token name with auth on, null with auth off.
 - `tests/auth/test_tokens_api.py` - `/auth/tokens` create/list/revoke, `/auth/whoami` on and off.
+- `tests/core/test_deps.py` - a failed `write` transaction leaves no changes.
 - `tests/core/test_migration.py` - v1 -> v2 startup migration (projects and repos, legacy workflows, task mapping, events, aliases, numbering, rollback, version 0 refused).
 - `tests/core/v1_schema.sql` - the v1 task-board schema used by the migration tests.
 - `tests/core/test_deploy_render.py` - `load_yaml` (block YAML subset); render.yaml service/disk/env/secrets, ci.yml, README lists the Render secrets.
