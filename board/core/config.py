@@ -22,5 +22,6 @@ BREAK_TIMEOUT_HOURS = float(os.environ.get("MAO_BREAK_TIMEOUT_HOURS", "1"))
 
 
 def routine_token(project_id: str) -> str | None:
-    """Token of a project's routine: MAO_ROUTINE_TOKEN_<PROJECT_ID>, e.g. MAO_ROUTINE_TOKEN_MAO_LAB."""
-    return os.environ.get("MAO_ROUTINE_TOKEN_" + project_id.upper().replace("-", "_")) or None
+    """MAO_ROUTINE_TOKEN, or MAO_ROUTINE_TOKEN_<PROJECT_ID> (e.g. _MAO_LAB) for a project with its own routine."""
+    own = os.environ.get("MAO_ROUTINE_TOKEN_" + project_id.upper().replace("-", "_"))
+    return own or os.environ.get("MAO_ROUTINE_TOKEN") or None

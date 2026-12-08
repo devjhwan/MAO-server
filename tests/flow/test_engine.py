@@ -188,10 +188,17 @@ def test_a_job_is_never_started_twice(add, engine, job, routines, error):
 
 
 def test_without_a_routine_token_nothing_starts(add, engine, job, routines, monkeypatch):
-    monkeypatch.delenv("MAO_ROUTINE_TOKEN_LAB")
+    monkeypatch.delenv("MAO_ROUTINE_TOKEN")
     job_id = add()
     engine.tick()
     assert job(job_id)["state"] == "queued" and not routines.fired
+
+
+def test_a_project_may_have_its_own_routine_token(add, engine, routines, monkeypatch):
+    monkeypatch.setenv("MAO_ROUTINE_TOKEN_LAB", "its own")
+    add()
+    engine.tick()
+    assert routines.fired[0][1] == "its own"
 
 
 def test_github_outage_changes_nothing(started, engine, job, github):

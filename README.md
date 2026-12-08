@@ -60,7 +60,7 @@
 |---|---|
 | `MAO_ADMIN_TOKEN` | 관리자 토큰. 32자 이상 |
 | `MAO_GITHUB_TOKEN` | **Claude 전용 계정**의 GitHub 토큰(classic). 공개 저장소는 `public_repo`, 비공개는 `repo` |
-| `MAO_ROUTINE_TOKEN_<프로젝트>` | 루틴 토큰. 프로젝트 `mao-lab`이면 `MAO_ROUTINE_TOKEN_MAO_LAB` |
+| `MAO_ROUTINE_TOKEN` | 모든 프로젝트가 함께 쓰는 루틴의 토큰. 루틴이 따로 있는 프로젝트는 `MAO_ROUTINE_TOKEN_<프로젝트>` (예: `MAO_ROUTINE_TOKEN_MAO_LAB`) |
 | `MAO_GITHUB_WEBHOOK_SECRET` | webhook 비밀값. 없으면 webhook을 끄고 주기적으로만 확인 |
 | `MAO_POLL_SECONDS` | 확인 주기(기본 120초) |
 | `MAO_JOB_TIMEOUT_HOURS` | 작업 제한 시간(기본 6시간) |
@@ -93,12 +93,23 @@ claude mcp add --transport http mao http://127.0.0.1:8000/mcp --header "Authoriz
 ## Render 배포
 
 `render.yaml`이 서비스와 디스크를 만듭니다. 대시보드에서 `MAO_ADMIN_TOKEN`, `MAO_GITHUB_TOKEN`,
-`MAO_GITHUB_WEBHOOK_SECRET`을 넣고 `MAO_ROUTINE_TOKEN_<프로젝트>`를 추가합니다. GitHub 저장소의 webhook은
-`https://<주소>/webhooks/github`, `application/json`, 이벤트는 Pull requests와 Check runs입니다.
+`MAO_GITHUB_WEBHOOK_SECRET`, `MAO_ROUTINE_TOKEN`을 넣습니다.
 
 DB를 Cloudflare R2에 백업하려면 `LITESTREAM_REPLICA_URL`, `LITESTREAM_ENDPOINT`,
 `LITESTREAM_ACCESS_KEY_ID`, `LITESTREAM_SECRET_ACCESS_KEY`도 넣습니다. 수동 백업은
 `python scripts/backup_db.py SRC DST`입니다.
+
+## 새 프로젝트
+
+첫 커밋이 있는 폴더를 공개 저장소로 만들고 MAO에 연결합니다. 폴더에는 `.github/CODEOWNERS`(`* @계정`)와
+검사 `test`가 있는 workflow가 필요합니다.
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\new-project.ps1 -Path <폴더>
+```
+
+저장소 주인이 직접 실행합니다. `main` 보호를 풀 수 있는 권한으로 로그인하기 때문에, 그 로그인은 어디에도 저장하지
+않습니다. 중간에 멈추면 다시 실행해도 됩니다. 끝난 뒤 Claude 계정으로 초대를 수락하고 루틴에 저장소를 추가합니다.
 
 ## 개발
 
