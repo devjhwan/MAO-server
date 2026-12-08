@@ -14,7 +14,6 @@ from board.auth.service import check_admin_available, check_settings
 from board.core import config
 from board.core.db import Database
 from board.core.errors import ApiError
-from board.core.migrations import migrate
 from board.events import api as events
 from board.events.service import purge_tool_events
 from board.projects import api as projects
@@ -60,7 +59,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     app = FastAPI(title="MAO Server", version="0.3.0", lifespan=_lifespan)
     app.state.db = Database(db_path or config.DB_PATH)
     app.state.auth_on = auth_on
-    migrate(app.state.db)  # task board (v1) -> workflows (v2) once
     with app.state.db.transaction(write=True) as conn:
         ensure_inbox(conn)
         retire_start_approval(conn)

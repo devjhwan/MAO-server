@@ -3,8 +3,8 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Iterator
 
-# Schema version 2 (docs/design/workflow-model.md 3). A version 1 DB (task board)
-# is upgraded by board.core.migrations before this script runs on it.
+# Schema version 2 (docs/design/workflow-model.md 3). A task-board DB (version 1
+# or older) is refused at startup (`Database`).
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (
     id          TEXT PRIMARY KEY,
@@ -196,19 +196,24 @@ def create_schema(conn: sqlite3.Connection) -> None:
 class Database:
     """Embedded SQLite file. One connection per transaction.
 
-    A new DB gets the current schema and version here. An old task-board DB is left
-    as it is; `board.core.migrations.migrate` upgrades it at startup.
+    A new DB gets the current schema and version here. An old task-board DB raises
+    RuntimeError before anything is written to it.
     """
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as conn:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if is_v1(conn):  # check first: switching to WAL already writes to the file
+                raise RuntimeError(
+                    f"{self.path} is a task-board DB (user_version {version}) and this server no longer "
+                    "upgrades it; it was left unchanged. Upgrade it with an earlier server release first."
+                )
             conn.execute("PRAGMA journal_mode = WAL")
-            if not is_v1(conn):
-                create_schema(conn)
-                if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
-                    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            create_schema(conn)
+            if version == 0:
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(

@@ -24,7 +24,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 
 ## board/ (FastAPI app)
 
-- `board/main.py` - `create_app(db_path)`: startup (migrate v1 -> v2, inbox, `retire_start_approval`), auth settings check (`MAO_AUTH=on` installs the auth middleware), CORS middleware outside auth when `MAO_CORS_ORIGINS` is set, wires routers (workflows, tasks, events, projects, auth), `app.state.auth_on`, ApiError handler, `/health`, lifespan with the housekeeping sweep (`purge_tool_events`).
+- `board/main.py` - `create_app(db_path)`: startup (`Database`, inbox, `retire_start_approval`), auth settings check (`MAO_AUTH=on` installs the auth middleware), CORS middleware outside auth when `MAO_CORS_ORIGINS` is set, wires routers (workflows, tasks, events, projects, auth), `app.state.auth_on`, ApiError handler, `/health`, lifespan with the housekeeping sweep (`purge_tool_events`).
 - `board/__main__.py` - `main()`: runs uvicorn with config HOST/PORT (`python -m board`).
 
 ## board/auth/ (bearer-token auth, MAO_AUTH=on)
@@ -38,8 +38,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 ## board/core/ (shared infrastructure)
 
 - `board/core/config.py` - env settings (`MAO_DB_PATH`, `MAO_HOST`, `MAO_PORT`, `MAO_AUTH`, `MAO_ADMIN_TOKEN`, `MAO_CORS_ORIGINS` + `cors_origins`, `MAO_MAX_ACTIVE_WORKFLOWS`, `MAO_MAX_ACTIVE_PER_REPO`, `MAO_STALE_SECONDS`, `MAO_LEAD_LOST_SECONDS`, `MAO_TOOL_EVENT_RETENTION_DAYS`, `MAO_SWEEP_SECONDS`), field byte limits, criteria count bounds.
-- `board/core/db.py` - SQLite `SCHEMA` v2 (projects, project_repos, workflows, workflow_depends, workflow_repos, criteria, tasks, requests, events, task_aliases, counters, api_tokens), `SCHEMA_VERSION`, `is_v1`, `create_schema`, `Database` (a new DB gets the schema; a v1 DB is left to migrate).
-- `board/core/migrations.py` - `migrate(db)`: v1 task board -> v2 workflows in one transaction (`v1_` tables kept, legacy `<KEY>-W1` workflows, events copied); refuses user_version 0; `repo_name`.
+- `board/core/db.py` - SQLite `SCHEMA` v2 (projects, project_repos, workflows, workflow_depends, workflow_repos, criteria, tasks, requests, events, task_aliases, counters, api_tokens), `SCHEMA_VERSION`, `is_v1`, `create_schema`, `Database` (a new DB gets the schema; a task-board DB is refused unchanged).
 - `board/core/deps.py` - request dependencies: `read`/`write` transactions, `Actor` from the X-Actor header.
 - `board/core/errors.py` - `ApiError` rendered as `{"error": {code, message, field?}}`.
 - `board/core/fields.py` - validated pydantic field types (`text`, `text_list`, byte limits, one-line, absolute paths, ids, workflow/task/request fields, `Artifacts` = paths, URIs or commit SHAs).
@@ -97,8 +96,7 @@ Skipped: `__init__.py`, `.gitignore`, venvs, worktrees, caches, `data/` (SQLite 
 - `tests/auth/test_event_token.py` - events carry the token name with auth on, null with auth off.
 - `tests/auth/test_tokens_api.py` - `/auth/tokens` create/list/revoke, `/auth/whoami` on and off.
 - `tests/core/test_deps.py` - a failed `write` transaction leaves no changes.
-- `tests/core/test_migration.py` - v1 -> v2 startup migration (projects and repos, legacy workflows, task mapping, events, aliases, numbering, rollback, version 0 refused).
-- `tests/core/v1_schema.sql` - the v1 task-board schema used by the migration tests.
+- `tests/core/test_db.py` - startup: new DB gets version 2; a task-board DB (version 1 or 0) raises and stays byte-identical.
 - `tests/core/test_legacy_data.py` - a DB upgraded from the task board: legacy workflow, `legacy`/`former_ids`, old-ID lookups, read-only, numbering.
 - `tests/core/test_deploy_render.py` - `load_yaml` (block YAML subset); render.yaml service/disk/env/secrets, ci.yml, README lists the Render secrets.
 - `tests/core/test_packaging.py` - Dockerfile/.dockerignore/compose agree with code and pyproject; every board/ subpackage packaged; Litestream pin, entrypoint branches, env-only litestream.yml.
