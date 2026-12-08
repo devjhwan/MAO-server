@@ -61,7 +61,7 @@ api_tokens      (+ kind 'human' | 'agent')
 
 | action | 전환 | 조건 |
 |---|---|---|
-| `start` | draft → in_progress | 사람의 승인 없이 시작한다(`small`과 무관). 기준 3~7개, 선행 완료, 상한 |
+| `start` | draft → in_progress | 사람의 승인 없이 시작한다(`small`과 무관). 기준 3~7개, 선행 완료, 상한. 열린 막는 요청이 있으면 바로 awaiting_human |
 | `hold` | draft·활성(검증 대기 제외) → on_hold | `reason` 필수. `held_from`에 이전 상태 |
 | `resume` | on_hold → `held_from` | 활성으로 돌아가면 선행 완료와 상한 확인 |
 | `submit_verification` | in_progress → awaiting_verification | 모든 기준 `met`, 대기·진행·막힘 Task 없음, 열린 막는 요청 없음, `evidence`(통합 리뷰 결과)와 `reviewer`(통합 리뷰어의 agent id) 필수. 마지막 기준 승인 뒤에 `reviewer/<id>` 도구 호출이 기록되어 있어야 한다(5절, 없으면 422 `REVIEWER_NOT_SEEN`). `verification` 요청(막음, `payload = {integration_review, reviewer}`)을 만든다 |

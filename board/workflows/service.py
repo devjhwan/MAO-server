@@ -244,6 +244,7 @@ def transition(conn: sqlite3.Connection, workflow_id: str, body: Transition, act
         state.check_criteria_count(state.criteria_count(conn, wf["id"]))
         state.check_can_activate(conn, wf)
         state.set_state(conn, wf, "in_progress", actor)
+        state.sync_waiting(conn, wf["id"], actor)  # a question asked in draft may still be open
     elif a == "hold":
         need("draft", "in_progress", "awaiting_human")
         need_reason()

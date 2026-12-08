@@ -240,6 +240,15 @@ def test_blocking_question_pauses_workflow(client):
     assert get_wf(client, wf["id"])["state"] == "in_progress"
 
 
+def test_start_with_an_open_blocking_question_waits_for_the_human(client):
+    wf = make_wf(client, criteria=CRITERIA)
+    q = ask(client, wf["id"], kind="question", question="which db?", blocking=True).json()
+    assert get_wf(client, wf["id"])["state"] == "draft"
+    assert transition(client, wf["id"], "start").json()["state"] == "awaiting_human"
+    resolve(client, q["id"], "answer", answer="sqlite", verbatim="sqlite")
+    assert get_wf(client, wf["id"])["state"] == "in_progress"
+
+
 # ---------- lead and risks ----------
 
 def test_lead_and_heartbeat(client, clock):
