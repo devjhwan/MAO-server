@@ -45,7 +45,7 @@ DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 시작할 때 옛 D
 설계: `docs/design/deploy.md` 5.6. 코드: `board/core/config.py` `cors_origins`, `board/main.py` `create_app`.
 
 - `MAO_CORS_ORIGINS`: 쉼표로 구분한 정확한 출처(예: `https://board.example.com`, 끝 `/`는 뗀다). 비어 있으면(기본) CORS 미들웨어를 달지 않는다.
-- 값이 있으면 Starlette `CORSMiddleware`: 메서드 `GET`, `POST`, `PATCH`, `DELETE`, 헤더 `Authorization`, `Content-Type`, `X-Actor`, `allow_credentials=False`, `max_age=600`.
+- 값이 있으면 Starlette `CORSMiddleware`: 메서드 `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, 헤더 `Authorization`, `Content-Type`, `X-Actor`, `allow_credentials=False`, `max_age=600`.
 - 인증 미들웨어 바깥에 있어서 preflight(`OPTIONS`)는 토큰 없이 답하고, 401/403 응답에도 CORS 헤더가 붙는다.
 - `*`가 들어 있으면 기동 실패: `RuntimeError("MAO_CORS_ORIGINS must list exact origins, not *")`.
 

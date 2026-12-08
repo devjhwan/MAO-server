@@ -11,9 +11,9 @@ ORIGIN = "https://board.example.com"
 OTHER = "https://evil.example.com"
 
 
-def preflight(client, origin, method="POST", headers="Authorization, Content-Type, X-Actor"):
+def preflight(client, origin, method="POST", path="/workflows", headers="Authorization, Content-Type, X-Actor"):
     return client.options(
-        "/tasks",
+        path,
         headers={
             "Origin": origin,
             "Access-Control-Request-Method": method,
@@ -40,12 +40,19 @@ def test_preflight_from_listed_origin_needs_no_token(cors_client):
     assert r.status_code == 200
     assert r.headers["access-control-allow-origin"] == ORIGIN
     methods = {m.strip() for m in r.headers["access-control-allow-methods"].split(",")}
-    assert methods == {"GET", "POST", "PATCH", "DELETE"}
+    assert methods == {"GET", "POST", "PUT", "PATCH", "DELETE"}
     allowed = r.headers["access-control-allow-headers"].lower()
     for h in ("authorization", "content-type", "x-actor"):
         assert h in allowed
     assert r.headers["access-control-max-age"] == "600"
     assert "access-control-allow-credentials" not in r.headers
+
+
+def test_put_preflight_passes(cors_client):
+    r = preflight(cors_client, ORIGIN, method="PUT", path="/workflows/INBOX-W1/criteria")
+    assert r.status_code == 200, r.text
+    assert r.headers["access-control-allow-origin"] == ORIGIN
+    assert "PUT" in r.headers["access-control-allow-methods"]
 
 
 def test_second_listed_origin_with_trailing_slash_trimmed(cors_client):
