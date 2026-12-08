@@ -3,7 +3,7 @@
 Safe while the board is running: the backup reads a consistent snapshot that
 includes committed pages still in the WAL. The copy is a single file in
 rollback-journal mode (no -wal/-shm needed). Standard library only, so it runs
-in a bare python image (docs/design/deploy.md 5.12).
+in a bare python image.
 
 Usage:
     python scripts/backup_db.py SRC DST
@@ -42,7 +42,7 @@ def backup(src: str | Path, dst: str | Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("src", help="source SQLite DB (e.g. /data/mao.db)")
+    parser.add_argument("src", help="source SQLite DB (e.g. /data/jobs.db)")
     parser.add_argument("dst", help="destination file")
     args = parser.parse_args(argv)
     try:

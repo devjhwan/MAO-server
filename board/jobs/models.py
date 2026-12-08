@@ -1,0 +1,29 @@
+from typing import Annotated, Literal
+
+from pydantic import Field
+
+from board.core.models import Line, Strict, Text
+
+State = Literal["queued", "running", "checking", "staged", "released", "failed", "cancelled"]
+
+
+class JobCreate(Strict):
+    project_id: Annotated[str, Field(description="Project id, from list_projects")]
+    title: Annotated[Line, Field(description="Short name of the job")]
+    request: Annotated[Text, Field(description=(
+        "What the user wants, complete: the session that does the job sees only this and cannot ask. "
+        "Include the user's own words and every answer they gave."))]
+    criteria: Annotated[list[Line], Field(
+        min_length=1, max_length=20, description="Checkable conditions the result must meet")]
+    depends: Annotated[list[int], Field(
+        max_length=20, description="Ids of jobs that must be on staging before this one starts")] = []
+    light: Annotated[bool, Field(description=(
+        "True only for a small edit that cannot break behaviour (wording, comments, docs, styling). Otherwise a second "
+        "session tries to break the result before it reaches staging."))] = False
+
+
+class JobQuery(Strict):
+    project_id: str | None = None
+    state: State | None = None
+    q: Annotated[str | None, Field(description="Text to look for in past work")] = None
+    limit: Annotated[int, Field(ge=1, le=100)] = 20

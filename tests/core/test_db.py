@@ -1,40 +1,49 @@
-"""Startup on a DB file: a new one gets schema version 2, a task-board one is refused."""
-
 import sqlite3
+from contextlib import closing
 
 import pytest
 
-from board.main import create_app
+from board.core.db import Database
 
 
-def user_version(path):
-    conn = sqlite3.connect(path)
-    try:
-        return conn.execute("PRAGMA user_version").fetchone()[0]
-    finally:
-        conn.close()
+def test_five_tables(tmp_path):
+    Database(tmp_path / "a.db")
+    db = Database(tmp_path / "a.db")  # opening again is fine
+    with db.transaction() as conn:
+        names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")}
+    assert names == {"projects", "jobs", "runs", "events", "tokens"}
 
 
-def test_new_db_starts_at_version_2(tmp_path):
-    path = tmp_path / "new.db"
-    create_app(path)
-    assert user_version(path) == 2
+def test_a_version_3_db_is_upgraded(tmp_path):
+    path = tmp_path / "v3.db"
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executescript("""
+            CREATE TABLE jobs (id INTEGER PRIMARY KEY, project_id, state);
+            CREATE TABLE runs (id INTEGER PRIMARY KEY, job_id);
+            INSERT INTO jobs VALUES (1, 'p', 'released'); INSERT INTO runs VALUES (1, 1);
+            PRAGMA user_version = 3;""")
+    Database(path)
+    with Database(path).transaction() as conn:
+        assert conn.execute("SELECT light FROM jobs").fetchone()[0] == 0
+        assert tuple(conn.execute("SELECT kind, key FROM runs").fetchone()) == ("implement", None)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
 
 
-@pytest.mark.parametrize("journal", ["delete", "wal"])
-@pytest.mark.parametrize("version", [1, 0])
-def test_task_board_db_is_refused_and_left_unchanged(tmp_path, version, journal):
+@pytest.mark.parametrize("version", [0, 2])
+def test_a_db_of_another_version_is_refused_and_left_unchanged(tmp_path, version):
     path = tmp_path / "old.db"
-    conn = sqlite3.connect(path)
-    conn.executescript(f"""
-    PRAGMA journal_mode = {journal};
-    CREATE TABLE tasks (id TEXT PRIMARY KEY, goal TEXT NOT NULL);
-    INSERT INTO tasks VALUES ('MS-1', 'board works');
-    PRAGMA user_version = {version};
-    """)
-    conn.close()
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executescript(f"CREATE TABLE tasks (id); PRAGMA user_version = {version};")
     before = path.read_bytes()
-    with pytest.raises(RuntimeError, match=rf"old\.db is a task-board DB \(user_version {version}\).*left unchanged"):
-        create_app(path)
+    with pytest.raises(RuntimeError, match=f"schema version {version}"):
+        Database(path)
     assert path.read_bytes() == before
-    assert [p.name for p in tmp_path.iterdir()] == ["old.db"]
+
+
+def test_a_failed_transaction_leaves_nothing(tmp_path):
+    db = Database(tmp_path / "a.db")
+    with pytest.raises(ZeroDivisionError), db.transaction(write=True) as conn:
+        conn.execute("INSERT INTO events (project_id, type, at) VALUES ('p', 't', 'now')")
+        1 / 0
+    with db.transaction() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0

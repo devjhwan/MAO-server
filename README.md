@@ -1,304 +1,115 @@
-# MAO 보드 서버
+# MAO-server
 
-멀티 에이전트 오케스트레이션용 Workflow 보드 서버 (FastAPI + SQLite).
-기본(`MAO_AUTH=off`)은 인증 없이 호스트 루프백(`127.0.0.1`)에서만 동작한다. `MAO_AUTH=on`이면 bearer 토큰을 요구한다(아래 "인증").
-
-보드는 **Project → Workflow → Task → Event** 계층을 관리한다. 사람은 보통 Workflow까지만 보고, Task와 Event는 에이전트 계층이다. 전체 설계는 Multi-Agent-Orchestration `docs/design/workflow.md`, 이 서버의 데이터 모델과 API 명세는 [`docs/design/workflow-model.md`](docs/design/workflow-model.md)다. 에이전트 쪽(최상위 세션, Workflow 리드 세션, MCP 래퍼 `mao_mcp`)은 [Multi-Agent-Orchestration](https://github.com/devjhwan/Multi-Agent-Orchestration) 저장소에 있다.
+개발 작업을 클라우드의 Claude에게 맡기고, 검사를 통과한 결과만 `staging`에 올리는 서버입니다.
+`main`에 내보낼지는 사람이 결정합니다.
 
 ```
-MAO-server (이 저장소)                         Multi-Agent-Orchestration (호스트의 Claude 세션)
-mao-server ── /data (SQLite) ◀── HTTP ──────── 최상위 세션 (사람과 대화) ─▶ Workflow 리드 세션들 ─▶ 리뷰어
-                                     └──────── 대시보드 (MAO-dashboard, 사람 토큰으로 승인)
+사용자 ↔ 일반 Claude ──(MCP)──▶ MAO-server ──(루틴 API)──▶ 클라우드 Claude
+                                   ▲  │                        │
+                          webhook  │  └─ 검사 통과 시 병합       │ PR
+                                   └────────── GitHub ◀────────┘
 ```
+
+| 역할 | 하는 일 |
+|---|---|
+| MAO-server | 작업 순서와 진행 상황 기억, 다음 단계 시작, 기록 |
+| GitHub | 코드 보관, Actions 검사, `main` 보호 |
+| 클라우드 Claude | 구현, 정리, CI 실패 수정. 다른 세션이 깨뜨려 보기 |
+| 사람 | 요청, `main` 병합 |
+
+## 작업의 흐름
+
+| 상태 | 뜻 | 다음으로 넘어가는 조건 |
+|---|---|---|
+| `queued` | 대기 | 같은 프로젝트에 진행 중인 작업이 없고 선행 작업이 `staging`에 있음 |
+| `running` | 클라우드 세션이 작업 중 | `staging`으로 가는 PR이 열림 |
+| `checking` | PR 검사 중 | 필수 검사와 깨뜨려 보기를 통과하면 서버가 병합 |
+| `staged` | `staging`에 있음 | 서버가 연 `main` PR을 사람이 병합 |
+| `released` | `main`에 있음 | 끝 |
+| `failed` / `cancelled` | 실패 / 취소 | `retry` |
+
+### 깨뜨려 보기
+
+검사가 통과하면 **구현하지 않은 다른 세션**이 결과를 공격합니다. 작은 수정(`light`)은 건너뜁니다.
+
+- 문제를 찾으면 **실패하는 테스트**를 같은 브랜치에 올립니다. 구현한 세션이 코드를 고쳐 통과해야 병합됩니다.
+- 찾지 못하면 시도한 내용을 남기고, 공격한 커밋 그대로일 때만 병합됩니다.
+- 공격 테스트를 고치거나 지웠거나, 판정이 오지 않으면 서버가 결정하지 않고 사람에게 남깁니다.
+
+지키는 것:
+
+- **검사한 커밋만 병합합니다.** 검사 뒤 새 커밋이 올라오면 GitHub이 병합을 거부합니다.
+- **`.github/`을 바꾼 PR은 자동으로 병합하지 않습니다.** 검사 자체를 약하게 만들 수 있기 때문입니다.
+- **같은 작업을 두 번 시작하지 않습니다.** 시작 요청의 응답을 잃어버려도 다시 보내지 않습니다.
+- **GitHub의 상태가 기준입니다.** webhook은 확인을 앞당길 뿐이라 빠지거나 중복돼도 괜찮습니다.
+
+## 준비
+
+1. **Claude 전용 GitHub 계정**을 저장소 협업자로 초대하고 claude.ai에 연결합니다.
+2. **보호 규칙:** `main`은 PR, 승인 1건, 검사 통과가 필수이고 예외가 없어야 합니다. `staging`은 PR과 검사 통과를 필수로 합니다.
+3. **루틴:** claude.ai/code/routines에서 저장소를 골라 만들고 API 트리거를 추가합니다. 프롬프트:
+
+   ```
+   함께 전달된 텍스트는 저장소 주인이 MAO-server에 등록한 작업이다. 그 지시대로 수행해라.
+   전달된 작업이 없으면 아무것도 하지 마라.
+   ```
+
+## 설정
+
+| 환경 변수 | 내용 |
+|---|---|
+| `MAO_ADMIN_TOKEN` | 관리자 토큰. 32자 이상 |
+| `MAO_GITHUB_TOKEN` | **Claude 전용 계정**의 GitHub 토큰(classic). 공개 저장소는 `public_repo`, 비공개는 `repo` |
+| `MAO_ROUTINE_TOKEN_<프로젝트>` | 루틴 토큰. 프로젝트 `mao-lab`이면 `MAO_ROUTINE_TOKEN_MAO_LAB` |
+| `MAO_GITHUB_WEBHOOK_SECRET` | webhook 비밀값. 없으면 webhook을 끄고 주기적으로만 확인 |
+| `MAO_POLL_SECONDS` | 확인 주기(기본 120초) |
+| `MAO_JOB_TIMEOUT_HOURS` | 작업 제한 시간(기본 6시간) |
+| `MAO_BREAK_TIMEOUT_HOURS` | 깨뜨려 보기 제한 시간(기본 1시간) |
+| `MAO_JOBS_DB_PATH`, `MAO_HOST`, `MAO_PORT` | 기본 `data/jobs.db`, `127.0.0.1`, `8000` |
 
 ## 실행
 
-```powershell
-docker compose up -d --build     # http://127.0.0.1:8000, API 문서: /docs
-docker compose logs -f
-docker compose down              # 데이터 유지
-docker compose down -v           # 데이터(볼륨)까지 삭제
-```
-
-- 호스트의 `127.0.0.1`에만 포트를 연다 (기본은 인증이 없으므로 외부 노출 금지). 포트 변경: `$env:MAO_PORT=9000; docker compose up -d`
-- DB는 named volume `mao-data`(컨테이너 `/data/mao.db`)에 저장되어 재시작·재빌드 후에도 유지된다.
-
-환경 변수: `MAO_DB_PATH`(기본: MAO-server 폴더의 부모 폴더의 `data/mao.db`, 컨테이너에서는 `/data/mao.db`), `MAO_HOST`, `MAO_PORT`, `MAO_AUTH`(기본 `off`, `on`/`off` 외 값이면 기동 실패), `MAO_ADMIN_TOKEN`(부트스트랩 admin 토큰, DB에 저장 안 함, 32자 이상; 빈 값은 없음과 같다), `MAO_CORS_ORIGINS`(기본 빈 값, 아래 "CORS"), `MAO_MAX_ACTIVE_WORKFLOWS`(기본 3), `MAO_MAX_ACTIVE_PER_REPO`(기본 1), `MAO_STALE_SECONDS`(기본 3600), `MAO_LEAD_LOST_SECONDS`(기본 300), `MAO_TOOL_EVENT_RETENTION_DAYS`(기본 30), `MAO_SWEEP_SECONDS`(정리 작업 주기, 기본 3600). 이미지 진입점만 읽는 `LITESTREAM_*`는 아래 "클라우드 배포".
-DB는 SQLite 파일이며 별도 DB 서버가 필요 없다. 태스크 보드(v1) DB는 열지 않는다(아래 "DB 스키마").
-
-### 인증
-
-설계: `docs/design/deploy.md` 5.2-5.5, `docs/design/workflow-model.md` 10. 코드: `board/auth/`.
-
-- `MAO_AUTH=off`(기본): 검사 없음. `Authorization` 헤더는 무시한다. 사람 전용 동작도 검사하지 않는다(개발 환경).
-- `MAO_AUTH=on`: 모든 요청에 `Authorization: Bearer <토큰>`이 필요하다. 공개 경로: `GET /health`, `/docs`, `/redoc`, `/openapi.json`, 모든 `OPTIONS`.
-- 토큰 범위: `admin` ⊃ `write` ⊃ `read`. 필요 범위: `/auth/tokens*` 전부 `admin`, `GET /auth/whoami` `read`, 그 밖 `GET`/`HEAD` `read`, `POST`/`PATCH`/`PUT`/`DELETE` `write`.
-- **토큰 종류** `kind`: `human` | `agent`(기본). 사람 전용 동작(종료 기준 변경 승인, 최종 검증, Workflow 중단, Project 목표·전략·피드백 변경)은 `human` 토큰만 할 수 있다(아니면 403 `HUMAN_REQUIRED`). 대시보드 토큰은 `kind: "human"`으로 발급한다. `MAO_ADMIN_TOKEN`은 `human`.
-- 토큰은 `api_tokens` 테이블에 SHA-256 해시로만 저장한다. 토큰 문자열은 `mao_` + 43자, id는 `tok_` + 8 hex, 이름은 회수 뒤에도 재사용 불가. `last_used_at`은 토큰마다 60초에 한 번만 갱신한다. 회수된 토큰은 다음 요청부터 401.
-- `MAO_ADMIN_TOKEN`과 같은 토큰은 주체 이름 `admin-env`, 범위 `admin`.
-- 통과한 요청의 주체(`name`, `scope`, `kind`)는 `request.state.principal`과 contextvar `board.auth.context.principal`에 있다. `X-Actor`는 그대로 자기 신고 이름이다.
-- 실패 응답(헤더 `WWW-Authenticate: Bearer`): 헤더 없음·형식 틀림 401 `"missing bearer token"`, 모르는·회수된 토큰 401 `"invalid token"`, 범위 부족 403 `FORBIDDEN` `"needs scope write"`(또는 `admin`).
-- 기동 실패(`RuntimeError`): `MAO_AUTH must be on or off`; `MAO_ADMIN_TOKEN must be at least 32 characters`; `MAO_AUTH=on needs MAO_ADMIN_TOKEN or an admin token`.
-
-### CORS
-
-설계: `docs/design/deploy.md` 5.6. 코드: `board/core/config.py` `cors_origins`, `board/main.py` `create_app`.
-
-- `MAO_CORS_ORIGINS`: 쉼표로 구분한 정확한 출처(예: `https://board.example.com`, 끝 `/`는 뗀다). 비어 있으면(기본) CORS 미들웨어를 달지 않는다.
-- 값이 있으면 Starlette `CORSMiddleware`: 메서드 `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, 헤더 `Authorization`, `Content-Type`, `X-Actor`, `allow_credentials=False`, `max_age=600`.
-- 인증 미들웨어 바깥에 있어서 preflight(`OPTIONS`)는 토큰 없이 답하고, 401/403 응답에도 CORS 헤더가 붙는다.
-- `*`가 들어 있으면 기동 실패: `RuntimeError("MAO_CORS_ORIGINS must list exact origins, not *")`.
-
-### DB 스키마
-
-`PRAGMA user_version`으로 스키마 번호를 매긴다. 새 DB는 `2`로 만든다. 태스크 보드(`user_version` 1 이하) DB로 시작하면 파일을 바꾸지 않고 `RuntimeError`로 멈춘다. 이 서버는 그 DB를 올리지 않으므로 이전 서버 릴리스로 먼저 올린다.
-
-### 테스트
-
-```powershell
-python -m venv .venv
-.venv\Scripts\pip install -e .[dev]
-.venv\Scripts\python -m pytest
-```
-
-바뀐 도메인의 테스트만 돌리기:
-
-```powershell
-.venv\Scripts\python scripts/test_changed.py             # main 대비 바뀐 도메인만 pytest
-.venv\Scripts\python scripts/test_changed.py --dry-run   # 고른 테스트 경로만 출력
-.venv\Scripts\python scripts/test_changed.py --base origin/main -- -x -q   # 기준 브랜치, pytest 인자
-```
-
-- 바뀐 파일 = `--base`(기본 `main`)와 HEAD의 merge base 대비 diff (커밋·스테이지·작업 중 변경) + untracked 파일.
-- `board/<도메인>/` 또는 `tests/<도메인>/`이 바뀌면 그 도메인과, 그 도메인을 (직·간접) import하는 도메인의 `tests/<도메인>/`을 돌린다. 의존 관계는 `board/` 소스의 import를 읽어 계산한다 (현재: auth → 전부 / events → events, projects, tasks, workflows / projects → projects, tasks, workflows / tasks ↔ workflows).
-- `board/core/`, `board/main.py` 같은 도메인 밖 파일, `tests/` 루트 파일, `pyproject.toml`, `Dockerfile`, 문서, 그 밖의 경로가 하나라도 바뀌면 전체 suite를 돌린다.
-- 바뀐 파일이 없으면 그렇게 알리고 exit 0. 종료 코드는 pytest의 것이다.
-
-### 코드 구조
+`.env.example`을 `.env`로 복사해 채운 뒤:
 
 ```
-board/                 도메인별 패키지 (각각 api.py: HTTP 라우트, models.py: 요청/응답 모델, service.py: 로직)
-  main.py              앱 생성, 에러 응답, 정리 백그라운드 작업 (오래된 도구 Event 삭제)
-  auth/                bearer 토큰 인증 (MAO_AUTH=on), 토큰 종류 human/agent, require_human
-  core/                공용 기반
-    config.py          포트·경로·인증 설정·필드 제한값·동시 실행 상한·위험 신호 기준
-    db.py              SQLite 스키마 (user_version 2), 트랜잭션
-    errors.py, fields.py, models.py, clock.py, helpers.py, deps.py
-  events/              활동 기록 (record, 목록, hooks의 도구 호출, 보관 기한 정리)
-  projects/            프로젝트, 저장소 목록, 목표·전략·피드백, 예약 프로젝트 inbox
-  workflows/           Workflow
-    state.py           상태 전환, 동시 실행 상한, 선행 Workflow, 사람 대기 자동 전환
-    service.py         생성·조회·수정·전환, 종료 기준(claim/review), 리드 세션, 위험 신호
-    requests.py        사람에게 가는 요청 (수신함), 해결 권한, 승인 효과
-  tasks/               Task (Workflow 안의 순차 체크리스트)
-    ids.py             Task ID 발급 (<KEY>-<n>, 키별 카운터), 해석 (대소문자, 옛 ID 별칭)
-    queries.py         조회
-    service.py         생성·수정·상태 변경
-tests/                 pytest, 도메인별 폴더 (auth/, core/, events/, projects/, tasks/, workflows/)
-  helpers.py           공용 HTTP 헬퍼
-  board_fixtures.py    fixture (client, server_url, clock)
-scripts/
-  test_changed.py      바뀐 도메인의 테스트만 실행
-  backup_db.py         실행 중에도 안전한 SQLite 복사본 (sqlite3 backup API)
-deploy/
-  entrypoint.sh        이미지 진입점 (LITESTREAM_REPLICA_URL이 있으면 Litestream 아래에서 실행)
-  litestream.yml       Litestream 설정 (값은 모두 env)
-.github/workflows/ci.yml  PR·main push 테스트 (배포는 Render가 한다)
-render.yaml            Render Blueprint
-Dockerfile             보드 이미지 (board, deploy, 버전 고정 Litestream)
-docker-compose.yml     mao-server (127.0.0.1:8000, mao-data 볼륨)
+docker compose up -d --build
 ```
 
-테스트의 `clock` fixture는 서버 시계 `board.core.clock.utcnow`를 바꿔 끼운다. 서버 코드는 시계를 `clock.utcnow()`처럼 모듈을 거쳐 불러야 이 교체가 먹힌다.
-
-### API 호환성
-
-에이전트 팀과 대시보드는 HTTP API만 쓴다. 엔드포인트·필드·에러 코드를 바꾸면 Multi-Agent-Orchestration의 `mao_mcp/`와 MAO-dashboard를 함께 고친다. 1 → 2 전환에서 태스크 보드 API(`/board`, `/tasks/claim-next`, `/tasks/{id}/status`, `/tasks/{id}/heartbeat`, `DELETE /tasks/{id}`, `/statuses*`, `/transitions*`)는 없어졌다.
-
-시작 승인 단계도 없어졌다("추가만" 규칙의 예외): 전환 `submit`, 상태 `awaiting_approval`, 요청 `interpretation`, 에러 `APPROVAL_REQUIRED`. `start`가 draft를 바로 시작한다. `small` 필드는 계속 받지만 시작 조건에 쓰지 않는다. 옛 DB에 남은 `awaiting_approval`(`held_from` 포함)은 서버 시작 때 `draft`가 되고, 열린 `interpretation` 요청은 `withdrawn`이 된다.
-
-## 클라우드 배포
-
-설계: `docs/design/deploy.md` 5.1, 5.8-5.12. 코드: `render.yaml`, `Dockerfile`, `deploy/` (`entrypoint.sh`, `litestream.yml`), `scripts/backup_db.py`, `.github/workflows/ci.yml`. 로컬 compose는 그대로다.
-
-### 구성
+프로젝트를 등록합니다(관리자 토큰).
 
 ```
-에이전트 팀/디스패처/MCP ──HTTPS + Bearer──▶ [Render, TLS 종료] ─HTTP─▶ mao-server (1개) ── /data/mao.db (디스크)
-브라우저(대시보드, 정적 출처) ──HTTPS + Bearer + CORS──┘                                 └─ Litestream ─▶ Cloudflare R2
+POST /projects
+{"id": "mao-lab", "name": "MAO lab", "repo": "devjhwan/mao-lab", "routine_id": "trig_...", "checks": ["test"]}
 ```
 
-- 인스턴스는 정확히 1개. 배포는 "멈춘 뒤 시작"(두 컨테이너가 같은 DB를 쓰지 않게).
-- `/health`는 인증 없이 열려 있어 헬스체크가 쓴다.
-- 에이전트 팀(오케스트레이터·디스패처)은 지금처럼 로컬에서 돌고 `MAO_URL`만 클라우드 주소로 바꾼다.
+일반 Claude에 줄 토큰을 만들고(`POST /auth/tokens`, `{"name": "claude", "scope": "write"}`) 연결합니다.
 
-### 이미지와 Litestream 복제
+```
+claude mcp add --transport http mao http://127.0.0.1:8000/mcp --header "Authorization: Bearer <토큰>"
+```
 
-이미지 진입점 `deploy/entrypoint.sh`:
+`write` 토큰으로는 작업을 등록·조회·취소·재시도할 수 있고, 프로젝트와 토큰은 바꿀 수 없습니다.
 
-- 컨테이너는 root로 시작한다. 진입점이 `MAO_DB_PATH`의 디렉터리(기본 `/data`, Render 디스크처럼 root 소유여도)를 만들고 그 안에서 `mao`(uid 1000) 소유가 아닌 것만 `mao`로 바꾼다(심볼릭 링크는 따라가지 않는다). 이렇게 만들고 바꾸는 것은 그 디렉터리의 실제 경로(심볼릭 링크·`..`를 푼 경로)가 `/data`이거나 그 아래일 때뿐이다. 아니면 경고만 찍고 아무것도 만들거나 바꾸지 않는다. 그 뒤 아래 명령(보드, Litestream, 인자로 준 명령)을 모두 `setpriv`로 `mao` 권한으로 실행한다. `-u 1000`처럼 처음부터 root가 아닌 사용자로 띄우면 소유권 변경·권한 낮추기 없이 그대로 실행한다.
-- `LITESTREAM_REPLICA_URL`이 없거나 비면 `exec python -m board`(지금과 같음, 로컬 compose는 이 경우).
-- 있으면 `litestream restore -if-db-not-exists -if-replica-exists`로 빈 볼륨에 복제본을 되살린 뒤 `litestream replicate -exec "python -m board"`로 보드를 띄우고 WAL 변경을 버킷으로 계속 보낸다.
-- 인자를 주면 그 명령을 대신 실행한다(`docker run --rm -it <이미지> sh`).
+## Render 배포
 
-Litestream은 `Dockerfile`에서 버전을 고정한다(`litestream/litestream:0.3.13`). 환경 변수(값은 모두 실행 환경에서, 파일에 넣지 않는다):
+`render.yaml`이 서비스와 디스크를 만듭니다. 대시보드에서 `MAO_ADMIN_TOKEN`, `MAO_GITHUB_TOKEN`,
+`MAO_GITHUB_WEBHOOK_SECRET`을 넣고 `MAO_ROUTINE_TOKEN_<프로젝트>`를 추가합니다. GitHub 저장소의 webhook은
+`https://<주소>/webhooks/github`, `application/json`, 이벤트는 Pull requests와 Check runs입니다.
 
-| 이름 | 예 / 기본 | 의미 |
-|---|---|---|
-| `LITESTREAM_REPLICA_URL` | `s3://mao-backup/mao.db` | R2 버킷과 경로. 없으면 복제 안 함 |
-| `LITESTREAM_ENDPOINT` | `https://<account id>.r2.cloudflarestorage.com` | R2 S3 API 엔드포인트 |
-| `LITESTREAM_REGION` | 기본 `auto` | R2는 `auto` |
-| `LITESTREAM_ACCESS_KEY_ID`, `LITESTREAM_SECRET_ACCESS_KEY` | 비밀 | R2 API 토큰(해당 버킷 Object Read & Write) |
+DB를 Cloudflare R2에 백업하려면 `MAO_JOBS_REPLICA_URL`, `LITESTREAM_ENDPOINT`,
+`LITESTREAM_ACCESS_KEY_ID`, `LITESTREAM_SECRET_ACCESS_KEY`도 넣습니다. 수동 백업은
+`python scripts/backup_db.py SRC DST`입니다.
 
-수동 백업(실행 중에도 안전, 표준 라이브러리만 씀): `python scripts/backup_db.py SRC DST`. 결과는 WAL 없는 단일 파일이고 `integrity_check`를 통과해야 저장된다. 배포·롤백 전에 복사본을 남긴다.
+## 개발
 
-### Render (`render.yaml`)
+```
+pip install -e .[dev]
+pytest -q
+```
 
-서버는 Render의 유료 웹 서비스 하나로 돈다: `render.yaml` Blueprint, 런타임 Docker(이 저장소의 `Dockerfile`을 Render가 빌드), 요금제 `starter`(0.5 CPU, 512MB), 지역 `frankfurt`, 영구 디스크 1GB(`/data`, SQLite `MAO_DB_PATH=/data/mao.db`). TLS는 Render가 끝낸다(`https://<서비스>.onrender.com` 또는 연결한 도메인). 디스크가 붙은 서비스는 인스턴스가 1개뿐이고 새 배포는 옛 인스턴스를 멈춘 뒤 시작하므로 두 서버가 같은 DB를 쓰지 않는다. 헬스체크는 `/health`(인증 없음). `MAO_AUTH`는 `on`으로 고정되어 `MAO_ADMIN_TOKEN`(또는 DB의 admin 토큰)이 없으면 열린 채로 뜨지 않고 기동에 실패한다. 이미지는 `MAO_PORT=8000`에서 듣고 `PORT=8000`이 Render에 그 포트를 알린다.
-
-처음 한 번:
-
-1. R2 버킷과 API 토큰(해당 버킷 Object Read & Write)을 만든다(위 "이미지와 Litestream 복제").
-2. 로컬 보드를 옮겨 오려면 서비스를 만들기 전에 아래 "로컬 보드 데이터 옮기기"를 한다(빈 디스크일 때만 복제본을 되살리기 때문).
-3. Render 대시보드: New -> Blueprint -> GitHub 저장소 `devjhwan/MAO-server` 연결. Render가 `render.yaml`을 읽고 `sync: false` 비밀 값을 묻는다(아래 표). 값은 Render에만 둔다.
-4. 생성(Apply)하면 첫 빌드·배포가 된다. 확인: `curl https://<서비스>.onrender.com/health` -> `{"status":"ok"}`. 로그에 Litestream restore/replicate가 보인다.
-5. 에이전트 팀·디스패처의 `MAO_URL`을 그 주소로, 대시보드 출처를 `MAO_CORS_ORIGINS`에 넣는다.
-
-Render 비밀(`render.yaml`의 `sync: false`, Render 대시보드 Environment에서 입력·변경):
-
-| 이름 | 값 |
+| 위치 | 내용 |
 |---|---|
-| `MAO_ADMIN_TOKEN` | 부트스트랩 admin 토큰, 32자 이상 |
-| `MAO_CORS_ORIGINS` | 대시보드 출처(쉼표 구분, 예: `https://dash.example.com`). 없으면 빈 값 |
-| `LITESTREAM_REPLICA_URL` | `s3://<버킷>/<경로>`, 예: `s3://mao-backup/mao.db` |
-| `LITESTREAM_ENDPOINT` | `https://<account id>.r2.cloudflarestorage.com` |
-| `LITESTREAM_ACCESS_KEY_ID`, `LITESTREAM_SECRET_ACCESS_KEY` | R2 API 토큰 키 |
-
-`render.yaml`에 값이 있는 env(`PORT`, `MAO_AUTH`, `MAO_DB_PATH`)는 Blueprint를 고쳐 바꾼다.
-
-### CI/CD (`.github/workflows/ci.yml`, Render 자동 배포)
-
-- `test`: PR과 `main` push에서 `pip install -e .[dev]` + `pytest -q`. 워크플로에는 배포 작업도 GitHub secret도 없다.
-- 배포: Render가 `main`을 직접 빌드·배포한다. `autoDeployTrigger: checksPass`라 그 커밋의 GitHub 검사(위 `test`)가 통과한 뒤에만 배포한다. PR, 다른 브랜치는 배포하지 않는다.
-- 롤백: Render 대시보드 Events에서 이전 배포를 Rollback. DB 마이그레이션은 앞으로만 가므로, 옛 DB가 필요하면 R2의 Litestream 복제본에서 배포 전 시점으로 되살린다(`litestream restore -timestamp <시각>`, 아래 "로컬 보드 데이터 옮기기"의 이미지 명령과 같은 env).
-
-### 비밀 관리
-
-| 비밀 | 어디에 |
-|---|---|
-| `MAO_ADMIN_TOKEN`, `MAO_CORS_ORIGINS`, Litestream 키 | Render 서비스 Environment(`render.yaml`의 `sync: false`). 저장소·이미지·GitHub에 넣지 않음 |
-| 팀/디스패처 `MAO_TOKEN` (write) | 실행 기계의 사용자 env 또는 CI secret. `.mcp.json`에는 `${MAO_TOKEN:-}` 참조만 |
-| 대시보드 read 토큰 | 사용자 브라우저 저장소. 빌드에 넣지 않음 |
-| 배포 자격 | 없음. Render가 GitHub 앱 연결로 저장소를 읽는다 |
-
-토큰은 팀마다 하나(`name`=팀 이름)로 발급해 회수 단위를 작게 한다. 부트스트랩 후 `POST /auth/tokens`로 admin 토큰을 만들면 `MAO_ADMIN_TOKEN`은 지워도 된다.
-
-### 로컬 보드 데이터 옮기기
-
-1. 진행 중 작업(lease가 있는 태스크)을 끝내거나 돌려놓고 MCP 세션·디스패처를 멈춘다.
-2. `docker compose stop` 후 볼륨에서 DB를 꺼낸다. `scripts/backup_db.py`를 빈 로컬 폴더에 복사하고 그 폴더에서:
-   ```powershell
-   docker run --rm -v mao-server_mao-data:/data -v "${PWD}:/out" python:3.13-slim python /out/backup_db.py /data/mao.db /out/mao.db
-   ```
-3. `mao.db`를 Litestream으로 R2에 올린다. Render 디스크에 파일을 직접 복사하지 않고, 빈 디스크로 처음 뜰 때 진입점이 `litestream restore -if-db-not-exists`로 이 복제본을 내려받는다. 같은 폴더에서 이미지를 빌드해 `litestream replicate`만 돌린다(인자를 주면 진입점이 그 명령을 실행한다). 값은 Render에 넣을 것과 같다:
-   ```powershell
-   docker build -t mao-server <MAO-server 체크아웃>
-   docker run --rm -v "${PWD}:/data" -e MAO_DB_PATH=/data/mao.db -e LITESTREAM_REGION=auto `
-     -e LITESTREAM_REPLICA_URL -e LITESTREAM_ENDPOINT -e LITESTREAM_ACCESS_KEY_ID -e LITESTREAM_SECRET_ACCESS_KEY `
-     mao-server litestream replicate -config /app/deploy/litestream.yml
-   ```
-   (`-e 이름`만 쓰면 현재 셸의 `$env:LITESTREAM_...` 값을 넘긴다. `-u 0`은 필요 없다: 진입점이 `/data`를 `mao` 소유로 바꾼 뒤 `mao`로 실행한다.) 로그에 snapshot을 썼다는 줄이 나오면 Ctrl+C. 확인: 같은 `docker run`에서 마지막 줄을 `mao-server litestream snapshots -config /app/deploy/litestream.yml /data/mao.db`로 바꿔 snapshot이 보이면 된다.
-4. 그다음 Render 서비스를 만든다(위 "Render" 3번, 같은 `LITESTREAM_REPLICA_URL`). 이미 빈 DB로 띄웠다면 디스크에 `mao.db`가 있어 되살리지 않는다: 3번을 새 경로(`LITESTREAM_REPLICA_URL`)로 하고, Render Shell에서 `rm -f /data/mao.db /data/mao.db-wal /data/mao.db-shm && rm -rf /data/.mao.db-litestream` 한 뒤 서비스 env의 `LITESTREAM_REPLICA_URL`을 새 경로로 바꿔 재배포한다(옛 경로 객체는 지운다).
-5. `MAO_AUTH=on`, `MAO_ADMIN_TOKEN`으로 기동한 뒤 `GET /workflows?include_legacy=true`가 로컬과 같은지 비교한다.
-6. 토큰 발급: 에이전트 세션마다 write(`kind: agent`), 대시보드 사용자마다 write(`kind: human`, 승인 버튼용).
-7. 로컬 compose는 지우지 않고 멈춰 둔다(되돌릴 곳).
-
-프로젝트 저장소 경로(`repos[].path`)는 바꾸지 않는다. 에이전트 팀이 로컬에서 돌므로 로컬 경로가 그대로 맞다.
-
-## API
-
-명세의 자세한 규칙(상태 전환표, 요청 종류, 권한, 위험 신호)은 [`docs/design/workflow-model.md`](docs/design/workflow-model.md). 요청 본문은 알 수 없는 필드를 거부한다(422). 쓰기 요청의 `X-Actor` 헤더는 Event의 `actor`가 된다.
-
-### Project
-
-| 메서드 | 경로 | 설명 |
-|---|---|---|
-| POST | `/projects` | `{id, key, name, context?, conventions?, repos?, goal?, strategy?, feedback?}` → 201. `repos`: `[{name, path, default_branch?, setup?, test_command?}]` |
-| GET | `/projects`, `/projects/{id}` | 목록·조회. `workflows`에 상태별 Workflow 수 |
-| PATCH | `/projects/{id}` | 부분 수정, `repos`는 전체 교체. `goal`·`strategy`·`feedback` 변경은 사람 전용 |
-| DELETE | `/projects/{id}?expected_version=` | Workflow가 있으면 409 `PROJECT_HAS_WORKFLOWS` |
-
-- `key`: `^[A-Z][A-Z0-9]{1,5}$`, 소문자는 대문자로, 보드 안에서 유일, 바꿀 수 없음, `TK` 예약. Workflow ID `<KEY>-W<n>`과 Task ID `<KEY>-<n>`에 쓰인다.
-- 예약 프로젝트 `inbox`(키 `INBOX`): 저장소 없음, 수정·삭제 불가.
-
-### Workflow
-
-| 메서드 | 경로 | 설명 |
-|---|---|---|
-| POST | `/workflows` | `{project_id, title, intent, goal?, interpretation?, small?, depends?, repos?, criteria?}` → 201, 상태 `draft`. `intent`는 사람의 말 그대로이며 바꿀 수 없다 |
-| GET | `/workflows?project_id=&state=&include_legacy=` | 요약 목록 (Task 목록 없음, `task_counts`). legacy는 기본 제외 |
-| GET | `/workflows/{id}` | 전체: 종료 기준, `progress`, `tasks`(실행 순), `open_requests`, `risks`, `lead` |
-| PATCH | `/workflows/{id}` | `title`, `goal`, `interpretation`, `small`(draft에서만), `depends`, `lead_risks` |
-| POST | `/workflows/{id}/transition` | `{action, reason?, evidence?, reviewer?}`. action: `start`(draft → in_progress, 사람의 승인 없이. 기준 3~7개, 선행 완료, 상한. `small`과 무관), `hold`, `resume`, `submit_verification`(`evidence`와 통합 리뷰어 `reviewer` 필수), `abandon`(사람 전용) |
-| PUT | `/workflows/{id}/criteria` | `{criteria: [...]}` draft에서만, 전체 교체 |
-| POST | `/workflows/{id}/criteria/{n}/claim` | `{evidence}` unmet → in_review |
-| POST | `/workflows/{id}/criteria/{n}/review` | `{verdict: approve\|reject, notes?, reviewer}` in_review → met / unmet. `reviewer`는 리뷰어 서브에이전트의 agent id. claim 뒤에 그 Workflow의 hook이 `reviewer/<id>` 도구 호출을 기록하지 않았으면 422 `REVIEWER_NOT_SEEN`. 기준의 `reviewed_by`에 남는다 |
-| POST | `/workflows/{id}/lead` | `{session_id}` 리드 세션(앱 세션) 등록·교체. `lead.hook_session_id`를 비운다 |
-| POST | `/workflows/{id}/heartbeat` | `{session_id}` 앱 세션이나 hook 세션이면 받는다. hook 세션이 비어 있으면 첫 heartbeat가 묶는다(Event `session/hook_bound`). 그 밖에는 409 `LEAD_MISMATCH` |
-| PATCH | `/workflows/{id}/repos/{name}` | `{branch, base, worktree?}` 리드 홈을 준비할 때 기록. 이미 Workflow에 있는 저장소만(없으면 404 `REPO_NOT_FOUND`), 완료·중단 전에만 |
-| POST | `/workflows/{id}/repos/{name}/merged` | `{commit, base}` 최종 머지 기록. `done`일 때만(아니면 409 `NOT_DONE`). `merged_commit`·`merged_at`, Event `workflow/merged` |
-| GET | `/workflows/{id}/events?after=&limit=` | 그 Workflow의 Event |
-
-상태: `draft`, `in_progress`, `awaiting_human`, `awaiting_verification`, `done`, `on_hold`, `abandoned`. 종료 기준은 3~7개. 활성(`in_progress`, `awaiting_human`, `awaiting_verification`) Workflow 수와 저장소별 활성 수에 상한이 있다(409 `CAPACITY`).
-
-### Task
-
-| 메서드 | 경로 | 설명 |
-|---|---|---|
-| POST | `/workflows/{id}/tasks` | `{title, constraints?, inputs?, criteria?, after?, reason?}` → 201. 계획이 시작된 뒤(어떤 Task든 시작된 뒤)에는 `reason` 필수, `planned: false` |
-| GET | `/tasks?workflow_id=&project_id=&state=` | 목록 |
-| GET | `/tasks/{id}` | 조회 (대소문자 무시, 옛 ID 별칭) |
-| PATCH | `/tasks/{id}` | `title`, `constraints`, `inputs`, `criteria`, `artifacts`, `after`(이동). 계획 시작 뒤 내용 변경은 `reason` 필수, `edited: true` |
-| POST | `/tasks/{id}/state` | `{to, note?, concern?, reason?, request_id?, artifacts?}`. 한 Workflow에서 진행 중 Task는 하나. done은 `note`, blocked·cancelled는 `reason` 필수 |
-| GET | `/tasks/{id}/history` | 그 Task의 Event |
-
-Task 상태: `waiting`, `in_progress`, `done`, `blocked`, `cancelled`. 삭제는 없다.
-
-### 요청 (수신함)
-
-| 메서드 | 경로 | 설명 |
-|---|---|---|
-| POST | `/workflows/{id}/requests` | `{kind: question\|repo\|criteria_change, blocking?, task_id?, question?, repo?, changes?, reason?}` → 201 |
-| GET | `/requests?state=&workflow_id=&project_id=` | 목록. `state=open`이 수신함 |
-| GET | `/requests/{id}` | 조회 |
-| POST | `/requests/{id}/resolve` | `{decision: approve\|reject\|answer\|withdraw, answer?, verbatim?}` |
-
-`verification`(`submit_verification`이 만듦)도 요청이다. `criteria_change`·`verification`은 사람 전용, 나머지는 사람 토큰이 아니면 `verbatim`(사람의 말 그대로)이 필요하다. 막는 요청이 열리면 Workflow는 `awaiting_human`으로 바뀌고, 모두 닫히면 돌아온다.
-
-### Event
-
-| 메서드 | 경로 | 설명 |
-|---|---|---|
-| GET | `/events?after=&workflow_id=&task_id=&subject=&project_id=&limit=` | 오름차순, `limit` ≤ 500 |
-| POST | `/events/tool` | `{workflow_id, session_id, agent_id?, tool, target?, ok, duration_ms?, transcript_path?}` → 201. Claude Code hooks가 도구 호출마다 보낸다. 출력 본문은 보내지 않는다 |
-
-Event 필드: `id`, `project_id`, `workflow_id`, `subject`(`project`, `workflow`, `criterion`, `task`, `request`, `session`, `tool`), `subject_id`, `type`, `actor`, `token`(인증 토큰 이름, `MAO_AUTH=off`나 시스템 작업이면 null), `version`, `changes`(`{필드: [이전, 이후]}`), `meta`, `at`.
-
-### 인증 토큰
-
-| 메서드 | 경로 | 설명 |
-|---|---|---|
-| POST | `/auth/tokens` | `{name, scope, kind?}` → 201, 평문 `token`은 이 응답에만 |
-| GET | `/auth/tokens` | 목록 (평문·해시 없음) |
-| DELETE | `/auth/tokens/{id}` | 회수 |
-| GET | `/auth/whoami` | `{auth, name, scope, kind}` |
-
-### 에러 형식
-
-```json
-{ "error": { "code": "CAPACITY", "message": "repo server is already used by active workflow(s) MAO-W2", "repo": "server", "workflows": ["MAO-W2"] } }
-```
-
-## MCP 래퍼
-
-이 API를 MCP 도구로 감싼 stdio 서버(`mao_mcp`)는 Multi-Agent-Orchestration의 `mao_mcp/`에 있다. Workflow API로 옮기는 작업은 그쪽 재설계 2단계다.
+| `board/flow` | 작업을 다음 단계로 넘기는 엔진, GitHub·루틴 호출, webhook |
+| `board/jobs`, `board/projects` | 작업, 프로젝트 |
+| `board/mcp.py` | 일반 Claude가 쓰는 도구 |
+| `board/auth`, `board/core` | 토큰, DB, 설정, 기록 |

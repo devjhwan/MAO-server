@@ -1,0 +1,110 @@
+"""MCP endpoint (Streamable HTTP, stateless) so that an ordinary Claude can hand work over.
+
+Only what the tools need of the protocol: initialize, ping, tools/list, tools/call.
+"""
+
+import json
+from typing import Callable
+
+from fastapi import APIRouter, Request, Response
+from pydantic import BaseModel, ValidationError
+
+from board.core.errors import ApiError
+from board.core.models import Strict
+from board.jobs import service as jobs
+from board.jobs.models import JobCreate, JobQuery
+from board.projects.service import list_projects
+
+router = APIRouter()
+VERSIONS = ("2025-06-18", "2025-03-26")
+
+ASK_FIRST = (
+    "Before registering, work out which choices the request leaves open that would change how the result behaves: "
+    "inputs, edge cases, errors, scope. If there is any, do not pick for the user: ask all of them in one message, "
+    "with your suggestion for each, and wait for the answer. The session that does the job cannot ask. "
+    "Do not ask what the code or the conversation already answers; if nothing is open, register right away."
+)
+INSTRUCTIONS = (
+    "MAO-server has Claude cloud sessions do development work. When the user asks to hand work over, register a job "
+    f"instead of doing the work yourself. {ASK_FIRST} A finished job is on the staging branch; the user releases it "
+    "by merging the release pull request."
+)
+
+
+class _Nothing(Strict):
+    pass
+
+
+class _JobId(Strict):
+    job_id: int
+
+
+# name -> (description, argument model, changes something, function)
+TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
+    "list_projects": ("Projects that jobs can be registered for.", _Nothing, False, lambda c, a: list_projects(c)),
+    "register_job": (f"Hand a piece of development work to a cloud session. {ASK_FIRST}", JobCreate, True, jobs.create_job),
+    "search_jobs": ("List or search current and past jobs, newest first.", JobQuery, False, jobs.list_jobs),
+    "get_job": ("One job with its sessions, pull requests, results and history.", _JobId, False,
+                lambda c, a: jobs.get_details(c, a.job_id)),
+    "cancel_job": ("Cancel a job that is not on staging yet. Its cloud session is not stopped, but its work is not used.",
+                   _JobId, True, lambda c, a: jobs.cancel_job(c, a.job_id)),
+    "retry_job": ("Put a failed or cancelled job back in the queue.", _JobId, True,
+                  lambda c, a: jobs.retry_job(c, a.job_id)),
+}
+
+
+def _call_tool(request: Request, params: dict) -> dict:
+    _, model, changes, run = TOOLS[params["name"]]
+    try:
+        args = model.model_validate(params.get("arguments") or {})
+        with request.app.state.db.transaction(write=changes) as conn:
+            result = run(conn, args)
+    except (ApiError, ValidationError) as exc:
+        return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
+    if changes:
+        request.app.state.worker.wake()
+    return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]}
+
+
+def _initialize(request: Request, params: dict) -> dict:
+    asked = params.get("protocolVersion")
+    return {
+        "protocolVersion": asked if asked in VERSIONS else VERSIONS[0],
+        "capabilities": {"tools": {}},
+        "serverInfo": {"name": "mao-server", "version": request.app.version},
+        "instructions": INSTRUCTIONS,
+    }
+
+
+def _list_tools() -> dict:
+    return {"tools": [
+        {"name": name, "description": text, "inputSchema": model.model_json_schema(),
+         "annotations": {"readOnlyHint": not changes}}
+        for name, (text, model, changes, _) in TOOLS.items()
+    ]}
+
+
+def _error(id_, code: int, message: str) -> dict:
+    return {"jsonrpc": "2.0", "id": id_, "error": {"code": code, "message": message}}
+
+
+@router.post("/mcp")
+def mcp(request: Request, message: dict):
+    if "id" not in message:
+        return Response(status_code=202)  # a notification
+    id_, method, params = message["id"], message.get("method"), message.get("params") or {}
+    if not isinstance(params, dict):
+        return _error(id_, -32602, "params must be an object")
+    if method == "initialize":
+        result = _initialize(request, params)
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = _list_tools()
+    elif method == "tools/call":
+        if params.get("name") not in TOOLS:
+            return _error(id_, -32602, f"unknown tool {params.get('name')}")
+        result = _call_tool(request, params)
+    else:
+        return _error(id_, -32601, f"unknown method {method}")
+    return {"jsonrpc": "2.0", "id": id_, "result": result}

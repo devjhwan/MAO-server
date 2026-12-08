@@ -1,13 +1,9 @@
-"""Routes `/auth/tokens` (create/list/revoke) and `/auth/whoami` (docs/design/deploy.md 5.5).
-
-Scopes are enforced by board/auth/middleware.py when MAO_AUTH=on; with
-MAO_AUTH=off these routes need no token.
-"""
+"""Routes `/auth/tokens` (create/list/revoke). Admin scope (board/auth/middleware.py)."""
 
 from fastapi import APIRouter, Request, Response
 
-from board.auth import context, service
-from board.auth.models import TokenCreate, TokenCreated, TokenInfo, WhoAmI
+from board.auth import service
+from board.auth.models import TokenCreate, TokenCreated, TokenInfo
 from board.core.deps import read, write
 from board.core.errors import ApiError
 
@@ -18,8 +14,8 @@ router = APIRouter()
 def create_token(body: TokenCreate, request: Request):
     with write(request) as conn:
         if service.name_taken(conn, body.name):
-            raise ApiError(409, "TOKEN_NAME_TAKEN", f"token name {body.name!r} is already used", field="name")
-        token_id, plaintext = service.create_token(conn, body.name, body.scope, body.kind)
+            raise ApiError(409, "TOKEN_NAME_TAKEN", f"token name {body.name!r} is already used")
+        token_id, plaintext = service.create_token(conn, body.name, body.scope)
         return {**service.get_token(conn, token_id), "token": plaintext}
 
 
@@ -35,11 +31,3 @@ def revoke_token(token_id: str, request: Request):
         if not service.revoke_token(conn, token_id):
             raise ApiError(404, "TOKEN_NOT_FOUND", f"token {token_id} not found or already revoked")
     return Response(status_code=204)
-
-
-@router.get("/auth/whoami", response_model=WhoAmI)
-def whoami(request: Request):
-    if not request.app.state.auth_on:
-        return {"auth": "off", "name": None, "scope": "admin", "kind": "human"}
-    p = context.current()
-    return {"auth": "on", "name": p.name, "scope": p.scope, "kind": p.kind}

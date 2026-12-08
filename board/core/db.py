@@ -3,174 +3,67 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Iterator
 
-# Schema version 2 (docs/design/workflow-model.md 3). A task-board DB (version 1
-# or older) is refused at startup (`Database`).
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (
-    id          TEXT PRIMARY KEY,
-    key         TEXT NOT NULL UNIQUE,  -- immutable short code
-    name        TEXT NOT NULL,
-    context     TEXT NOT NULL DEFAULT '',
-    conventions TEXT NOT NULL DEFAULT '[]',  -- JSON array
-    goal        TEXT NOT NULL DEFAULT '',
-    strategy    TEXT NOT NULL DEFAULT '',
-    feedback    TEXT NOT NULL DEFAULT '',
-    version     INTEGER NOT NULL,
-    created_at  TEXT NOT NULL,
-    updated_at  TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS project_repos (
-    project_id     TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    id             TEXT PRIMARY KEY,
     name           TEXT NOT NULL,
-    path           TEXT NOT NULL,
-    default_branch TEXT,
-    setup          TEXT NOT NULL DEFAULT '[]',  -- JSON array of commands
-    test_command   TEXT NOT NULL DEFAULT '',
-    position       INTEGER NOT NULL,
-    PRIMARY KEY (project_id, name)
+    repo           TEXT NOT NULL UNIQUE COLLATE NOCASE,  -- owner/name on GitHub
+    routine_id     TEXT NOT NULL,
+    staging_branch TEXT NOT NULL,
+    main_branch    TEXT NOT NULL,
+    checks         TEXT NOT NULL,         -- JSON array of required GitHub Actions job names
+    created_at     TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS workflows (
-    id                  TEXT PRIMARY KEY,           -- <KEY>-W<n>
-    num                 INTEGER NOT NULL UNIQUE,    -- creation order
-    project_id          TEXT NOT NULL REFERENCES projects(id),
-    title               TEXT NOT NULL,
-    goal                TEXT NOT NULL DEFAULT '',
-    intent              TEXT NOT NULL DEFAULT '',   -- the human's words, verbatim
-    interpretation      TEXT NOT NULL DEFAULT '',
-    state               TEXT NOT NULL,
-    small               INTEGER NOT NULL DEFAULT 0,
-    legacy              INTEGER NOT NULL DEFAULT 0,
-    held_from           TEXT,
-    hold_reason         TEXT,
-    abandon_reason      TEXT,
-    lead_session_id     TEXT,           -- the lead's app session (the top session messages it)
-    lead_hook_session_id TEXT,          -- the Claude Code session id its hooks send; the first heartbeat binds it
-    lead_heartbeat_at   TEXT,
-    lead_risks          TEXT NOT NULL DEFAULT '[]',
-    version             INTEGER NOT NULL,
-    created_at          TEXT NOT NULL,
-    updated_at          TEXT NOT NULL,
-    started_at          TEXT,
-    verify_requested_at TEXT,
-    done_at             TEXT
+CREATE TABLE IF NOT EXISTS jobs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    title      TEXT NOT NULL,
+    request    TEXT NOT NULL,
+    criteria   TEXT NOT NULL,             -- JSON array
+    depends    TEXT NOT NULL,             -- JSON array of job ids
+    state      TEXT NOT NULL CHECK (state IN
+        ('queued', 'running', 'checking', 'staged', 'released', 'failed', 'cancelled')),
+    detail     TEXT NOT NULL DEFAULT '',  -- why it is where it is
+    release_pr INTEGER,
+    light      INTEGER NOT NULL DEFAULT 0,  -- 1: merged without being attacked first
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_workflows_project ON workflows(project_id, state);
+-- At most one active job per project (= repository).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_active ON jobs(project_id) WHERE state IN ('running', 'checking');
 
-CREATE TABLE IF NOT EXISTS workflow_depends (
-    workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-    depends_on  TEXT NOT NULL REFERENCES workflows(id),
-    PRIMARY KEY (workflow_id, depends_on)
-);
-
-CREATE TABLE IF NOT EXISTS workflow_repos (
-    workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-    repo        TEXT NOT NULL,  -- project_repos.name of the workflow's project
-    branch      TEXT,
-    base        TEXT,
-    worktree    TEXT,           -- the lead's worktree, recorded when its home folder is prepared
-    merged_commit TEXT,         -- base tip after the final merge (workflow done)
-    merged_at   TEXT,
-    PRIMARY KEY (workflow_id, repo)
-);
-
-CREATE TABLE IF NOT EXISTS criteria (
-    workflow_id    TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-    num            INTEGER NOT NULL,
-    text           TEXT NOT NULL,
-    state          TEXT NOT NULL,  -- unmet | in_review | met | removed
-    evidence       TEXT NOT NULL DEFAULT '',
-    review_notes   TEXT NOT NULL DEFAULT '',
-    rejected_count INTEGER NOT NULL DEFAULT 0,
-    reviewed_by    TEXT,  -- agent id of the reviewer subagent behind the last verdict
-    version        INTEGER NOT NULL,
-    updated_at     TEXT NOT NULL,
-    PRIMARY KEY (workflow_id, num)
-);
-
-CREATE TABLE IF NOT EXISTS tasks (
-    id            TEXT PRIMARY KEY,           -- <KEY>-<n>
-    num           INTEGER NOT NULL UNIQUE,    -- creation order across the board
-    project_id    TEXT NOT NULL,
-    workflow_id   TEXT NOT NULL REFERENCES workflows(id),
-    position      REAL NOT NULL,              -- order inside the workflow = execution order
-    title         TEXT NOT NULL,
-    constraints   TEXT NOT NULL DEFAULT '[]',
-    inputs        TEXT NOT NULL DEFAULT '[]',
-    criteria      TEXT NOT NULL DEFAULT '[]', -- JSON array of criterion numbers
-    state         TEXT NOT NULL,              -- waiting | in_progress | done | blocked | cancelled
-    planned       INTEGER NOT NULL,
-    edited        INTEGER NOT NULL DEFAULT 0,
-    blocked_reason TEXT,
-    request_id    INTEGER,
-    note          TEXT NOT NULL DEFAULT '',
-    concern       INTEGER NOT NULL DEFAULT 0,
-    artifacts     TEXT NOT NULL DEFAULT '[]',
-    change_reason TEXT,
-    legacy        TEXT,                       -- JSON of the task board fields (migrated tasks)
-    version       INTEGER NOT NULL,
-    created_at    TEXT NOT NULL,
-    updated_at    TEXT NOT NULL,
-    started_at    TEXT,
-    done_at       TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_tasks_workflow ON tasks(workflow_id, position);
-
-CREATE TABLE IF NOT EXISTS requests (
+-- One cloud session: 'implement' works on a branch of its own, 'break' attacks the result.
+CREATE TABLE IF NOT EXISTS runs (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    workflow_id TEXT NOT NULL REFERENCES workflows(id),
-    task_id     TEXT,
-    kind        TEXT NOT NULL,  -- question | repo | criteria_change | verification
-    blocking    INTEGER NOT NULL,
-    state       TEXT NOT NULL,  -- open | approved | rejected | answered | withdrawn
-    payload     TEXT NOT NULL DEFAULT '{}',
-    answer      TEXT,
-    verbatim    TEXT,
-    created_by  TEXT,
-    resolved_by TEXT,
-    created_at  TEXT NOT NULL,
-    resolved_at TEXT
+    job_id      INTEGER NOT NULL REFERENCES jobs(id),
+    branch      TEXT NOT NULL DEFAULT '',
+    session_url TEXT,
+    pr          INTEGER,
+    head_sha    TEXT,
+    summary     TEXT NOT NULL DEFAULT '',  -- implement: the PR body; break: the verdict
+    started_at  TEXT NOT NULL,
+    kind        TEXT NOT NULL DEFAULT 'implement',
+    key         TEXT                       -- break: proves that a verdict comes from this session
 );
-CREATE INDEX IF NOT EXISTS idx_requests_open ON requests(state, workflow_id);
+CREATE INDEX IF NOT EXISTS idx_runs_job ON runs(job_id);
 
--- Activity history. No FKs so history survives deletions.
 CREATE TABLE IF NOT EXISTS events (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_id  TEXT,
-    workflow_id TEXT,
-    subject     TEXT NOT NULL,  -- project | workflow | criterion | task | request | session | tool
-    subject_id  TEXT,
-    type        TEXT NOT NULL,
-    actor       TEXT,
-    token       TEXT,           -- authenticated token name; NULL for system work or MAO_AUTH=off
-    version     INTEGER,
-    changes     TEXT NOT NULL DEFAULT '{}',
-    meta        TEXT,
-    at          TEXT NOT NULL
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL,
+    job_id     INTEGER,
+    type       TEXT NOT NULL,
+    detail     TEXT NOT NULL DEFAULT '',
+    actor      TEXT,                       -- token name; NULL for the server itself
+    at         TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_events_workflow ON events(workflow_id, id);
-CREATE INDEX IF NOT EXISTS idx_events_subject ON events(subject, subject_id, id);
+CREATE INDEX IF NOT EXISTS idx_events_job ON events(job_id, id);
 
--- Old task ID -> current ID (case-insensitive lookups use the upper-case form).
-CREATE TABLE IF NOT EXISTS task_aliases (
-    old_id TEXT PRIMARY KEY,
-    new_id TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_task_aliases_new ON task_aliases(new_id);
-
--- Monotonic id counters so deleted ids are never reused.
-CREATE TABLE IF NOT EXISTS counters (
-    name  TEXT PRIMARY KEY,
-    value INTEGER NOT NULL
-);
-
--- API tokens (board/auth). Only the SHA-256 hex of the token is stored.
-CREATE TABLE IF NOT EXISTS api_tokens (
+-- Only the SHA-256 hex of a token is stored.
+CREATE TABLE IF NOT EXISTS tokens (
     id           TEXT PRIMARY KEY,  -- tok_ + 8 hex
     name         TEXT NOT NULL UNIQUE,
     scope        TEXT NOT NULL CHECK (scope IN ('read', 'write', 'admin')),
-    kind         TEXT NOT NULL DEFAULT 'agent' CHECK (kind IN ('human', 'agent')),
     hash         TEXT NOT NULL UNIQUE,
     created_at   TEXT NOT NULL,
     last_used_at TEXT,
@@ -178,47 +71,33 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 );
 """
 
-SCHEMA_VERSION = 2
-
-
-def is_v1(conn: sqlite3.Connection) -> bool:
-    """True for a task-board DB (schema version 1 or older): `tasks` has `goal`."""
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
-    return "goal" in cols
-
-
-def create_schema(conn: sqlite3.Connection) -> None:
-    conn.executescript(SCHEMA)
-    for name in ("task", "workflow"):
-        conn.execute("INSERT OR IGNORE INTO counters (name, value) VALUES (?, 0)", (name,))
+SCHEMA_VERSION = 4
+MIGRATIONS = {  # from version -> statements
+    3: """
+ALTER TABLE jobs ADD COLUMN light INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'implement';
+ALTER TABLE runs ADD COLUMN key TEXT;
+""",
+}
 
 
 class Database:
-    """Embedded SQLite file. One connection per transaction.
-
-    A new DB gets the current schema and version here. An old task-board DB raises
-    RuntimeError before anything is written to it.
-    """
+    """Embedded SQLite file. One connection per transaction."""
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if is_v1(conn):  # check first: switching to WAL already writes to the file
-                raise RuntimeError(
-                    f"{self.path} is a task-board DB (user_version {version}) and this server no longer "
-                    "upgrades it; it was left unchanged. Upgrade it with an earlier server release first."
-                )
+            empty = conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()[0] == 0
+            if version != SCHEMA_VERSION and version not in MIGRATIONS and not (version == 0 and empty):
+                # Checked before anything is written, so the file stays as it was.
+                raise RuntimeError(f"{self.path} has schema version {version}; this server needs {SCHEMA_VERSION}")
             conn.execute("PRAGMA journal_mode = WAL")
-            create_schema(conn)
-            if version == 0:
-                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            conn.executescript(f"BEGIN; {MIGRATIONS.get(version, '')} {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;")
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(
-            self.path, isolation_level=None, timeout=10, check_same_thread=False
-        )
+        conn = sqlite3.connect(self.path, isolation_level=None, timeout=10, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
@@ -226,14 +105,15 @@ class Database:
     @contextmanager
     def transaction(self, write: bool = False) -> Iterator[sqlite3.Connection]:
         # BEGIN IMMEDIATE takes the write lock up front, so read-check-write
-        # sequences (version checks, state transitions) are atomic.
+        # sequences (state transitions) are atomic.
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield conn
             conn.execute("COMMIT")
         except BaseException:
-            conn.execute("ROLLBACK")
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
             raise
         finally:
             conn.close()

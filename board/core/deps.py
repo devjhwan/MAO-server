@@ -1,28 +1,15 @@
-"""Shared request dependencies: transactions and the X-Actor header."""
+"""Shared request helpers: transactions."""
 
-import sqlite3
-from contextlib import contextmanager
-from typing import Annotated, Iterator
+from contextlib import AbstractContextManager
+from sqlite3 import Connection
 
-from fastapi import Depends, Header, Request
-
-
-@contextmanager
-def read(request: Request) -> Iterator[sqlite3.Connection]:
-    with request.app.state.db.transaction() as conn:
-        yield conn
+from fastapi import Request
 
 
-@contextmanager
-def write(request: Request) -> Iterator[sqlite3.Connection]:
+def read(request: Request) -> AbstractContextManager[Connection]:
+    return request.app.state.db.transaction()
+
+
+def write(request: Request) -> AbstractContextManager[Connection]:
     """Write transaction: a request that fails leaves no changes."""
-    with request.app.state.db.transaction(write=True) as conn:
-        yield conn
-
-
-def _actor(x_actor: Annotated[str | None, Header(max_length=64)] = None) -> str | None:
-    """Optional `X-Actor` header recorded in the change history."""
-    return x_actor
-
-
-Actor = Annotated[str | None, Depends(_actor)]
+    return request.app.state.db.transaction(write=True)
