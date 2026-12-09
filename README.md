@@ -111,6 +111,10 @@ powershell -ExecutionPolicy Bypass -File scripts\new-project.ps1 -Path <폴더>
 저장소 주인이 직접 실행합니다. `main` 보호를 풀 수 있는 권한으로 로그인하기 때문에, 그 로그인은 어디에도 저장하지
 않습니다. 중간에 멈추면 다시 실행해도 됩니다. 끝난 뒤 Claude 계정으로 초대를 수락하고 루틴에 저장소를 추가합니다.
 
+## 측정
+
+MAO가 실제 서비스를 만드는 과정을 무엇으로 재고 어떻게 판정하는지는 [docs/metrics.md](docs/metrics.md)에 있습니다.
+
 ## 개발
 
 ```
