@@ -32,6 +32,11 @@ class Engine:
     def tick(self) -> None:
         with self.db.transaction() as conn:
             projects = list_projects(conn)
+        try:  # a new project's invitation to the Claude account: the server is that account
+            for repo in self.github.accept_invitations({p["repo"].lower() for p in projects}):
+                log.info("accepted the invitation to %s", repo)
+        except Exception:
+            log.exception("could not accept invitations")
         for project in projects:
             for step in (self._sync_active, self._release, self._start_next):
                 try:

@@ -10,6 +10,7 @@ class FakeGitHub:
         self.prs, self.checks, self.files, self.calls = {}, {}, {}, []
         self.refuse_merge, self.down, self.ahead = False, False, 1
         self.said, self.diffs = [], {}
+        self.invitations, self.accepted = [], []
 
     def open(self, head, base="staging", sha=None, **fields):
         n = len(self.prs) + 1
@@ -47,6 +48,12 @@ class FakeGitHub:
 
     def comments(self, repo, number):
         return self.said
+
+    def accept_invitations(self, repos):
+        found = [r for r in self.invitations if r.lower() in repos]
+        self.invitations = [r for r in self.invitations if r not in found]
+        self.accepted += found
+        return found
 
     def compare(self, repo, base, head):
         status, files = self.diffs.get((base, head), ("ahead", []))

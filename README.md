@@ -107,15 +107,19 @@ DB를 Cloudflare R2에 백업하려면 `LITESTREAM_REPLICA_URL`, `LITESTREAM_END
 
 ## 새 프로젝트
 
-첫 커밋이 있는 폴더를 공개 저장소로 만들고 MAO에 연결합니다. 폴더에는 `.github/CODEOWNERS`(`* @계정`)와
-검사 `test`가 있는 workflow가 필요합니다.
+GitHub Actions의 **New project** 워크플로가 공개 저장소를 만들고 MAO에 연결합니다. 프로젝트 이름만 넣고
+실행하면(Actions → New project → Run workflow, 또는 Claude가 실행) 저장소 주인의 승인을 기다렸다가 다음을 합니다.
 
-```
-powershell -ExecutionPolicy Bypass -File scripts\new-project.ps1 -Path <폴더>
-```
+- 저장소와 첫 커밋(`README.md`, `.github/CODEOWNERS`, 검사 `test`가 있는 workflow), `main`과 `staging`
+- 보호 규칙: `main`은 코드 소유자 승인 1건과 `test`, `staging`은 `test`. 둘 다 삭제와 강제 push 금지, 예외 없음
+- 병합한 브랜치 자동 삭제, Claude 계정 초대, webhook, MAO 등록. 초대는 MAO-server가 Claude 계정으로 수락합니다.
 
-저장소 주인이 직접 실행합니다. `main` 보호를 풀 수 있는 권한으로 로그인하기 때문에, 그 로그인은 어디에도 저장하지
-않습니다. 중간에 멈추면 다시 실행해도 됩니다. 끝난 뒤 Claude 계정으로 초대를 수락하고 루틴에 저장소를 추가합니다.
+중간에 멈추면 다시 실행해도 됩니다. 이미 된 단계는 건너뜁니다.
+
+처음 한 번 준비합니다. 저장소 주인의 fine-grained 토큰(All repositories, Administration·Contents·Webhooks·Workflows
+읽기·쓰기)을 만들고, 이 저장소에 Environment `new-project`를 만들어 승인자를 저장소 주인으로, 배포 브랜치를 `main`으로
+정한 뒤 비밀값 `OWNER_GITHUB_TOKEN`, `MAO_ADMIN_TOKEN`, `MAO_GITHUB_WEBHOOK_SECRET`을 넣습니다. 토큰이 만료되면 새
+토큰으로 바꿉니다. `main` 보호를 풀 수 있는 토큰이라 승인 없이는 쓰이지 않게 하고, Claude 계정에는 주지 않습니다.
 
 ## 측정
 

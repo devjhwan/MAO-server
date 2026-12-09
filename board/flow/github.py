@@ -65,6 +65,16 @@ class GitHub:
                 break
         return out
 
+    def accept_invitations(self, repos: set[str]) -> list[str]:
+        """Accept the pending invitations to these repositories (owner/name, lowercase). Returns the accepted ones."""
+        accepted = []
+        for invitation in self._call("GET", "/user/repository_invitations", params={"per_page": 100}):
+            repo = invitation["repository"]["full_name"].lower()
+            if repo in repos:
+                self._http.request("PATCH", f"/user/repository_invitations/{invitation['id']}").raise_for_status()
+                accepted.append(repo)
+        return accepted
+
     def compare(self, repo: str, base: str, head: str) -> dict:
         """`status` (identical, ahead, behind, diverged), `ahead_by` and at most 300 `files`."""
         return self._call("GET", f"/repos/{repo}/compare/{base}...{head}")

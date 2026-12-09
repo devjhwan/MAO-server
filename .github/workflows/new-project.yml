@@ -1,0 +1,36 @@
+# Creates a new project's repository and connects it to MAO-server (scripts/new_project.py).
+# The owner's token lives only in the `new-project` environment, which the owner must approve and
+# which runs only from main, so a branch can neither use the token nor change what runs with it.
+name: New project
+
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: "Repository and project name: lowercase letters, digits and -"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency: new-project
+
+jobs:
+  create:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: new-project
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python scripts/new_project.py "$NAME"
+        env:
+          NAME: ${{ inputs.name }}
+          OWNER_GITHUB_TOKEN: ${{ secrets.OWNER_GITHUB_TOKEN }}
+          MAO_ADMIN_TOKEN: ${{ secrets.MAO_ADMIN_TOKEN }}
+          MAO_GITHUB_WEBHOOK_SECRET: ${{ secrets.MAO_GITHUB_WEBHOOK_SECRET }}

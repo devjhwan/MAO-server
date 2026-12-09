@@ -243,3 +243,18 @@ def test_staged_work_already_on_main_is_released(started, engine, job, github):
 def test_branches_never_repeat():
     """Job 1 of a new DB must not be taken for job 1 of an old one, whose PR is merged."""
     assert new_branch({"id": 1}) != new_branch({"id": 1})
+
+
+def test_the_invitation_to_a_project_is_accepted(lab, engine, github):
+    github.invitations = ["ME/lab", "someone/else"]
+    engine.tick()
+    assert github.accepted == ["ME/lab"] and github.invitations == ["someone/else"]
+
+
+def test_a_failed_acceptance_does_not_stop_the_flow(add, engine, github, job):
+    def refuse(repos):
+        raise RuntimeError("no scope")
+    github.accept_invitations = refuse
+    job_id = add()
+    engine.tick()
+    assert job(job_id)["state"] == "running"

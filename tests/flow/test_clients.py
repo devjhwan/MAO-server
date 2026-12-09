@@ -93,3 +93,11 @@ def test_fire_errors(answer, error):
     with pytest.raises(error) as caught:
         fire(answer)
     assert "secret" not in str(caught.value)
+
+
+def test_accept_invitations_only_to_projects():
+    invitations = [{"id": 1, "repository": {"full_name": "Me/Lab"}}, {"id": 2, "repository": {"full_name": "other/x"}}]
+    gh, seen = github(lambda r: invitations if r.method == "GET" else httpx.Response(204))
+    assert gh.accept_invitations({"me/lab"}) == ["me/lab"]
+    assert [(r.method, r.url.path) for r in seen] == [
+        ("GET", "/user/repository_invitations"), ("PATCH", "/user/repository_invitations/1")]
