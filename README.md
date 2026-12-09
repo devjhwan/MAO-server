@@ -121,6 +121,7 @@ powershell -ExecutionPolicy Bypass -File scripts\new-project.ps1 -Path <폴더>
 
 MAO가 실제 서비스를 만드는 과정을 무엇으로 재고 어떻게 판정하는지는 [docs/metrics.md](docs/metrics.md)에 있습니다. 실제로 재는 순서와
 도구는 [docs/measuring.md](docs/measuring.md)에 있습니다.
+정한 것과 다음 할 일은 [docs/plan.md](docs/plan.md)에 있습니다.
 
 ## 개발
 
