@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS runs (
     started_at  TEXT NOT NULL,
     kind        TEXT NOT NULL DEFAULT 'implement',
     key         TEXT,                      -- break: proves that a verdict comes from this session
-    -- What the session used, read from its log after it ended (see docs/measuring.md)
+    -- What the session used, read from its log after it ended
     input_tokens       INTEGER,
     output_tokens      INTEGER,
     cache_write_tokens INTEGER,
@@ -66,7 +66,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_job ON events(job_id, id);
 
--- Measurement (docs/metrics.md). A grade: hidden tests run on one commit of a job.
+-- Measurement. A grade: hidden tests run on one commit of a job.
 CREATE TABLE IF NOT EXISTS grades (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     job_id       INTEGER NOT NULL REFERENCES jobs(id),

@@ -1,4 +1,4 @@
-"""Measurement records and the results table (docs/metrics.md)."""
+"""Measurement records and the results table."""
 
 import re
 

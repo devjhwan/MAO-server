@@ -102,8 +102,7 @@ claude mcp add --transport http mao http://127.0.0.1:8000/mcp --header "Authoriz
 `MAO_GITHUB_WEBHOOK_SECRET`, `MAO_ROUTINE_TOKEN`을 넣습니다.
 
 DB를 Cloudflare R2에 백업하려면 `LITESTREAM_REPLICA_URL`, `LITESTREAM_ENDPOINT`,
-`LITESTREAM_ACCESS_KEY_ID`, `LITESTREAM_SECRET_ACCESS_KEY`도 넣습니다. 수동 백업은
-`python scripts/backup_db.py SRC DST`입니다.
+`LITESTREAM_ACCESS_KEY_ID`, `LITESTREAM_SECRET_ACCESS_KEY`도 넣습니다.
 
 ## 새 프로젝트
 
@@ -117,11 +116,6 @@ fine-grained 토큰으로 만들고, Contents·Pull requests 쓰기만 주고 Ad
 3. Settings → General에서 Automatically delete head branches를 켭니다.
 4. webhook을 `https://<서버>/webhooks/github`, `application/json`, 비밀값 `MAO_GITHUB_WEBHOOK_SECRET`로 겁니다.
 5. `POST /projects`(관리자 토큰)로 MAO에 등록하고, 루틴의 저장소 목록에 추가합니다.
-
-## 측정
-
-MAO가 실제 서비스를 만드는 과정을 무엇으로 재고 어떻게 판정하는지는 [docs/metrics.md](docs/metrics.md)에 있습니다. 실제로 재는 순서와
-도구는 [docs/measuring.md](docs/measuring.md)에 있습니다.
 
 ## 개발
 

@@ -66,7 +66,7 @@ class _Project(Strict):
     project_id: str
 
 
-MEASURE = "For measuring (docs/metrics.md); use it when measuring or when the user reports what it records."
+MEASURE = "For measuring; use it when measuring or when the user reports what it records."
 
 
 def _without(args: BaseModel, key: str, model: type[BaseModel]) -> BaseModel:
