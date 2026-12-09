@@ -4,6 +4,8 @@
            CI, then another session tries to break it)
            -> staged (merged to staging) -> released (merged to main)
     failed / cancelled -> queued again with retry
+
+A revision is a new job that changes a staged one; it carries what the session needs to know of the original.
 """
 
 import json
@@ -12,10 +14,12 @@ import sqlite3
 from board.core.clock import now
 from board.core.errors import ApiError
 from board.core.events import record
-from board.jobs.models import JobCreate, JobQuery
+from board.jobs.models import JobCreate, JobQuery, JobRevise
 from board.projects.service import get_project
 
 ACTIVE = ("running", "checking")
+ON_STAGING = ("staged", "released")
+MAX_SUMMARY = 4000  # of the original pull request body, in a revision's request
 
 
 def _job(row: sqlite3.Row) -> dict:
@@ -36,6 +40,7 @@ def get_details(conn: sqlite3.Connection, job_id: int) -> dict:
         job[key] = [dict(r) for r in conn.execute(f"SELECT * FROM {key} WHERE job_id = ? ORDER BY id", (job_id,))]
     for run in job["runs"]:
         del run["key"]  # secret while the session works
+    job["revised_by"] = [r[0] for r in conn.execute("SELECT id FROM jobs WHERE revises = ? ORDER BY id", (job_id,))]
     return job
 
 
@@ -62,14 +67,55 @@ def create_job(conn: sqlite3.Connection, body: JobCreate) -> dict:
     get_project(conn, body.project_id)
     for dep in body.depends:
         get_job(conn, dep)
+    return _insert(conn, body)
+
+
+def revise_job(conn: sqlite3.Connection, job_id: int, body: JobRevise) -> dict:
+    """Queue a new job that changes job `job_id`, which must be on staging."""
+    original = get_job(conn, job_id)
+    if original["state"] not in ON_STAGING:
+        raise ApiError(409, "WRONG_STATE", f"job {job_id} is {original['state']}: only work on staging can be revised")
+    project = get_project(conn, original["project_id"])
+    run = conn.execute("SELECT pr, summary FROM runs WHERE job_id = ? AND kind = 'implement' ORDER BY id DESC LIMIT 1",
+                       (job_id,)).fetchone()
+    new = JobCreate.model_construct(  # already checked: the composed request may be longer than a typed one
+        project_id=original["project_id"],
+        title=body.title or f"Revise job {job_id}: {original['title']}"[:200],
+        request=_revision_request(body.change, original, project["staging_branch"], run),
+        criteria=body.criteria,
+        depends=[],
+        light=body.light,
+    )
+    return _insert(conn, new, revises=job_id)
+
+
+def _revision_request(change: str, original: dict, staging: str, run: sqlite3.Row | None) -> str:
+    criteria = "\n".join(f"{i}. {c}" for i, c in enumerate(original["criteria"], 1))
+    parts = [
+        change,
+        f"### This revises job {original['id']}: {original['title']}",
+        (f"That job is already on `{staging}`, so its code is where you start. Change what is asked above, and keep "
+         "everything else it does as it is."),
+        f"#### Its request\n{original['request']}",
+        f"#### Its conditions\n{criteria}",
+    ]
+    if run is not None and run["pr"] is not None:
+        summary = run["summary"].strip()
+        if len(summary) > MAX_SUMMARY:
+            summary = summary[:MAX_SUMMARY] + " [...]"
+        parts.append(f"#### Its pull request #{run['pr']}\n{summary}")
+    return "\n\n".join(parts)
+
+
+def _insert(conn: sqlite3.Connection, body: JobCreate, revises: int | None = None) -> dict:
     ts = now()
     job_id = conn.execute(
-        "INSERT INTO jobs (project_id, title, request, criteria, depends, light, state, created_at, updated_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+        "INSERT INTO jobs (project_id, title, request, criteria, depends, light, revises, state, created_at, updated_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
         (body.project_id, body.title, body.request, json.dumps(body.criteria, ensure_ascii=False),
-         json.dumps(body.depends), body.light, ts, ts),
+         json.dumps(body.depends), body.light, revises, ts, ts),
     ).lastrowid
-    record(conn, "queued", body.project_id, job_id)
+    record(conn, "queued", body.project_id, job_id, f"revises job {revises}" if revises else "")
     return get_job(conn, job_id)
 
 

@@ -14,19 +14,22 @@ def test_five_tables(tmp_path):
     assert names == {"projects", "jobs", "runs", "events", "tokens"}
 
 
-def test_a_version_3_db_is_upgraded(tmp_path):
-    path = tmp_path / "v3.db"
+@pytest.mark.parametrize("version", [3, 4])
+def test_an_older_db_is_upgraded(tmp_path, version):
+    path = tmp_path / "old.db"
+    v4 = ", light INTEGER NOT NULL DEFAULT 0" if version == 4 else ""
+    runs = ", kind TEXT NOT NULL DEFAULT 'implement', key TEXT" if version == 4 else ""
     with closing(sqlite3.connect(path)) as conn:
-        conn.executescript("""
-            CREATE TABLE jobs (id INTEGER PRIMARY KEY, project_id, state);
-            CREATE TABLE runs (id INTEGER PRIMARY KEY, job_id);
-            INSERT INTO jobs VALUES (1, 'p', 'released'); INSERT INTO runs VALUES (1, 1);
-            PRAGMA user_version = 3;""")
+        conn.executescript(f"""
+            CREATE TABLE jobs (id INTEGER PRIMARY KEY, project_id, state{v4});
+            CREATE TABLE runs (id INTEGER PRIMARY KEY, job_id{runs});
+            INSERT INTO jobs (id, project_id, state) VALUES (1, 'p', 'released'); INSERT INTO runs (id, job_id) VALUES (1, 1);
+            PRAGMA user_version = {version};""")
     Database(path)
     with Database(path).transaction() as conn:
-        assert conn.execute("SELECT light FROM jobs").fetchone()[0] == 0
+        assert tuple(conn.execute("SELECT light, revises FROM jobs").fetchone()) == (0, None)
         assert tuple(conn.execute("SELECT kind, key FROM runs").fetchone()) == ("implement", None)
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
 
 
 @pytest.mark.parametrize("version", [0, 2])
