@@ -5,6 +5,7 @@ from fastapi import APIRouter, Query, Request
 from board.core.deps import read, write
 from board.jobs import service
 from board.jobs.models import JobCreate, JobQuery, JobRevise
+from board.measures.models import Reason
 
 router = APIRouter()
 
@@ -38,16 +39,16 @@ def get_job(job_id: int, request: Request):
 
 
 @router.post("/jobs/{job_id}/cancel")
-def cancel_job(job_id: int, request: Request):
+def cancel_job(job_id: int, request: Request, body: Reason | None = None):
     with write(request) as conn:
-        job = service.cancel_job(conn, job_id)
+        job = service.cancel_job(conn, job_id, body and body.reason)
     request.app.state.worker.wake()
     return job
 
 
 @router.post("/jobs/{job_id}/retry")
-def retry_job(job_id: int, request: Request):
+def retry_job(job_id: int, request: Request, body: Reason | None = None):
     with write(request) as conn:
-        job = service.retry_job(conn, job_id)
+        job = service.retry_job(conn, job_id, body and body.reason)
     request.app.state.worker.wake()
     return job

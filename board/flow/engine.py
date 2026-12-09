@@ -99,8 +99,8 @@ class Engine:
         with self.db.transaction(write=True) as conn:
             conn.execute("UPDATE runs SET pr = ?, head_sha = ?, summary = ? WHERE id = ?", (pr["number"], sha, body, run["id"]))
 
-        if pr["merged_at"]:
-            self._set(job, "staged")
+        if pr["merged_at"]:  # the server marks its own merges staged at once, so a person merged this one
+            self._set(job, "staged", jobs.PERSON_MERGED)
         elif pr["state"] == "closed":
             self._set_active(job, "failed", "the pull request was closed")
         elif pr["title"].startswith(STUCK):

@@ -13,6 +13,8 @@ from board.core.errors import ApiError
 from board.core.models import Strict
 from board.jobs import service as jobs
 from board.jobs.models import JobCreate, JobQuery, JobRevise
+from board.measures import service as measures
+from board.measures.models import GradeRecord, NoteCreate, Reason, UsageRecord
 from board.projects.service import list_projects
 
 router = APIRouter()
@@ -44,6 +46,33 @@ class _Revise(JobRevise):
     job_id: Annotated[int, Field(description="The job on staging to change")]
 
 
+class _JobReason(Reason):
+    job_id: int
+
+
+class _Note(NoteCreate):
+    job_id: int
+
+
+class _Grade(GradeRecord):
+    job_id: int
+
+
+class _Usage(UsageRecord):
+    run_id: Annotated[int, Field(description="A run of get_job: one cloud session")]
+
+
+class _Project(Strict):
+    project_id: str
+
+
+MEASURE = "For measuring (docs/metrics.md); use it when measuring or when the user reports what it records."
+
+
+def _without(args: BaseModel, key: str, model: type[BaseModel]) -> BaseModel:
+    return model(**args.model_dump(exclude={key}))
+
+
 # name -> (description, argument model, changes something, function)
 TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
     "list_projects": ("Projects that jobs can be registered for.", _Nothing, False, lambda c, a: list_projects(c)),
@@ -52,14 +81,23 @@ TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
         ("Change a job that is already on staging: the result works, but the user wants it different. Queues a new job "
          f"that is given the original request, conditions and pull request, so describe only what changes. {ASK_FIRST}"),
         _Revise, True,
-        lambda c, a: jobs.revise_job(c, a.job_id, JobRevise(**a.model_dump(exclude={"job_id"})))),
+        lambda c, a: jobs.revise_job(c, a.job_id, _without(a, "job_id", JobRevise))),
     "search_jobs": ("List or search current and past jobs, newest first.", JobQuery, False, jobs.list_jobs),
     "get_job": ("One job with its sessions, pull requests, results and history.", _JobId, False,
                 lambda c, a: jobs.get_details(c, a.job_id)),
     "cancel_job": ("Cancel a job that is not on staging yet. Its cloud session is not stopped, but its work is not used.",
-                   _JobId, True, lambda c, a: jobs.cancel_job(c, a.job_id)),
-    "retry_job": ("Put a failed or cancelled job back in the queue.", _JobId, True,
-                  lambda c, a: jobs.retry_job(c, a.job_id)),
+                   _JobReason, True, lambda c, a: jobs.cancel_job(c, a.job_id, a.reason)),
+    "retry_job": ("Put a failed or cancelled job back in the queue.", _JobReason, True,
+                  lambda c, a: jobs.retry_job(c, a.job_id, a.reason)),
+    "add_note": (f"Record what was found out about a job: an intervention, a bug found after staging, what a BROKEN "
+                 f"verdict turned out to be, or about its hidden tests. {MEASURE}", _Note, True,
+                 lambda c, a: measures.add_note(c, a.job_id, _without(a, "job_id", NoteCreate))),
+    "add_grade": (f"Record the result of running the hidden tests on a commit of a job. {MEASURE}", _Grade, True,
+                  lambda c, a: measures.add_grade(c, a.job_id, _without(a, "job_id", GradeRecord))),
+    "record_usage": (f"Record the tokens and cost of one cloud session, read from its log. {MEASURE}", _Usage, True,
+                     lambda c, a: measures.record_usage(c, a.run_id, _without(a, "run_id", UsageRecord))),
+    "job_results": ("One row of measurement results per job of a project: times, attacks, interventions, usage, grades.",
+                    _Project, False, lambda c, a: measures.results(c, a.project_id)),
 }
 
 
