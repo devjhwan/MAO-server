@@ -34,8 +34,10 @@ def test_initialize(rpc, client, asked, got):
 
 def test_tools_are_described(rpc):
     tools = {t["name"]: t for t in rpc("tools/list")["result"]["tools"]}
-    assert set(tools) == {"list_projects", "register_job", "search_jobs", "get_job", "cancel_job", "retry_job"}
+    assert set(tools) == {"list_projects", "register_job", "request_revision", "search_jobs", "get_job", "cancel_job",
+                          "retry_job"}
     assert set(tools["register_job"]["inputSchema"]["required"]) == {"project_id", "title", "request", "criteria"}
+    assert set(tools["request_revision"]["inputSchema"]["required"]) == {"job_id", "change", "criteria"}
 
 
 def test_hand_over_work(tool, lab):
@@ -45,6 +47,16 @@ def test_hand_over_work(tool, lab):
     assert tool("cancel_job", job_id=job_id)["state"] == "cancelled"
     assert tool("retry_job", job_id=job_id)["state"] == "queued"
     assert [e["type"] for e in tool("get_job", job_id=job_id)["events"]] == ["queued", "cancelled", "queued"]
+
+
+def test_request_a_revision(tool, client, lab):
+    job_id = tool("register_job", **JOB)["id"]
+    assert "only work on staging can be revised" in tool("request_revision", job_id=job_id, change="x", criteria=["c"])
+    with client.app.state.db.transaction(write=True) as conn:
+        conn.execute("UPDATE jobs SET state = 'staged' WHERE id = ?", (job_id,))
+    new = tool("request_revision", job_id=job_id, change="Return a float", criteria=["divide(1, 2) == 0.5"])
+    assert new["revises"] == job_id and new["request"].startswith("Return a float")
+    assert tool("get_job", job_id=job_id)["revised_by"] == [new["id"]]
 
 
 def test_mistakes_are_explained(tool, rpc, lab):

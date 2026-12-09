@@ -4,15 +4,15 @@ Only what the tools need of the protocol: initialize, ping, tools/list, tools/ca
 """
 
 import json
-from typing import Callable
+from typing import Annotated, Callable
 
 from fastapi import APIRouter, Request, Response
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from board.core.errors import ApiError
 from board.core.models import Strict
 from board.jobs import service as jobs
-from board.jobs.models import JobCreate, JobQuery
+from board.jobs.models import JobCreate, JobQuery, JobRevise
 from board.projects.service import list_projects
 
 router = APIRouter()
@@ -27,7 +27,8 @@ ASK_FIRST = (
 INSTRUCTIONS = (
     "MAO-server has Claude cloud sessions do development work. When the user asks to hand work over, register a job "
     f"instead of doing the work yourself. {ASK_FIRST} A finished job is on the staging branch; the user releases it "
-    "by merging the release pull request."
+    "by merging the release pull request. When the user wants a job on staging changed, use request_revision rather "
+    "than register_job."
 )
 
 
@@ -39,10 +40,19 @@ class _JobId(Strict):
     job_id: int
 
 
+class _Revise(JobRevise):
+    job_id: Annotated[int, Field(description="The job on staging to change")]
+
+
 # name -> (description, argument model, changes something, function)
 TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
     "list_projects": ("Projects that jobs can be registered for.", _Nothing, False, lambda c, a: list_projects(c)),
     "register_job": (f"Hand a piece of development work to a cloud session. {ASK_FIRST}", JobCreate, True, jobs.create_job),
+    "request_revision": (
+        ("Change a job that is already on staging: the result works, but the user wants it different. Queues a new job "
+         f"that is given the original request, conditions and pull request, so describe only what changes. {ASK_FIRST}"),
+        _Revise, True,
+        lambda c, a: jobs.revise_job(c, a.job_id, JobRevise(**a.model_dump(exclude={"job_id"})))),
     "search_jobs": ("List or search current and past jobs, newest first.", JobQuery, False, jobs.list_jobs),
     "get_job": ("One job with its sessions, pull requests, results and history.", _JobId, False,
                 lambda c, a: jobs.get_details(c, a.job_id)),

@@ -22,6 +22,16 @@ class JobCreate(Strict):
         "session tries to break the result before it reaches staging."))] = False
 
 
+class JobRevise(Strict):
+    change: Annotated[Text, Field(description=(
+        "What should be different from the job on staging, and why, complete: the session sees the original request, "
+        "its conditions and its pull request, plus only this. Include the user's own words and every answer they gave."))]
+    criteria: Annotated[list[Line], Field(min_length=1, max_length=20, description=(
+        "Every checkable condition the result must meet after the change, including the original ones that still hold"))]
+    title: Annotated[Line | None, Field(description="Short name of the new job. Default: Revise job <id>: <its title>")] = None
+    light: Annotated[bool, Field(description=JobCreate.model_fields["light"].description)] = False
+
+
 class JobQuery(Strict):
     project_id: str | None = None
     state: State | None = None

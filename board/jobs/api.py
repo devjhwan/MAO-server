@@ -4,7 +4,7 @@ from fastapi import APIRouter, Query, Request
 
 from board.core.deps import read, write
 from board.jobs import service
-from board.jobs.models import JobCreate, JobQuery
+from board.jobs.models import JobCreate, JobQuery, JobRevise
 
 router = APIRouter()
 
@@ -13,6 +13,14 @@ router = APIRouter()
 def create_job(body: JobCreate, request: Request):
     with write(request) as conn:
         job = service.create_job(conn, body)
+    request.app.state.worker.wake()
+    return job
+
+
+@router.post("/jobs/{job_id}/revise", status_code=201)
+def revise_job(job_id: int, body: JobRevise, request: Request):
+    with write(request) as conn:
+        job = service.revise_job(conn, job_id, body)
     request.app.state.worker.wake()
     return job
 

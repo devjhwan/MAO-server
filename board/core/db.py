@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     detail     TEXT NOT NULL DEFAULT '',  -- why it is where it is
     release_pr INTEGER,
     light      INTEGER NOT NULL DEFAULT 0,  -- 1: merged without being attacked first
+    revises    INTEGER REFERENCES jobs(id),  -- the staged job this one changes
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -71,12 +72,15 @@ CREATE TABLE IF NOT EXISTS tokens (
 );
 """
 
-SCHEMA_VERSION = 4
-MIGRATIONS = {  # from version -> statements
+SCHEMA_VERSION = 5
+MIGRATIONS = {  # from version -> statements to the next version
     3: """
 ALTER TABLE jobs ADD COLUMN light INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'implement';
 ALTER TABLE runs ADD COLUMN key TEXT;
+""",
+    4: """
+ALTER TABLE jobs ADD COLUMN revises INTEGER REFERENCES jobs(id);
 """,
 }
 
@@ -93,8 +97,9 @@ class Database:
             if version != SCHEMA_VERSION and version not in MIGRATIONS and not (version == 0 and empty):
                 # Checked before anything is written, so the file stays as it was.
                 raise RuntimeError(f"{self.path} has schema version {version}; this server needs {SCHEMA_VERSION}")
+            steps = "" if empty else "".join(MIGRATIONS[v] for v in range(version, SCHEMA_VERSION))
             conn.execute("PRAGMA journal_mode = WAL")
-            conn.executescript(f"BEGIN; {MIGRATIONS.get(version, '')} {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;")
+            conn.executescript(f"BEGIN; {steps} {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, isolation_level=None, timeout=10, check_same_thread=False)
