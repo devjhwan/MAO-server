@@ -1,0 +1,151 @@
+"""Measurement (docs/metrics.md): what was found out about jobs, and one row of results per job."""
+
+import re
+import sqlite3
+from datetime import datetime
+
+from board.auth import context
+from board.core.clock import now
+from board.core.errors import ApiError
+from board.core.events import record
+from board.jobs import service as jobs
+from board.measures.models import LABELS, GradeRecord, NoteCreate, UsageRecord
+from board.projects.service import get_project
+
+USAGE = ("input_tokens", "output_tokens", "cache_write_tokens", "cache_read_tokens", "cost_usd")
+_VERDICT = re.compile(r"MAO-BREAK \S+ (HELD|BROKEN) ")
+
+
+def _actor() -> str | None:
+    principal = context.current()
+    return principal.name if principal else None
+
+
+def _run(conn: sqlite3.Connection, run_id: int) -> sqlite3.Row:
+    row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+    if row is None:
+        raise ApiError(404, "RUN_NOT_FOUND", f"run {run_id} not found")
+    return row
+
+
+def add_note(conn: sqlite3.Connection, job_id: int, body: NoteCreate) -> dict:
+    job = jobs.get_job(conn, job_id)
+    if body.label not in LABELS[body.kind]:
+        raise ApiError(422, "BAD_LABEL", f"a {body.kind} note is labelled one of: {', '.join(LABELS[body.kind])}")
+    if body.kind == "verdict":
+        if body.run_id is None:
+            raise ApiError(422, "RUN_NEEDED", "a verdict note names the break run it classifies")
+        run = _run(conn, body.run_id)
+        if (run["job_id"], run["kind"]) != (job_id, "break"):
+            raise ApiError(422, "WRONG_RUN", f"run {body.run_id} is not a break run of job {job_id}")
+    elif body.run_id is not None:
+        raise ApiError(422, "NO_RUN", "only a verdict note names a run")
+    note_id = conn.execute(
+        "INSERT INTO notes (job_id, run_id, kind, label, text, at, actor) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (job_id, body.run_id, body.kind, body.label, body.text, now(), _actor()),
+    ).lastrowid
+    record(conn, "note", job["project_id"], job_id, f"{body.kind}: {body.label}")
+    return dict(conn.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone())
+
+
+def record_usage(conn: sqlite3.Connection, run_id: int, body: UsageRecord) -> dict:
+    run = _run(conn, run_id)
+    values = body.model_dump()
+    conn.execute(f"UPDATE runs SET {', '.join(f'{k} = ?' for k in USAGE)} WHERE id = ?",
+                 (*(values[k] for k in USAGE), run_id))
+    record(conn, "usage", jobs.get_job(conn, run["job_id"])["project_id"], run["job_id"], f"run {run_id}")
+    row = dict(_run(conn, run_id))
+    del row["key"]
+    return row
+
+
+def add_grade(conn: sqlite3.Connection, job_id: int, body: GradeRecord) -> dict:
+    job = jobs.get_job(conn, job_id)
+    grade_id = conn.execute(
+        "INSERT INTO grades (job_id, code, commit_sha, tests_commit, passed, failed, invalid, at, actor)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (job_id, body.code, body.commit_sha, body.tests_commit, body.passed, body.failed, body.invalid, now(), _actor()),
+    ).lastrowid
+    record(conn, "grade", job["project_id"], job_id, f"{body.code}: {body.passed}/{body.passed + body.failed}")
+    return dict(conn.execute("SELECT * FROM grades WHERE id = ?", (grade_id,)).fetchone())
+
+
+# --- results
+
+def results(conn: sqlite3.Connection, project_id: str) -> list[dict]:
+    """One row per job of the project, oldest first, with everything docs/metrics.md reports."""
+    get_project(conn, project_id)
+    rows = conn.execute("SELECT id FROM jobs WHERE project_id = ? ORDER BY id", (project_id,)).fetchall()
+    return [_result(conn, r["id"]) for r in rows]
+
+
+def _result(conn: sqlite3.Connection, job_id: int) -> dict:
+    job = jobs.get_details(conn, job_id)
+    events, runs = job["events"], job["runs"]
+    notes = [dict(r) for r in conn.execute("SELECT * FROM notes WHERE job_id = ? ORDER BY id", (job_id,))]
+    implement = [r for r in runs if r["kind"] == "implement"]
+    attacks = [r for r in runs if r["kind"] == "break"]
+    on_staging = job["state"] in jobs.ON_STAGING
+
+    def first(type_: str) -> str | None:
+        return next((e["at"] for e in events if e["type"] == type_), None)
+
+    registered, started, staged = first("queued"), first("running"), first("staged")
+    final = implement[-1]["head_sha"] if on_staging and implement else None
+    interventions = {
+        "retried": sum(e["type"] == "queued" for e in events[1:]),
+        "cancelled": sum(e["type"] == "cancelled" for e in events),
+        "merged_by_person": sum(e["type"] == "staged" and e["detail"] == jobs.PERSON_MERGED for e in events),
+        "noted": sum(n["kind"] == "intervention" for n in notes),
+    }
+    return {
+        "id": job_id, "title": job["title"], "state": job["state"], "light": job["light"],
+        "revises": job["revises"], "revised_by": job["revised_by"],
+        "minutes": {
+            "waiting": _minutes(registered, started),
+            "working": _minutes(started, staged),
+            "attacking": _minutes(attacks[0]["started_at"] if attacks else None, staged),
+            "total": _minutes(registered, staged),
+        },
+        "commits": {"before": attacks[0]["head_sha"] if attacks else final, "final": final},
+        "attacks": [{"run_id": r["id"], "verdict": _verdict(r["summary"]),
+                     "class": next((n["label"] for n in notes if n["run_id"] == r["id"]), None)} for r in attacks],
+        "handed_to_person": sum(e["detail"].startswith("needs a person") for e in events),
+        "failed": sum(e["type"] == "failed" for e in events),
+        "interventions": interventions,
+        "alone": on_staging and not any(interventions.values()),
+        "usage": {"implement": _usage(implement), "break": _usage(attacks)},
+        "grades": _grades(conn, job_id),
+        "bugs_after_staging": [n["label"] for n in notes if n["kind"] == "bug"],
+        "notes": [{k: n[k] for k in ("kind", "label", "text", "run_id", "at")} for n in notes],
+    }
+
+
+def _minutes(start: str | None, end: str | None) -> float | None:
+    if start is None or end is None:
+        return None
+    parse = lambda ts: datetime.fromisoformat(ts.replace("Z", "+00:00"))  # noqa: E731
+    return round((parse(end) - parse(start)).total_seconds() / 60, 1)
+
+
+def _verdict(summary: str) -> str | None:
+    m = _VERDICT.match(summary.strip())
+    return m[1] if m else None
+
+
+def _usage(runs: list[dict]) -> dict:
+    measured = [r for r in runs if r["cost_usd"] is not None]
+    total = {k: sum(r[k] for r in measured) for k in USAGE}
+    total["cost_usd"] = round(total["cost_usd"], 4)
+    return {**total, "sessions": len(runs), "unmeasured": len(runs) - len(measured)}
+
+
+def _grades(conn: sqlite3.Connection, job_id: int) -> dict:
+    """The latest grade of each kind."""
+    found = {}
+    for g in conn.execute("SELECT * FROM grades WHERE job_id = ? ORDER BY id", (job_id,)):
+        total = g["passed"] + g["failed"]
+        found[g["code"]] = {"commit": g["commit_sha"], "tests_commit": g["tests_commit"], "passed": g["passed"],
+                            "failed": g["failed"], "invalid": g["invalid"],
+                            "rate": round(g["passed"] / total, 3) if total else None}
+    return found

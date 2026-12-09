@@ -119,7 +119,8 @@ powershell -ExecutionPolicy Bypass -File scripts\new-project.ps1 -Path <폴더>
 
 ## 측정
 
-MAO가 실제 서비스를 만드는 과정을 무엇으로 재고 어떻게 판정하는지는 [docs/metrics.md](docs/metrics.md)에 있습니다.
+MAO가 실제 서비스를 만드는 과정을 무엇으로 재고 어떻게 판정하는지는 [docs/metrics.md](docs/metrics.md)에 있습니다. 실제로 재는 순서와
+도구는 [docs/measuring.md](docs/measuring.md)에 있습니다.
 
 ## 개발
 
@@ -132,5 +133,6 @@ pytest -q
 |---|---|
 | `board/flow` | 작업을 다음 단계로 넘기는 엔진, GitHub·루틴 호출, webhook |
 | `board/jobs`, `board/projects` | 작업, 프로젝트 |
+| `board/measures` | 측정 기록과 결과표 |
 | `board/mcp.py` | 일반 Claude가 쓰는 도구 |
 | `board/auth`, `board/core` | 토큰, DB, 설정, 기록 |

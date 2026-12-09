@@ -35,7 +35,7 @@ def test_initialize(rpc, client, asked, got):
 def test_tools_are_described(rpc):
     tools = {t["name"]: t for t in rpc("tools/list")["result"]["tools"]}
     assert set(tools) == {"list_projects", "register_job", "request_revision", "search_jobs", "get_job", "cancel_job",
-                          "retry_job"}
+                          "retry_job", "add_note", "add_grade", "record_usage", "job_results"}
     assert set(tools["register_job"]["inputSchema"]["required"]) == {"project_id", "title", "request", "criteria"}
     assert set(tools["request_revision"]["inputSchema"]["required"]) == {"job_id", "change", "criteria"}
 
@@ -57,6 +57,16 @@ def test_request_a_revision(tool, client, lab):
     new = tool("request_revision", job_id=job_id, change="Return a float", criteria=["divide(1, 2) == 0.5"])
     assert new["revises"] == job_id and new["request"].startswith("Return a float")
     assert tool("get_job", job_id=job_id)["revised_by"] == [new["id"]]
+
+
+def test_measure(tool, lab):
+    job_id = tool("register_job", **JOB)["id"]
+    assert tool("cancel_job", job_id=job_id, reason="not needed")["detail"] == "not needed"
+    note = tool("add_note", job_id=job_id, kind="hidden_tests", label="reviewed", text="abc123 of mao-hidden-tests")
+    assert note["kind"] == "hidden_tests"
+    row, = tool("job_results", project_id="lab")
+    assert row["interventions"]["cancelled"] == 1 and row["notes"][0]["label"] == "reviewed"
+    assert "is labelled one of" in tool("add_note", job_id=job_id, kind="verdict", label="nope", text="x")
 
 
 def test_mistakes_are_explained(tool, rpc, lab):

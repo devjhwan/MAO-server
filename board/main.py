@@ -18,6 +18,7 @@ from board.flow.github import GitHub
 from board.flow.routines import Routines
 from board.flow.worker import Worker
 from board.jobs import api as jobs
+from board.measures import api as measures
 from board.projects import api as projects
 
 
@@ -35,7 +36,7 @@ def create_app(db_path: str | Path | None = None, github: GitHub | None = None, 
         check_admin(conn, config.ADMIN_TOKEN)
     app.state.worker = Worker(Engine(db, github or GitHub(config.GITHUB_TOKEN), routines or Routines()))
     auth_middleware.install(app, config.ADMIN_TOKEN)
-    for module in (projects, jobs, auth, webhook, mcp):
+    for module in (projects, jobs, measures, auth, webhook, mcp):
         app.include_router(module.router)
 
     @app.get("/health")

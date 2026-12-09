@@ -45,7 +45,13 @@ CREATE TABLE IF NOT EXISTS runs (
     summary     TEXT NOT NULL DEFAULT '',  -- implement: the PR body; break: the verdict
     started_at  TEXT NOT NULL,
     kind        TEXT NOT NULL DEFAULT 'implement',
-    key         TEXT                       -- break: proves that a verdict comes from this session
+    key         TEXT,                      -- break: proves that a verdict comes from this session
+    -- What the session used, read from its log after it ended (see docs/measuring.md)
+    input_tokens       INTEGER,
+    output_tokens      INTEGER,
+    cache_write_tokens INTEGER,
+    cache_read_tokens  INTEGER,
+    cost_usd           REAL                -- list price; for comparison only
 );
 CREATE INDEX IF NOT EXISTS idx_runs_job ON runs(job_id);
 
@@ -60,6 +66,34 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_job ON events(job_id, id);
 
+-- Measurement (docs/metrics.md). A grade: hidden tests run on one commit of a job.
+CREATE TABLE IF NOT EXISTS grades (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id       INTEGER NOT NULL REFERENCES jobs(id),
+    code         TEXT NOT NULL CHECK (code IN ('before', 'final', 'single')),
+    commit_sha   TEXT NOT NULL,
+    tests_commit TEXT NOT NULL,            -- of the hidden tests
+    passed       INTEGER NOT NULL,
+    failed       INTEGER NOT NULL,
+    invalid      INTEGER NOT NULL,         -- hidden tests left out, with the reason in a note
+    at           TEXT NOT NULL,
+    actor        TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_grades_job ON grades(job_id, id);
+
+-- What a person or the measuring Claude found out about a job.
+CREATE TABLE IF NOT EXISTS notes (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL REFERENCES jobs(id),
+    run_id INTEGER REFERENCES runs(id),
+    kind   TEXT NOT NULL,
+    label  TEXT NOT NULL,
+    text   TEXT NOT NULL,
+    at     TEXT NOT NULL,
+    actor  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_notes_job ON notes(job_id, id);
+
 -- Only the SHA-256 hex of a token is stored.
 CREATE TABLE IF NOT EXISTS tokens (
     id           TEXT PRIMARY KEY,  -- tok_ + 8 hex
@@ -72,7 +106,7 @@ CREATE TABLE IF NOT EXISTS tokens (
 );
 """
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 MIGRATIONS = {  # from version -> statements to the next version
     3: """
 ALTER TABLE jobs ADD COLUMN light INTEGER NOT NULL DEFAULT 0;
@@ -81,6 +115,13 @@ ALTER TABLE runs ADD COLUMN key TEXT;
 """,
     4: """
 ALTER TABLE jobs ADD COLUMN revises INTEGER REFERENCES jobs(id);
+""",
+    5: """
+ALTER TABLE runs ADD COLUMN input_tokens INTEGER;
+ALTER TABLE runs ADD COLUMN output_tokens INTEGER;
+ALTER TABLE runs ADD COLUMN cache_write_tokens INTEGER;
+ALTER TABLE runs ADD COLUMN cache_read_tokens INTEGER;
+ALTER TABLE runs ADD COLUMN cost_usd REAL;
 """,
 }
 

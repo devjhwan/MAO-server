@@ -6,19 +6,20 @@ import pytest
 from board.core.db import Database
 
 
-def test_five_tables(tmp_path):
+def test_tables(tmp_path):
     Database(tmp_path / "a.db")
     db = Database(tmp_path / "a.db")  # opening again is fine
     with db.transaction() as conn:
         names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")}
-    assert names == {"projects", "jobs", "runs", "events", "tokens"}
+    assert names == {"projects", "jobs", "runs", "events", "tokens", "grades", "notes"}
 
 
-@pytest.mark.parametrize("version", [3, 4])
+@pytest.mark.parametrize("version", [3, 4, 5])
 def test_an_older_db_is_upgraded(tmp_path, version):
     path = tmp_path / "old.db"
-    v4 = ", light INTEGER NOT NULL DEFAULT 0" if version == 4 else ""
-    runs = ", kind TEXT NOT NULL DEFAULT 'implement', key TEXT" if version == 4 else ""
+    v4 = ", light INTEGER NOT NULL DEFAULT 0" if version >= 4 else ""
+    v4 += ", revises INTEGER" if version >= 5 else ""
+    runs = ", kind TEXT NOT NULL DEFAULT 'implement', key TEXT" if version >= 4 else ""
     with closing(sqlite3.connect(path)) as conn:
         conn.executescript(f"""
             CREATE TABLE jobs (id INTEGER PRIMARY KEY, project_id, state{v4});
@@ -29,7 +30,8 @@ def test_an_older_db_is_upgraded(tmp_path, version):
     with Database(path).transaction() as conn:
         assert tuple(conn.execute("SELECT light, revises FROM jobs").fetchone()) == (0, None)
         assert tuple(conn.execute("SELECT kind, key FROM runs").fetchone()) == ("implement", None)
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert conn.execute("SELECT input_tokens, cost_usd FROM runs").fetchone()[0] is None
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
 
 
 @pytest.mark.parametrize("version", [0, 2])

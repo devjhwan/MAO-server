@@ -19,6 +19,7 @@ from board.projects.service import get_project
 
 ACTIVE = ("running", "checking")
 ON_STAGING = ("staged", "released")
+PERSON_MERGED = "merged by someone other than the server"
 MAX_SUMMARY = 4000  # of the original pull request body, in a revision's request
 
 
@@ -128,17 +129,17 @@ def set_state(conn: sqlite3.Connection, job_id: int, state: str, detail: str = "
     record(conn, state, job["project_id"], job_id, detail)
 
 
-def _move(conn: sqlite3.Connection, job_id: int, allowed: tuple[str, ...], to: str) -> dict:
+def _move(conn: sqlite3.Connection, job_id: int, allowed: tuple[str, ...], to: str, reason: str | None) -> dict:
     job = get_job(conn, job_id)
     if job["state"] not in allowed:
         raise ApiError(409, "WRONG_STATE", f"job {job_id} is {job['state']}")
-    set_state(conn, job_id, to)
+    set_state(conn, job_id, to, reason or "")
     return get_job(conn, job_id)
 
 
-def cancel_job(conn: sqlite3.Connection, job_id: int) -> dict:
-    return _move(conn, job_id, ("queued", *ACTIVE), "cancelled")
+def cancel_job(conn: sqlite3.Connection, job_id: int, reason: str | None = None) -> dict:
+    return _move(conn, job_id, ("queued", *ACTIVE), "cancelled", reason)
 
 
-def retry_job(conn: sqlite3.Connection, job_id: int) -> dict:
-    return _move(conn, job_id, ("failed", "cancelled"), "queued")
+def retry_job(conn: sqlite3.Connection, job_id: int, reason: str | None = None) -> dict:
+    return _move(conn, job_id, ("failed", "cancelled"), "queued", reason)
