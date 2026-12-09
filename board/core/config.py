@@ -10,7 +10,7 @@ HOST = os.environ.get("MAO_HOST", "127.0.0.1")
 PORT = int(os.environ.get("MAO_PORT", "8000"))
 
 ADMIN_TOKEN = os.environ.get("MAO_ADMIN_TOKEN") or None
-GITHUB_TOKEN = os.environ.get("MAO_GITHUB_TOKEN") or None  # of the Claude GitHub account
+GITHUB_TOKEN = os.environ.get("MAO_GITHUB_TOKEN") or None  # of the repository owner's GitHub account
 WEBHOOK_SECRET = os.environ.get("MAO_GITHUB_WEBHOOK_SECRET") or None
 
 # The flow also runs without any webhook, every this many seconds.
