@@ -107,15 +107,14 @@ DB를 Cloudflare R2에 백업하려면 `LITESTREAM_REPLICA_URL`, `LITESTREAM_END
 
 ## 새 프로젝트
 
-첫 커밋이 있는 폴더를 공개 저장소로 만들고 MAO에 연결합니다. 폴더에는 `.github/CODEOWNERS`(`* @계정`)와
-검사 `test`가 있는 workflow가 필요합니다.
+저장소 주인이 GitHub 화면에서 직접 만듭니다. `main` 보호를 풀 수 있는 권한은 스크립트나 저장된 토큰에 두지 않습니다.
 
-```
-powershell -ExecutionPolicy Bypass -File scripts\new-project.ps1 -Path <폴더>
-```
-
-저장소 주인이 직접 실행합니다. `main` 보호를 풀 수 있는 권한으로 로그인하기 때문에, 그 로그인은 어디에도 저장하지
-않습니다. 중간에 멈추면 다시 실행해도 됩니다. 끝난 뒤 Claude 계정으로 초대를 수락하고 루틴에 저장소를 추가합니다.
+1. 공개 저장소를 만들고 첫 커밋에 `.github/CODEOWNERS`(`* @계정`)와 검사 `test`가 있는 workflow를 넣습니다.
+2. `staging` 브랜치를 만들고 `main`, `staging`에 규칙을 겁니다: PR 필수(`main`은 코드 주인 승인 1건), 검사 `test`, 삭제 금지, 강제 push 금지.
+3. Settings → General에서 Automatically delete head branches를 켭니다.
+4. Claude 계정을 Write 권한으로 초대하고, Claude 계정으로 로그인해 수락합니다.
+5. webhook을 `https://<서버>/webhooks/github`, `application/json`, 비밀값 `MAO_GITHUB_WEBHOOK_SECRET`로 겁니다.
+6. `POST /projects`(관리자 토큰)로 MAO에 등록하고, 루틴의 저장소 목록에 추가합니다.
 
 ## 측정
 
