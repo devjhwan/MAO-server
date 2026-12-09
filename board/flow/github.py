@@ -1,4 +1,4 @@
-"""The GitHub REST calls the flow needs, made as the Claude GitHub account."""
+"""The GitHub REST calls the flow needs, made as the repository owner's GitHub account."""
 
 import httpx
 
