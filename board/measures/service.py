@@ -1,4 +1,4 @@
-"""Measurement (docs/metrics.md): what was found out about jobs, and one row of results per job."""
+"""Measurement: what was found out about jobs, and one row of results per job."""
 
 import re
 import sqlite3
@@ -73,7 +73,7 @@ def add_grade(conn: sqlite3.Connection, job_id: int, body: GradeRecord) -> dict:
 # --- results
 
 def results(conn: sqlite3.Connection, project_id: str) -> list[dict]:
-    """One row per job of the project, oldest first, with everything docs/metrics.md reports."""
+    """One row per job of the project, oldest first, with every measurement recorded for it."""
     get_project(conn, project_id)
     rows = conn.execute("SELECT id FROM jobs WHERE project_id = ? ORDER BY id", (project_id,)).fetchall()
     return [_result(conn, r["id"]) for r in rows]

@@ -7,7 +7,7 @@ from board.core.models import Line, Strict, Text
 Sha = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
 Count = Annotated[int, Field(ge=0)]
 
-# kind -> the labels a note of that kind may have (docs/metrics.md)
+# kind -> the labels a note of that kind may have
 LABELS = {
     "intervention": ("direct_fix", "other"),  # cancel, retry and merges by a person are recorded by the server
     "bug": ("hidden_test", "person"),          # found after staging: by a hidden test, or by the user
