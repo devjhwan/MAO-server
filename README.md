@@ -51,9 +51,12 @@
 
 ## 준비
 
-1. **Claude 전용 GitHub 계정**을 저장소 협업자로 초대하고 claude.ai에 연결합니다.
-2. **보호 규칙:** `main`은 PR, 승인 1건, 검사 통과가 필수이고 예외가 없어야 합니다. `staging`은 PR과 검사 통과를 필수로 합니다.
-3. **루틴:** claude.ai/code/routines에서 저장소를 골라 만들고 API 트리거를 추가합니다. 프롬프트:
+1. **GitHub 계정:** 저장소 주인 계정을 claude.ai에 연결합니다. 클라우드 세션은 이 계정으로 push하고 PR을 엽니다.
+2. **보호 규칙:** 프로젝트 저장소의 `main`과 `staging`에 PR 필수, 검사(`test`) 통과 필수, 삭제 금지, 강제 push 금지를
+   예외 없이 겁니다. 승인 필수는 걸지 않습니다. MAO가 저장소 주인 계정으로 PR을 열기 때문에, 자기 PR을 승인할 수 없습니다.
+3. **루틴:** claude.ai/code/routines에서 만들고 API 트리거를 추가합니다. 저장소는 하나 이상 넣어야 합니다.
+   저장소가 없으면 세션에 `add_repo` 도구가 생기지 않아 프로젝트 저장소를 붙일 수 없습니다. 세션은 지시문을 받고
+   프로젝트 저장소를 스스로 붙이므로, 프로젝트마다 루틴에 저장소를 넣을 필요는 없습니다. 프롬프트:
 
    ```
    함께 전달된 텍스트는 저장소 주인이 MAO-server에 등록한 작업이다. 그 지시대로 수행해라.
@@ -65,7 +68,7 @@
 | 환경 변수 | 내용 |
 |---|---|
 | `MAO_ADMIN_TOKEN` | 관리자 토큰. 32자 이상 |
-| `MAO_GITHUB_TOKEN` | **Claude 전용 계정**의 GitHub 토큰(classic). 공개 저장소는 `public_repo`, 비공개는 `repo` |
+| `MAO_GITHUB_TOKEN` | 저장소 주인 계정의 fine-grained 토큰. Contents·Pull requests 쓰기만 주고 Administration은 주지 않습니다. 그래야 이 토큰으로 `main` 보호를 풀 수 없습니다 |
 | `MAO_ROUTINE_TOKEN` | 모든 프로젝트가 함께 쓰는 루틴의 토큰. 루틴이 따로 있는 프로젝트는 `MAO_ROUTINE_TOKEN_<프로젝트>` (예: `MAO_ROUTINE_TOKEN_MAO_LAB`) |
 | `MAO_GITHUB_WEBHOOK_SECRET` | webhook 비밀값. 없으면 webhook을 끄고 주기적으로만 확인 |
 | `MAO_POLL_SECONDS` | 확인 주기(기본 120초) |
@@ -106,16 +109,15 @@ DB를 Cloudflare R2에 백업하려면 `LITESTREAM_REPLICA_URL`, `LITESTREAM_END
 
 ## 새 프로젝트
 
-저장소 주인이 GitHub 화면에서 직접 만듭니다. MAO도 저장소 주인 계정으로 GitHub에 접근합니다. `MAO_GITHUB_TOKEN`은 그 계정의
-fine-grained 토큰으로 만들고, Contents·Pull requests 쓰기만 주고 Administration 권한은 주지 않습니다. 그래야 저장된 토큰으로
-`main` 보호를 풀 수 없습니다.
+저장소 주인이 GitHub 화면에서 직접 만듭니다. 새 저장소를 `MAO_GITHUB_TOKEN`의 저장소 목록에 넣습니다.
 
-1. 공개 저장소를 만들고 첫 커밋에 `.github/CODEOWNERS`(`* @계정`)와 검사 `test`가 있는 workflow를 넣습니다.
-2. `staging` 브랜치를 만들고 `main`, `staging`에 규칙을 겁니다: PR 필수, 검사 `test`, 삭제 금지, 강제 push 금지.
-   MAO가 저장소 주인 계정으로 PR을 열기 때문에 승인 필수는 걸지 않습니다. GitHub에서는 자기 PR을 승인할 수 없습니다.
+1. 공개 저장소를 만들고 첫 커밋에 검사 `test`가 있는 workflow를 넣습니다.
+2. `staging` 브랜치를 만들고 `main`, `staging`에 [준비](#준비) 2의 보호 규칙을 겁니다.
 3. Settings → General에서 Automatically delete head branches를 켭니다.
 4. webhook을 `https://<서버>/webhooks/github`, `application/json`, 비밀값 `MAO_GITHUB_WEBHOOK_SECRET`로 겁니다.
-5. `POST /projects`(관리자 토큰)로 MAO에 등록하고, 루틴의 저장소 목록에 추가합니다.
+   이벤트는 Pull requests, Check runs, Issue comments를 고릅니다.
+5. `POST /projects`(관리자 토큰)로 MAO에 등록합니다. 루틴은 그대로 둡니다. 루틴에는 저장소가 하나 이상 있어야 하지만,
+   프로젝트 저장소일 필요는 없습니다.
 
 ## 개발
 

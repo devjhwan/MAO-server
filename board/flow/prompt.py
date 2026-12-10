@@ -7,6 +7,12 @@ def _criteria(job: dict) -> str:
     return "\n".join(f"{i}. {c}" for i, c in enumerate(job["criteria"], 1))
 
 
+def _attach(project: dict) -> str:
+    repo = project["repo"]
+    return (f"- If `{repo}` is not in your working folder, attach it with the `add_repo` tool "
+            f"(owner and repo from `{repo}`, access `push`), then clone it as the tool says.")
+
+
 def job_text(job: dict, project: dict, branch: str) -> str:
     staging = project["staging_branch"]
     return f"""Job {job['id']} for {project['repo']}: {job['title']}
@@ -19,6 +25,7 @@ def job_text(job: dict, project: dict, branch: str) -> str:
 
 ## How to work
 - Nobody can answer questions. Decide from the request and the code.
+{_attach(project)} If that fails, stop and say why in your final message.
 - Branch `{branch}` from the latest `{staging}` and push only to that branch.
 - Implement the request. Then clean up: no dead code, no needless tests, no leftovers of what you replaced.
 - Run the tests, then open a pull request into `{staging}`. Keep it a draft until every condition above is met.
@@ -47,7 +54,9 @@ Another session implemented the request below and its own tests pass. Find out w
 {_criteria(job)}
 
 ## How to work
-- Nobody can answer questions. Check out commit {sha} of that branch.
+- Nobody can answer questions.
+{_attach(project)} If that fails, stop and say why in your final message.
+- Check out commit {sha} of that branch.
 - Read the change, then attack it by running it: edge cases, wrong input, unusual order, repetition, two things at the
   same time, failures half way, existing features it may have harmed. Check every claim yourself.
 - Something is broken only if it contradicts the request or a claim, harms what worked before, or is plainly a bug to
