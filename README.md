@@ -53,7 +53,9 @@
 
 1. **Claude 전용 GitHub 계정**을 저장소 협업자로 초대하고 claude.ai에 연결합니다.
 2. **보호 규칙:** `main`은 PR, 승인 1건, 검사 통과가 필수이고 예외가 없어야 합니다. `staging`은 PR과 검사 통과를 필수로 합니다.
-3. **루틴:** claude.ai/code/routines에서 저장소를 골라 만들고 API 트리거를 추가합니다. 프롬프트:
+3. **루틴:** claude.ai/code/routines에서 만들고 API 트리거를 추가합니다. 저장소는 하나 이상 넣어야 합니다.
+   저장소가 없으면 세션에 `add_repo` 도구가 생기지 않아 프로젝트 저장소를 붙일 수 없습니다. 세션은 지시문을 받고
+   프로젝트 저장소를 스스로 붙이므로, 프로젝트마다 루틴에 저장소를 넣을 필요는 없습니다. 프롬프트:
 
    ```
    함께 전달된 텍스트는 저장소 주인이 MAO-server에 등록한 작업이다. 그 지시대로 수행해라.
@@ -115,7 +117,8 @@ fine-grained 토큰으로 만들고, Contents·Pull requests 쓰기만 주고 Ad
    MAO가 저장소 주인 계정으로 PR을 열기 때문에 승인 필수는 걸지 않습니다. GitHub에서는 자기 PR을 승인할 수 없습니다.
 3. Settings → General에서 Automatically delete head branches를 켭니다.
 4. webhook을 `https://<서버>/webhooks/github`, `application/json`, 비밀값 `MAO_GITHUB_WEBHOOK_SECRET`로 겁니다.
-5. `POST /projects`(관리자 토큰)로 MAO에 등록하고, 루틴의 저장소 목록에 추가합니다.
+5. `POST /projects`(관리자 토큰)로 MAO에 등록합니다. 루틴은 그대로 둡니다. 루틴에는 저장소가 하나 이상 있어야 하지만,
+   프로젝트 저장소일 필요는 없습니다.
 
 ## 개발
 
