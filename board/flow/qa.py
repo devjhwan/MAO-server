@@ -43,6 +43,13 @@ def check_added(github: GitHub, repo: str, looked_at: str, tests: str) -> set[st
     return {f["filename"] for f in added}
 
 
+def check_tests_commit(github: GitHub, repo: str, looked_at: str, tests: str) -> None:
+    """After HELD with tests: `tests` is one commit right on `looked_at` that only adds new files."""
+    check_added(github, repo, looked_at, tests)
+    if github.compare(repo, looked_at, tests)["ahead_by"] != 1:
+        raise NeedsPerson("the tests of the QA session are not one commit on the commit it checked")
+
+
 def check_fixed(github: GitHub, repo: str, looked_at: str, tests: str, head: str) -> None:
     """After BROKEN: `tests` only added files to `looked_at`, and `head` builds on it without touching them."""
     names = check_added(github, repo, looked_at, tests)

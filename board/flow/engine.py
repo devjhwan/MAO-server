@@ -15,7 +15,7 @@ from board.core import clock, config
 from board.core.db import Database
 from board.flow.github import GitHub
 from board.flow.prompt import STUCK, job_text, qa_text
-from board.flow.qa import NeedsPerson, check_added, check_fixed, find_verdict
+from board.flow.qa import NeedsPerson, check_fixed, check_tests_commit, find_verdict
 from board.flow.routines import Routines, StartRefused, StartUnknown
 from board.jobs import service as jobs
 from board.projects.service import list_projects
@@ -164,7 +164,7 @@ class Engine:
                 check_fixed(self.github, repo, last["head_sha"], verdict.sha, head)
                 return ""
             if verdict.sha != last["head_sha"]:  # HELD with a commit of passing tests
-                check_added(self.github, repo, last["head_sha"], verdict.sha)
+                check_tests_commit(self.github, repo, last["head_sha"], verdict.sha)
             if head == verdict.sha:
                 return ""
             if len(sessions) >= MAX_ATTACKS:
