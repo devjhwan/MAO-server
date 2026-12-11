@@ -41,7 +41,7 @@ class JobAmend(Strict):
         min_length=1, max_length=20, description=JobCreate.model_fields["criteria"].description)] = None  # type: ignore[assignment]
 
     @model_validator(mode="after")
-    def _something(self) -> "JobAmend":
+    def _not_empty(self) -> "JobAmend":
         if not self.model_fields_set & {"request", "criteria"}:
             raise ValueError("give request, criteria or both")
         return self
