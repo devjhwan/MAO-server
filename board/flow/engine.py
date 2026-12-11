@@ -174,6 +174,7 @@ class Engine:
             return "no routine token to start the attack with"
         key = secrets.token_hex(8)
         with self.db.transaction(write=True) as conn:
+            job = jobs.get_job(conn, job["id"])  # as stored now: it may have been amended during this tick
             run_id = conn.execute(
                 "INSERT INTO runs (job_id, kind, key, branch, pr, head_sha, started_at) VALUES (?, 'break', ?, ?, ?, ?, ?)",
                 (job["id"], key, pr["head"]["ref"], pr["number"], pr["head"]["sha"], clock.now()),
