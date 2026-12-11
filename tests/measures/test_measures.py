@@ -91,7 +91,7 @@ def test_bad_notes_are_refused(client, add, engine, note, code):
     add()
     engine.tick()  # run 1: its implement session
     r = client.post("/jobs/1/notes", json=note)
-    assert r.status_code == 422 and r.json()["error"]["code"] == code
+    assert r.status_code == 400 and r.json()["error"]["code"] == code
 
 
 def test_records_name_what_exists(client, lab):
@@ -99,4 +99,4 @@ def test_records_name_what_exists(client, lab):
     assert client.post("/jobs/9/grades", json=grade).status_code == 404
     assert client.put("/runs/9/usage", json=USAGE).status_code == 404
     assert client.get("/projects/nope/results").status_code == 404
-    assert client.post("/jobs/9/grades", json={**grade, "commit_sha": "abc"}).status_code == 422
+    assert client.post("/jobs/9/grades", json={**grade, "commit_sha": "abc"}).status_code == 400

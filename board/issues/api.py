@@ -1,32 +1,14 @@
-from typing import Annotated, Callable
+from typing import Annotated
 
 from fastapi import APIRouter, Query, Request
-from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 
 from board.core.deps import read, write
-from board.core.errors import ApiError
 from board.issues import service
 from board.issues.models import IssueClose, IssueCreate, IssuePatch, IssueQuery, JobIssue
 from board.jobs.service import set_issue
 
 
-class _BadRequest(APIRoute):
-    """A request these routes cannot read is answered 400, not FastAPI's 422."""
-
-    def get_route_handler(self) -> Callable:
-        handler = super().get_route_handler()
-
-        async def run(request: Request):
-            try:
-                return await handler(request)
-            except RequestValidationError as exc:
-                message = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
-                raise ApiError(400, "INVALID_REQUEST", message) from None
-        return run
-
-
-router = APIRouter(route_class=_BadRequest)
+router = APIRouter()
 
 
 @router.post("/issues", status_code=201)
