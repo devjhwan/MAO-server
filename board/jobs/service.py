@@ -1,7 +1,7 @@
 """Jobs: one piece of work, from request to release.
 
     queued -> running (a cloud session works) -> checking (its PR is open:
-           CI, then another session tries to break it)
+           CI, then a QA session checks it)
            -> staged (merged to staging) -> released (merged to main)
     failed / cancelled -> queued again with retry
 

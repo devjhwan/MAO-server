@@ -17,8 +17,8 @@ WEBHOOK_SECRET = os.environ.get("MAO_GITHUB_WEBHOOK_SECRET") or None
 POLL_SECONDS = float(os.environ.get("MAO_POLL_SECONDS", "120"))
 # A job with no mergeable PR after this long has failed.
 JOB_TIMEOUT_HOURS = float(os.environ.get("MAO_JOB_TIMEOUT_HOURS", "6"))
-# How long a session may take to attack a result.
-BREAK_TIMEOUT_HOURS = float(os.environ.get("MAO_BREAK_TIMEOUT_HOURS", "1"))
+# How long a QA session may take to give its verdict.
+QA_TIMEOUT_HOURS = float(os.environ.get("MAO_QA_TIMEOUT_HOURS", "1"))
 
 
 def routine_token(project_id: str) -> str | None:

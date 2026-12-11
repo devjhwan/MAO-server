@@ -23,7 +23,7 @@ class NoteCreate(Strict):
         "hidden_tests: reviewed | not_reviewed (whether the user saw them before the job was registered) | invalid"))]
     text: Annotated[Text, Field(description=(
         "What happened and why. hidden_tests: the commit of mao-hidden-tests, and for invalid the tests and the reason"))]
-    run_id: Annotated[int | None, Field(description="verdict: the break run whose verdict this classifies")] = None
+    run_id: Annotated[int | None, Field(description="verdict: the QA (or older break) run whose verdict this classifies")] = None
 
 
 class UsageRecord(Strict):
@@ -36,7 +36,7 @@ class UsageRecord(Strict):
 
 class GradeRecord(Strict):
     code: Annotated[Literal["before", "final", "single"], Field(description=(
-        "before: the commit the first break session attacked. final: the commit merged to staging. "
+        "before: the commit the first QA session checked. final: the commit merged to staging. "
         "single: the result of the single-session comparison"))]
     commit_sha: Annotated[Sha, Field(description="The commit the hidden tests ran on")]
     tests_commit: Annotated[Sha, Field(description="The commit of mao-hidden-tests that was run")]

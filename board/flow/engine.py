@@ -13,16 +13,17 @@ import httpx
 
 from board.core import clock, config
 from board.core.db import Database
-from board.flow.attack import NeedsPerson, check_fixed, find_verdict
 from board.flow.github import GitHub
-from board.flow.prompt import STUCK, break_text, job_text
+from board.flow.prompt import STUCK, job_text, qa_text
+from board.flow.qa import NeedsPerson, check_added, check_fixed, find_verdict
 from board.flow.routines import Routines, StartRefused, StartUnknown
 from board.jobs import service as jobs
 from board.projects.service import list_projects
 
 log = logging.getLogger("mao")
 PROTECTED = ".github/"  # the checks themselves: a person must look before these merge
-MAX_ATTACKS = 3
+MAX_ATTACKS = 3  # QA sessions per implement session
+QA_WAITING = "a QA session is checking it"
 
 
 class Engine:
@@ -112,7 +113,7 @@ class Engine:
     def _try_merge(self, project: dict, job: dict, run: sqlite3.Row, pr: dict) -> None:
         repo, number, sha = project["repo"], pr["number"], pr["head"]["sha"]
         try:
-            waiting = self._waiting_for(project, pr) or self._attack(project, job, run, pr)
+            waiting = self._waiting_for(project, pr) or self._qa(project, job, run, pr)
         except NeedsPerson as exc:  # no timeout: a person merges or closes it
             self._set_active(job, "checking", f"needs a person to merge: {exc}")
             return
@@ -143,54 +144,56 @@ class Engine:
                 raise NeedsPerson(f"changes {', '.join(protected)}")
         return waiting
 
-    def _attack(self, project: dict, job: dict, run: sqlite3.Row, pr: dict) -> str:
-        """Have another session try to break the PR. Returns what is being waited for, "" when it may merge."""
+    def _qa(self, project: dict, job: dict, run: sqlite3.Row, pr: dict) -> str:
+        """Have a QA session check the PR. Returns what is being waited for, "" when it may merge."""
         if job["light"]:
             return ""
         repo, head = project["repo"], pr["head"]["sha"]
         with self.db.transaction() as conn:
-            attacks = [r for r in _runs(conn, job, "break") if r["id"] > run["id"]]
-        if attacks:
-            last = attacks[-1]
+            sessions = [r for r in _runs(conn, job, "qa") if r["id"] > run["id"]]
+        if sessions:
+            last = sessions[-1]
             verdict = find_verdict(self.github.comments(repo, pr["number"]), last["key"])
             if verdict is None:
-                if _timed_out(last, config.BREAK_TIMEOUT_HOURS):
-                    raise NeedsPerson("the attacking session gave no verdict")
-                return "another session is trying to break it"
+                if _timed_out(last, config.QA_TIMEOUT_HOURS):
+                    raise NeedsPerson("the QA session gave no verdict")
+                return QA_WAITING
             with self.db.transaction(write=True) as conn:
                 conn.execute("UPDATE runs SET summary = ? WHERE id = ?", (verdict.text, last["id"]))
             if verdict.broken:
                 check_fixed(self.github, repo, last["head_sha"], verdict.sha, head)
                 return ""
-            if head == verdict.sha == last["head_sha"]:
+            if verdict.sha != last["head_sha"]:  # HELD with a commit of passing tests
+                check_added(self.github, repo, last["head_sha"], verdict.sha)
+            if head == verdict.sha:
                 return ""
-            if len(attacks) >= MAX_ATTACKS:
-                raise NeedsPerson("it kept changing while it was attacked")
-        return self._start_attack(project, job, pr)
+            if len(sessions) >= MAX_ATTACKS:
+                raise NeedsPerson("it kept changing during the QA sessions")
+        return self._start_qa(project, job, pr)
 
-    def _start_attack(self, project: dict, job: dict, pr: dict) -> str:
+    def _start_qa(self, project: dict, job: dict, pr: dict) -> str:
         token = config.routine_token(project["id"])
         if token is None:
-            return "no routine token to start the attack with"
+            return "no routine token to start the QA session with"
         key = secrets.token_hex(8)
         with self.db.transaction(write=True) as conn:
             job = jobs.get_job(conn, job["id"])  # as stored now: it may have been amended during this tick
             run_id = conn.execute(
-                "INSERT INTO runs (job_id, kind, key, branch, pr, head_sha, started_at) VALUES (?, 'break', ?, ?, ?, ?, ?)",
+                "INSERT INTO runs (job_id, kind, key, branch, pr, head_sha, started_at) VALUES (?, 'qa', ?, ?, ?, ?, ?)",
                 (job["id"], key, pr["head"]["ref"], pr["number"], pr["head"]["sha"], clock.now()),
             ).lastrowid
         try:
-            url = self.routines.fire(project["routine_id"], token, break_text(job, project, pr, key))
+            url = self.routines.fire(project["routine_id"], token, qa_text(job, project, pr, key))
         except StartRefused as exc:  # surely not running: the next tick tries again
             with self.db.transaction(write=True) as conn:
                 conn.execute("DELETE FROM runs WHERE id = ?", (run_id,))
-            return f"could not start the attack: {exc}"
+            return f"could not start the QA session: {exc}"
         except StartUnknown:
             pass  # wait for a verdict
         else:
             with self.db.transaction(write=True) as conn:
                 conn.execute("UPDATE runs SET session_url = ? WHERE id = ?", (url, run_id))
-        return "another session is trying to break it"
+        return QA_WAITING
 
     # --- staged -> released
 

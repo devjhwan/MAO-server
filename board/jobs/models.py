@@ -18,8 +18,8 @@ class JobCreate(Strict):
     depends: Annotated[list[int], Field(
         max_length=20, description="Ids of jobs that must be on staging before this one starts")] = []
     light: Annotated[bool, Field(description=(
-        "True only for a small edit that cannot break behaviour (wording, comments, docs, styling). Otherwise a second "
-        "session tries to break the result before it reaches staging."))] = False
+        "True only for a small edit that cannot break behaviour (wording, comments, docs, styling). Otherwise a QA session "
+        "checks the result before it reaches staging."))] = False
     issue_id: Annotated[int | None, Field(description=(
         "The issue this job works on, from list_issues; it must concern the job's project"))] = None
 
