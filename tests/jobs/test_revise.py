@@ -67,4 +67,4 @@ def test_only_work_on_staging_is_revised(client, add):
 
 @pytest.mark.parametrize("change", [{"criteria": []}, {"change": " "}, {"title": "a\nb"}, {"depends": [1]}])
 def test_bad_revisions_are_refused(client, staged, change):
-    assert client.post(f"/jobs/{staged()}/revise", json={**CHANGE, **change}).status_code == 422
+    assert client.post(f"/jobs/{staged()}/revise", json={**CHANGE, **change}).status_code == 400

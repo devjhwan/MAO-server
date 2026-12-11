@@ -26,7 +26,7 @@ def list_projects(conn: sqlite3.Connection) -> list[dict]:
 
 def create_project(conn: sqlite3.Connection, body: ProjectCreate) -> dict:
     if body.staging_branch == body.main_branch:
-        raise ApiError(422, "SAME_BRANCH", "staging_branch and main_branch must differ")
+        raise ApiError(400, "SAME_BRANCH", "staging_branch and main_branch must differ")
     try:
         conn.execute(
             "INSERT INTO projects (id, name, repo, routine_id, staging_branch, main_branch, checks, created_at)"
