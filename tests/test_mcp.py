@@ -34,12 +34,14 @@ def test_initialize(rpc, client, asked, got):
 
 def test_tools_are_described(rpc):
     tools = {t["name"]: t for t in rpc("tools/list")["result"]["tools"]}
-    assert set(tools) == {"list_projects", "register_job", "request_revision", "search_jobs", "get_job", "cancel_job",
+    assert set(tools) == {"list_projects", "register_job", "request_revision", "amend_job", "search_jobs", "get_job", "cancel_job",
                           "retry_job", "add_note", "add_grade", "record_usage", "job_results", "create_issue", "list_issues",
                           "get_issue", "update_issue", "close_issue", "reopen_issue", "set_job_issue"}
     assert set(tools["register_job"]["inputSchema"]["required"]) == {"project_id", "title", "request", "criteria"}
     assert set(tools["request_revision"]["inputSchema"]["required"]) == {"job_id", "change", "criteria"}
     assert "issue_id" in tools["register_job"]["inputSchema"]["properties"]
+    assert set(tools["amend_job"]["inputSchema"]["required"]) == {"job_id"}
+    assert "keeps the old text" in tools["amend_job"]["description"] and "send_message" in tools["amend_job"]["description"]
     assert set(tools["set_job_issue"]["inputSchema"]["required"]) == {"job_id", "issue_id"}
 
 
@@ -60,6 +62,17 @@ def test_request_a_revision(tool, client, lab):
     new = tool("request_revision", job_id=job_id, change="Return a float", criteria=["divide(1, 2) == 0.5"])
     assert new["revises"] == job_id and new["request"].startswith("Return a float")
     assert tool("get_job", job_id=job_id)["revised_by"] == [new["id"]]
+
+
+def test_amend_a_job(tool, lab):
+    job_id = tool("register_job", **JOB)["id"]
+    amended = tool("amend_job", job_id=job_id, criteria=["divide(1, 2) == 0.5"])
+    assert (amended["request"], amended["criteria"], amended["state"]) == ("r", ["divide(1, 2) == 0.5"], "queued")
+    assert "give request, criteria or both" in tool("amend_job", job_id=job_id)
+    assert "criteria" in tool("amend_job", job_id=job_id, criteria=[])
+    assert "job 9 not found" in tool("amend_job", job_id=9, request="x")
+    tool("cancel_job", job_id=job_id)
+    assert "only a job not yet on staging can be amended" in tool("amend_job", job_id=job_id, request="x")
 
 
 def test_measure(tool, lab):
