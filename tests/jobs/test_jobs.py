@@ -19,8 +19,8 @@ def test_search_finds_the_result(client, add, engine, github):
 
 
 @pytest.mark.parametrize("change, status", [
-    ({"project_id": "none"}, 404), ({"depends": [99]}, 404), ({"criteria": []}, 422),
-    ({"request": " "}, 422), ({"title": "a\nb"}, 422), ({"extra": 1}, 422),
+    ({"project_id": "none"}, 404), ({"depends": [99]}, 404), ({"criteria": []}, 400),
+    ({"request": " "}, 400), ({"title": "a\nb"}, 400), ({"extra": 1}, 400),
 ])
 def test_bad_jobs_are_refused(client, lab, change, status):
     body = {"project_id": "lab", "title": "t", "request": "r", "criteria": ["c"], **change}
@@ -38,8 +38,8 @@ def test_cancel_and_retry_only_where_they_make_sense(client, add):
 
 
 @pytest.mark.parametrize("change, status", [
-    ({}, 409), ({"id": "other", "repo": "ME/lab"}, 409), ({"id": "o", "repo": "a/b", "checks": []}, 422),
-    ({"id": "o", "repo": "a/b", "main_branch": "staging"}, 422), ({"id": "o", "repo": "a/b/../c"}, 422),
+    ({}, 409), ({"id": "other", "repo": "ME/lab"}, 409), ({"id": "o", "repo": "a/b", "checks": []}, 400),
+    ({"id": "o", "repo": "a/b", "main_branch": "staging"}, 400), ({"id": "o", "repo": "a/b/../c"}, 400),
 ])
 def test_bad_projects_are_refused(client, lab, change, status):
     body = {"id": "lab", "name": "Lab", "repo": "me/lab", "routine_id": "trig_1", **change}
@@ -49,5 +49,5 @@ def test_bad_projects_are_refused(client, lab, change, status):
 def test_update_project(client, lab):
     r = client.patch("/projects/lab", json={"routine_id": "trig_2", "checks": ["a", "b"]})
     assert r.json() == {**lab, "routine_id": "trig_2", "checks": ["a", "b"]}
-    assert client.patch("/projects/lab", json={"name": None}).status_code == 422
+    assert client.patch("/projects/lab", json={"name": None}).status_code == 400
     assert client.patch("/projects/nope", json={}).status_code == 404

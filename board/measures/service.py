@@ -31,15 +31,15 @@ def _run(conn: sqlite3.Connection, run_id: int) -> sqlite3.Row:
 def add_note(conn: sqlite3.Connection, job_id: int, body: NoteCreate) -> dict:
     job = jobs.get_job(conn, job_id)
     if body.label not in LABELS[body.kind]:
-        raise ApiError(422, "BAD_LABEL", f"a {body.kind} note is labelled one of: {', '.join(LABELS[body.kind])}")
+        raise ApiError(400, "BAD_LABEL", f"a {body.kind} note is labelled one of: {', '.join(LABELS[body.kind])}")
     if body.kind == "verdict":
         if body.run_id is None:
-            raise ApiError(422, "RUN_NEEDED", "a verdict note names the break run it classifies")
+            raise ApiError(400, "RUN_NEEDED", "a verdict note names the break run it classifies")
         run = _run(conn, body.run_id)
         if (run["job_id"], run["kind"]) != (job_id, "break"):
-            raise ApiError(422, "WRONG_RUN", f"run {body.run_id} is not a break run of job {job_id}")
+            raise ApiError(400, "WRONG_RUN", f"run {body.run_id} is not a break run of job {job_id}")
     elif body.run_id is not None:
-        raise ApiError(422, "NO_RUN", "only a verdict note names a run")
+        raise ApiError(400, "NO_RUN", "only a verdict note names a run")
     note_id = conn.execute(
         "INSERT INTO notes (job_id, run_id, kind, label, text, at, actor) VALUES (?, ?, ?, ?, ?, ?, ?)",
         (job_id, body.run_id, body.kind, body.label, body.text, now(), _actor()),

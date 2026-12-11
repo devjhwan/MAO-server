@@ -20,7 +20,7 @@ JOB = {"project_id": "lab", "title": "t", "request": "r", "criteria": ["c"]}
 @pytest.mark.parametrize("scope, get_jobs, post_job, call_mcp, post_project, list_tokens", [
     ("read", 200, 403, 403, 403, 403),
     ("write", 200, 201, 200, 403, 403),
-    ("admin", 200, 201, 200, 422, 200),
+    ("admin", 200, 201, 200, 400, 200),
 ])
 def test_scopes(client, lab, scope, get_jobs, post_job, call_mcp, post_project, list_tokens):
     h = as_(make(client, scope)["token"])
