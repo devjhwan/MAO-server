@@ -49,6 +49,24 @@
 `POST /jobs/{id}/revise`). 바꿀 점과 바뀐 뒤의 완료 조건만 주면, 서버가 원래 요청, 완료 조건, PR 내용을 붙여 새 작업으로
 등록합니다. 새 작업은 원래 작업에 연결되어(`revises`, `revised_by`) "다시 시킨 횟수"로 셀 수 있습니다.
 
+### 이슈
+
+이슈는 해야 할 일 하나(문제, 개선, 아이디어)를 MAO의 DB에 남긴 것입니다. 새 세션은 MAO만 보고 무엇이 남았는지 알 수
+있습니다. 작업은 이슈를 세션에 넘기는 단위입니다. 이슈 하나에 작업이 여럿 이어질 수 있고, 작업 없이 닫을 수도 있습니다.
+
+| 도구 | REST | 하는 일 |
+|---|---|---|
+| `create_issue` | `POST /issues` | `project_ids`, `title`, `body`로 만들기 |
+| `list_issues` | `GET /issues` | 최신순. `project_id`, `state`, `q`로 거르고 `page`, `size`로 나눔 |
+| `get_issue` | `GET /issues/{id}` | 이슈와 이어진 작업(`id`, `title`, `state`) |
+| `update_issue` | `PATCH /issues/{id}` | `title`, `body`, `project_ids` 바꾸기 |
+| `close_issue` | `POST /issues/{id}/close` | `{"reason": "done" \| "dropped"}`. 이어진 작업이 대기·진행 중이면 409 |
+| `reopen_issue` | `POST /issues/{id}/reopen` | 다시 열기 |
+| `set_job_issue` | `PUT /jobs/{id}/issue` | `{"issue_id": 3}`로 잇고 `null`로 끊기 |
+
+작업은 등록할 때 `issue_id`를 줄 수 있고, 수정 작업은 원래 작업의 이슈를 물려받습니다. 작업의 프로젝트가 이슈의
+`project_ids`에 있어야 이을 수 있습니다. 이 경로들은 읽을 수 없는 요청에 422가 아니라 400으로 답합니다.
+
 ## 준비
 
 1. **GitHub 계정:** 저장소 주인 계정을 claude.ai에 연결합니다. 클라우드 세션은 이 계정으로 push하고 PR을 엽니다.
@@ -129,7 +147,7 @@ pytest -q
 | 위치 | 내용 |
 |---|---|
 | `board/flow` | 작업을 다음 단계로 넘기는 엔진, GitHub·루틴 호출, webhook |
-| `board/jobs`, `board/projects` | 작업, 프로젝트 |
+| `board/jobs`, `board/issues`, `board/projects` | 작업, 이슈, 프로젝트 |
 | `board/measures` | 측정 기록과 결과표 |
 | `board/mcp.py` | 일반 Claude가 쓰는 도구 |
 | `board/auth`, `board/core` | 토큰, DB, 설정, 기록 |

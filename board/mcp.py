@@ -11,6 +11,8 @@ from pydantic import BaseModel, Field, ValidationError
 
 from board.core.errors import ApiError
 from board.core.models import Strict
+from board.issues import service as issues
+from board.issues.models import IssueClose, IssueCreate, IssuePatch, IssueQuery, JobIssue
 from board.jobs import service as jobs
 from board.jobs.models import JobCreate, JobQuery, JobRevise
 from board.measures import service as measures
@@ -62,6 +64,22 @@ class _Usage(UsageRecord):
     run_id: Annotated[int, Field(description="A run of get_job: one cloud session")]
 
 
+class _IssueId(Strict):
+    issue_id: int
+
+
+class _IssuePatch(IssuePatch):
+    issue_id: int
+
+
+class _IssueClose(IssueClose):
+    issue_id: int
+
+
+class _JobIssue(JobIssue):
+    job_id: int
+
+
 class _Project(Strict):
     project_id: str
 
@@ -70,7 +88,7 @@ MEASURE = "For measuring; use it when measuring or when the user reports what it
 
 
 def _without(args: BaseModel, key: str, model: type[BaseModel]) -> BaseModel:
-    return model(**args.model_dump(exclude={key}))
+    return model(**args.model_dump(exclude={key}, exclude_unset=True))
 
 
 # name -> (description, argument model, changes something, function)
@@ -96,6 +114,20 @@ TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
                   lambda c, a: measures.add_grade(c, a.job_id, _without(a, "job_id", GradeRecord))),
     "record_usage": (f"Record the tokens and cost of one cloud session, read from its log. {MEASURE}", _Usage, True,
                      lambda c, a: measures.record_usage(c, a.run_id, _without(a, "run_id", UsageRecord))),
+    "create_issue": (("Record a piece of work still to do (a problem, an improvement, an idea), so that a later "
+                      "session can see what is left. Register jobs for it with register_job's issue_id."),
+                     IssueCreate, True, issues.create_issue),
+    "list_issues": ("List or search issues, newest first, a page at a time.", IssueQuery, False, issues.list_issues),
+    "get_issue": ("One issue with the jobs linked to it.", _IssueId, False,
+                  lambda c, a: issues.get_details(c, a.issue_id)),
+    "update_issue": ("Change the title, body or projects of an issue; what is not given stays.", _IssuePatch, True,
+                     lambda c, a: issues.update_issue(c, a.issue_id, _without(a, "issue_id", IssuePatch))),
+    "close_issue": ("Close an issue: its work was done, or it is no longer needed. Not while a linked job is queued or "
+                    "in progress.", _IssueClose, True,
+                    lambda c, a: issues.close_issue(c, a.issue_id, _without(a, "issue_id", IssueClose))),
+    "reopen_issue": ("Open a closed issue again.", _IssueId, True, lambda c, a: issues.reopen_issue(c, a.issue_id)),
+    "set_job_issue": ("Link a job to an issue, or unlink it with issue_id null.", _JobIssue, True,
+                      lambda c, a: jobs.set_issue(c, a.job_id, a.issue_id)),
     "job_results": ("One row of measurement results per job of a project: times, attacks, interventions, usage, grades.",
                     _Project, False, lambda c, a: measures.results(c, a.project_id)),
 }
