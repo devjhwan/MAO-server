@@ -15,6 +15,19 @@ CREATE TABLE IF NOT EXISTS projects (
     created_at     TEXT NOT NULL
 );
 
+-- A piece of work still to do; jobs hand it to sessions.
+CREATE TABLE IF NOT EXISTS issues (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_ids  TEXT NOT NULL,           -- JSON array of project ids, at least one
+    title        TEXT NOT NULL,
+    body         TEXT NOT NULL,
+    state        TEXT NOT NULL CHECK (state IN ('open', 'closed')),
+    close_reason TEXT CHECK (close_reason IN ('done', 'dropped')),  -- NULL while open
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL,
+    closed_at    TEXT
+);
+
 CREATE TABLE IF NOT EXISTS jobs (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id TEXT NOT NULL REFERENCES projects(id),
@@ -28,11 +41,13 @@ CREATE TABLE IF NOT EXISTS jobs (
     release_pr INTEGER,
     light      INTEGER NOT NULL DEFAULT 0,  -- 1: merged without being attacked first
     revises    INTEGER REFERENCES jobs(id),  -- the staged job this one changes
+    issue_id   INTEGER REFERENCES issues(id),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
 -- At most one active job per project (= repository).
 CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_active ON jobs(project_id) WHERE state IN ('running', 'checking');
+CREATE INDEX IF NOT EXISTS idx_jobs_issue ON jobs(issue_id);
 
 -- One cloud session: 'implement' works on a branch of its own, 'break' attacks the result.
 CREATE TABLE IF NOT EXISTS runs (
@@ -106,7 +121,7 @@ CREATE TABLE IF NOT EXISTS tokens (
 );
 """
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 MIGRATIONS = {  # from version -> statements to the next version
     3: """
 ALTER TABLE jobs ADD COLUMN light INTEGER NOT NULL DEFAULT 0;
@@ -122,6 +137,9 @@ ALTER TABLE runs ADD COLUMN output_tokens INTEGER;
 ALTER TABLE runs ADD COLUMN cache_write_tokens INTEGER;
 ALTER TABLE runs ADD COLUMN cache_read_tokens INTEGER;
 ALTER TABLE runs ADD COLUMN cost_usd REAL;
+""",
+    6: """
+ALTER TABLE jobs ADD COLUMN issue_id INTEGER REFERENCES issues(id);
 """,
 }
 

@@ -35,9 +35,12 @@ def test_initialize(rpc, client, asked, got):
 def test_tools_are_described(rpc):
     tools = {t["name"]: t for t in rpc("tools/list")["result"]["tools"]}
     assert set(tools) == {"list_projects", "register_job", "request_revision", "search_jobs", "get_job", "cancel_job",
-                          "retry_job", "add_note", "add_grade", "record_usage", "job_results"}
+                          "retry_job", "add_note", "add_grade", "record_usage", "job_results", "create_issue", "list_issues",
+                          "get_issue", "update_issue", "close_issue", "reopen_issue", "set_job_issue"}
     assert set(tools["register_job"]["inputSchema"]["required"]) == {"project_id", "title", "request", "criteria"}
     assert set(tools["request_revision"]["inputSchema"]["required"]) == {"job_id", "change", "criteria"}
+    assert "issue_id" in tools["register_job"]["inputSchema"]["properties"]
+    assert set(tools["set_job_issue"]["inputSchema"]["required"]) == {"job_id", "issue_id"}
 
 
 def test_hand_over_work(tool, lab):
@@ -74,3 +77,21 @@ def test_mistakes_are_explained(tool, rpc, lab):
     assert "criteria" in tool("register_job", **{**JOB, "criteria": []})
     assert rpc("tools/call", name="nope")["error"]["code"] == -32602
     assert rpc("nope")["error"]["code"] == -32601
+
+
+def test_issues(tool, lab):
+    issue = tool("create_issue", project_ids=["lab"], title="Slow search", body="Search takes seconds")
+    assert issue["state"] == "open"
+    job_id = tool("register_job", **JOB, issue_id=issue["id"])["id"]
+    assert tool("get_job", job_id=job_id)["issue_id"] == issue["id"]
+    assert "is queued" in tool("close_issue", issue_id=issue["id"], reason="done")
+    assert tool("set_job_issue", job_id=job_id, issue_id=None)["issue_id"] is None
+    assert tool("update_issue", issue_id=issue["id"], title="Faster search")["body"] == "Search takes seconds"
+    assert tool("close_issue", issue_id=issue["id"], reason="dropped")["close_reason"] == "dropped"
+    assert tool("reopen_issue", issue_id=issue["id"])["state"] == "open"
+    assert tool("set_job_issue", job_id=job_id, issue_id=issue["id"])["issue_id"] == issue["id"]
+    assert tool("get_issue", issue_id=issue["id"])["jobs"] == [{"id": job_id, "title": JOB["title"], "state": "queued"}]
+    page = tool("list_issues", q="FASTER", size=1)
+    assert [i["id"] for i in page["contents"]] == [issue["id"]] and page["total_pages"] == 1
+    assert "issue 9 not found" in tool("get_issue", issue_id=9)
+    assert "size" in tool("list_issues", size=0)

@@ -20,6 +20,8 @@ class JobCreate(Strict):
     light: Annotated[bool, Field(description=(
         "True only for a small edit that cannot break behaviour (wording, comments, docs, styling). Otherwise a second "
         "session tries to break the result before it reaches staging."))] = False
+    issue_id: Annotated[int | None, Field(description=(
+        "The issue this job works on, from list_issues; it must concern the job's project"))] = None
 
 
 class JobRevise(Strict):

@@ -14,6 +14,7 @@ import sqlite3
 from board.core.clock import now
 from board.core.errors import ApiError
 from board.core.events import record
+from board.issues.service import check_link
 from board.jobs.models import JobCreate, JobQuery, JobRevise
 from board.projects.service import get_project
 
@@ -68,6 +69,8 @@ def create_job(conn: sqlite3.Connection, body: JobCreate) -> dict:
     get_project(conn, body.project_id)
     for dep in body.depends:
         get_job(conn, dep)
+    if body.issue_id is not None:
+        check_link(conn, body.issue_id, body.project_id)
     return _insert(conn, body)
 
 
@@ -86,6 +89,7 @@ def revise_job(conn: sqlite3.Connection, job_id: int, body: JobRevise) -> dict:
         criteria=body.criteria,
         depends=[],
         light=body.light,
+        issue_id=original["issue_id"],
     )
     return _insert(conn, new, revises=job_id)
 
@@ -111,10 +115,10 @@ def _revision_request(change: str, original: dict, staging: str, run: sqlite3.Ro
 def _insert(conn: sqlite3.Connection, body: JobCreate, revises: int | None = None) -> dict:
     ts = now()
     job_id = conn.execute(
-        "INSERT INTO jobs (project_id, title, request, criteria, depends, light, revises, state, created_at, updated_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+        "INSERT INTO jobs (project_id, title, request, criteria, depends, light, revises, issue_id, state, created_at,"
+        " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
         (body.project_id, body.title, body.request, json.dumps(body.criteria, ensure_ascii=False),
-         json.dumps(body.depends), body.light, revises, ts, ts),
+         json.dumps(body.depends), body.light, revises, body.issue_id, ts, ts),
     ).lastrowid
     record(conn, "queued", body.project_id, job_id, f"revises job {revises}" if revises else "")
     return get_job(conn, job_id)
@@ -143,3 +147,14 @@ def cancel_job(conn: sqlite3.Connection, job_id: int, reason: str | None = None)
 
 def retry_job(conn: sqlite3.Connection, job_id: int, reason: str | None = None) -> dict:
     return _move(conn, job_id, ("failed", "cancelled"), "queued", reason)
+
+
+def set_issue(conn: sqlite3.Connection, job_id: int, issue_id: int | None) -> dict:
+    """Link a job to an issue, or unlink it with None."""
+    job = get_job(conn, job_id)
+    if issue_id is not None:
+        check_link(conn, issue_id, job["project_id"])
+    if job["issue_id"] != issue_id:
+        conn.execute("UPDATE jobs SET issue_id = ?, updated_at = ? WHERE id = ?", (issue_id, now(), job_id))
+        record(conn, "issue_set", job["project_id"], job_id, f"issue {issue_id}" if issue_id else "no issue")
+    return get_job(conn, job_id)
