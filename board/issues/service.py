@@ -49,9 +49,10 @@ def list_issues(conn: sqlite3.Connection, query: IssueQuery) -> dict:
         where += " AND instr(lower(title || char(10) || body), lower(?))"
         params.append(query.q)
     total = conn.execute(f"SELECT COUNT(*) FROM issues {where}", params).fetchone()[0]
-    rows = conn.execute(f"SELECT * FROM issues {where} ORDER BY id DESC LIMIT ? OFFSET ?",
-                        [*params, query.size, (query.page - 1) * query.size])
-    contents = [_issue(r) for r in rows]
+    offset = (query.page - 1) * query.size
+    contents = [] if offset >= total else [  # a far page's offset may not fit in an SQLite integer
+        _issue(r) for r in conn.execute(f"SELECT * FROM issues {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                                        [*params, query.size, offset])]
     return {"contents": contents, "page": query.page, "size": query.size, "content_length": len(contents),
             "total_length": total, "total_pages": math.ceil(total / query.size)}
 
