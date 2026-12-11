@@ -13,7 +13,8 @@ from board.measures.models import LABELS, GradeRecord, NoteCreate, UsageRecord
 from board.projects.service import get_project
 
 USAGE = ("input_tokens", "output_tokens", "cache_write_tokens", "cache_read_tokens", "cost_usd")
-_VERDICT = re.compile(r"MAO-BREAK \S+ (HELD|BROKEN) ")
+CHECKING = ("break", "qa")  # break: the kind of the QA session before it was named so
+_VERDICT = re.compile(r"MAO-(?:QA|BREAK) \S+ (HELD|BROKEN) ")  # MAO-BREAK: runs of kind break
 
 
 def _actor() -> str | None:
@@ -34,10 +35,10 @@ def add_note(conn: sqlite3.Connection, job_id: int, body: NoteCreate) -> dict:
         raise ApiError(400, "BAD_LABEL", f"a {body.kind} note is labelled one of: {', '.join(LABELS[body.kind])}")
     if body.kind == "verdict":
         if body.run_id is None:
-            raise ApiError(400, "RUN_NEEDED", "a verdict note names the break run it classifies")
+            raise ApiError(400, "RUN_NEEDED", "a verdict note names the QA or break run it classifies")
         run = _run(conn, body.run_id)
-        if (run["job_id"], run["kind"]) != (job_id, "break"):
-            raise ApiError(400, "WRONG_RUN", f"run {body.run_id} is not a break run of job {job_id}")
+        if run["job_id"] != job_id or run["kind"] not in CHECKING:
+            raise ApiError(400, "WRONG_RUN", f"run {body.run_id} is not a QA or break run of job {job_id}")
     elif body.run_id is not None:
         raise ApiError(400, "NO_RUN", "only a verdict note names a run")
     note_id = conn.execute(
@@ -84,7 +85,7 @@ def _result(conn: sqlite3.Connection, job_id: int) -> dict:
     events, runs = job["events"], job["runs"]
     notes = [dict(r) for r in conn.execute("SELECT * FROM notes WHERE job_id = ? ORDER BY id", (job_id,))]
     implement = [r for r in runs if r["kind"] == "implement"]
-    attacks = [r for r in runs if r["kind"] == "break"]
+    attacks = [r for r in runs if r["kind"] in CHECKING]
     on_staging = job["state"] in jobs.ON_STAGING
 
     def first(type_: str) -> str | None:
@@ -114,7 +115,7 @@ def _result(conn: sqlite3.Connection, job_id: int) -> dict:
         "failed": sum(e["type"] == "failed" for e in events),
         "interventions": interventions,
         "alone": on_staging and not any(interventions.values()),
-        "usage": {"implement": _usage(implement), "break": _usage(attacks)},
+        "usage": {kind: _usage([r for r in runs if r["kind"] == kind]) for kind in ("implement", *CHECKING)},
         "grades": _grades(conn, job_id),
         "bugs_after_staging": [n["label"] for n in notes if n["kind"] == "bug"],
         "notes": [{k: n[k] for k in ("kind", "label", "text", "run_id", "at")} for n in notes],

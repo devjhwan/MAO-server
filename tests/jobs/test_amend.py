@@ -71,5 +71,5 @@ def test_sessions_started_afterwards_get_the_new_text(client, add, engine, githu
     github.checks["a" * 40] = "success"
     engine.tick()
     text = routines.fired[-1][2]
-    assert "Try to break" in text and NEW["request"] in text and "1. divide(1, 3) == 0.33" in text
+    assert text.startswith("QA of job") and NEW["request"] in text and "1. divide(1, 3) == 0.33" in text
     assert "Please add it" not in text and "it works" not in text

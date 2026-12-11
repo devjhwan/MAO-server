@@ -137,7 +137,7 @@ TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
     "reopen_issue": ("Open a closed issue again.", _IssueId, True, lambda c, a: issues.reopen_issue(c, a.issue_id)),
     "set_job_issue": ("Link a job to an issue, or unlink it with issue_id null.", _JobIssue, True,
                       lambda c, a: jobs.set_issue(c, a.job_id, a.issue_id)),
-    "job_results": ("One row of measurement results per job of a project: times, attacks, interventions, usage, grades.",
+    "job_results": ("One row of measurement results per job of a project: times, QA verdicts, interventions, usage, grades.",
                     _Project, False, lambda c, a: measures.results(c, a.project_id)),
 }
 
