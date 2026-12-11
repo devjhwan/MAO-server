@@ -48,7 +48,9 @@ def test_tools_are_described(rpc):
 def test_hand_over_work(tool, lab):
     assert tool("list_projects")[0]["id"] == "lab"
     job_id = tool("register_job", **JOB)["id"]
-    assert tool("search_jobs", q="divide")[0]["id"] == job_id
+    page = tool("search_jobs", q="divide", page=1, size=1)
+    assert [j["id"] for j in page["contents"]] == [job_id] and (page["total_length"], page["total_pages"]) == (1, 1)
+    assert "limit" in tool("search_jobs", limit=1) and "size" in tool("search_jobs", size=101)
     assert tool("cancel_job", job_id=job_id)["state"] == "cancelled"
     assert tool("retry_job", job_id=job_id)["state"] == "queued"
     assert [e["type"] for e in tool("get_job", job_id=job_id)["events"]] == ["queued", "cancelled", "queued"]

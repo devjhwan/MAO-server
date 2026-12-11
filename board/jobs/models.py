@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 from pydantic import Field, model_validator
 
 from board.core.models import Line, Strict, Text
+from board.core.pages import PageQuery
 
 State = Literal["queued", "running", "checking", "staged", "released", "failed", "cancelled"]
 
@@ -47,8 +48,7 @@ class JobAmend(Strict):
         return self
 
 
-class JobQuery(Strict):
+class JobQuery(PageQuery):
     project_id: str | None = None
     state: State | None = None
     q: Annotated[str | None, Field(description="Text to look for in past work")] = None
-    limit: Annotated[int, Field(ge=1, le=100)] = 20
