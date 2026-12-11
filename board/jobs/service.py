@@ -5,6 +5,8 @@
            -> staged (merged to staging) -> released (merged to main)
     failed / cancelled -> queued again with retry
 
+Until a job is on staging its request and criteria can be amended; sessions started afterwards get the new text.
+
 A revision is a new job that changes a staged one; it carries what the session needs to know of the original.
 """
 
@@ -15,11 +17,12 @@ from board.core.clock import now
 from board.core.errors import ApiError
 from board.core.events import record
 from board.issues.service import check_link
-from board.jobs.models import JobCreate, JobQuery, JobRevise
+from board.jobs.models import JobAmend, JobCreate, JobQuery, JobRevise
 from board.projects.service import get_project
 
 ACTIVE = ("running", "checking")
 ON_STAGING = ("staged", "released")
+AMENDABLE = ("queued", *ACTIVE, "failed")
 PERSON_MERGED = "merged by someone other than the server"
 MAX_SUMMARY = 4000  # of the original pull request body, in a revision's request
 
@@ -121,6 +124,20 @@ def _insert(conn: sqlite3.Connection, body: JobCreate, revises: int | None = Non
          json.dumps(body.depends), body.light, revises, body.issue_id, ts, ts),
     ).lastrowid
     record(conn, "queued", body.project_id, job_id, f"revises job {revises}" if revises else "")
+    return get_job(conn, job_id)
+
+
+def amend_job(conn: sqlite3.Connection, job_id: int, body: JobAmend) -> dict:
+    """Change the stored request and/or criteria of a job not yet on staging; its state stays."""
+    job = get_job(conn, job_id)
+    if job["state"] not in AMENDABLE:
+        raise ApiError(409, "WRONG_STATE", f"job {job_id} is {job['state']}: only a job not yet on staging can be amended")
+    new = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v != job[k]}
+    if new:
+        stored = {k: json.dumps(v, ensure_ascii=False) if k == "criteria" else v for k, v in new.items()}
+        sets = ", ".join(f"{column} = ?" for column in stored)  # column names are model field names
+        conn.execute(f"UPDATE jobs SET {sets}, updated_at = ? WHERE id = ?", (*stored.values(), now(), job_id))
+        record(conn, "amended", job["project_id"], job_id, json.dumps({k: job[k] for k in new}, ensure_ascii=False))
     return get_job(conn, job_id)
 
 

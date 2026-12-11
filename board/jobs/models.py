@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from board.core.models import Line, Strict, Text
 
@@ -32,6 +32,19 @@ class JobRevise(Strict):
         "Every checkable condition the result must meet after the change, including the original ones that still hold"))]
     title: Annotated[Line | None, Field(description="Short name of the new job. Default: Revise job <id>: <its title>")] = None
     light: Annotated[bool, Field(description=JobCreate.model_fields["light"].description)] = False
+
+
+class JobAmend(Strict):
+    """Omitted = unchanged; null is refused."""
+    request: Annotated[Text, Field(description=JobCreate.model_fields["request"].description)] = None  # type: ignore[assignment]
+    criteria: Annotated[list[Line], Field(
+        min_length=1, max_length=20, description=JobCreate.model_fields["criteria"].description)] = None  # type: ignore[assignment]
+
+    @model_validator(mode="after")
+    def _something(self) -> "JobAmend":
+        if not self.model_fields_set & {"request", "criteria"}:
+            raise ValueError("give request, criteria or both")
+        return self
 
 
 class JobQuery(Strict):
