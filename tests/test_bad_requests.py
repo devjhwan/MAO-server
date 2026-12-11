@@ -3,7 +3,7 @@ import pytest
 
 @pytest.mark.parametrize("method, path, kwargs, message", [
     ("get", "/jobs/abc", {}, "path.job_id: Input should be a valid integer, unable to parse string as an integer"),
-    ("get", "/jobs", {"params": {"limit": "x"}}, "query.limit: Input should be a valid integer, unable to parse string as an integer"),
+    ("get", "/jobs", {"params": {"size": "x"}}, "query.size: Value error, must be an integer"),
     ("post", "/projects", {"json": {"id": "o", "name": "O", "repo": "a/b"}}, "body.routine_id: Field required"),
     ("post", "/jobs/1/notes", {"json": {"kind": "bug", "label": "real"}}, "body.text: Field required"),
 ])

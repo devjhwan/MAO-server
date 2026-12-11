@@ -62,7 +62,7 @@ def test_only_work_on_staging_is_revised(client, add):
     r = client.post(f"/jobs/{job_id}/revise", json=CHANGE)
     assert r.status_code == 409 and "queued" in r.text
     assert client.post("/jobs/99/revise", json=CHANGE).status_code == 404
-    assert [j["id"] for j in client.get("/jobs").json()] == [job_id]
+    assert [j["id"] for j in client.get("/jobs").json()["contents"]] == [job_id]
 
 
 @pytest.mark.parametrize("change", [{"criteria": []}, {"change": " "}, {"title": "a\nb"}, {"depends": [1]}])

@@ -3,11 +3,40 @@ import pytest
 
 def test_search(client, add):
     a, b = add("Booking page", request="예약 화면"), add("Login")
-    ids = lambda **q: [j["id"] for j in client.get("/jobs", params=q).json()]  # noqa: E731
+    ids = lambda **q: [j["id"] for j in client.get("/jobs", params=q).json()["contents"]]  # noqa: E731
     assert ids() == [b, a]
     assert ids(q="예약") == [a] and ids(q="booking") == [a] and ids(q="%") == []
     client.post(f"/jobs/{b}/cancel")
-    assert ids(state="cancelled") == [b] and ids(project_id="other") == [] and ids(limit=1) == [b]
+    assert ids(state="cancelled") == [b] and ids(project_id="other") == [] and ids(size=1) == [b]
+
+
+def test_pages(client, add):
+    ids = [add(f"Job {n}") for n in range(5)][::-1]
+    page = lambda **q: client.get("/jobs", params=q).json()  # noqa: E731
+    first = page(size=2)
+    assert [j["id"] for j in first["contents"]] == ids[:2]
+    assert {k: v for k, v in first.items() if k != "contents"} == {
+        "page": 1, "size": 2, "content_length": 2, "total_length": 5, "total_pages": 3}
+    assert [j["id"] for j in page(size=2, page=3)["contents"]] == ids[4:]
+    past = page(size=2, page=4)
+    assert past["contents"] == [] and (past["content_length"], past["total_length"], past["page"]) == (0, 5, 4)
+    default = page()
+    assert (default["page"], default["size"], default["total_pages"]) == (1, 20, 1)
+    client.post(f"/jobs/{ids[0]}/cancel")
+    cancelled = page(state="cancelled", size=1)
+    assert [j["id"] for j in cancelled["contents"]] == [ids[0]] and cancelled["total_length"] == 1
+    none = page(project_id="other")
+    assert (none["contents"], none["total_length"], none["total_pages"]) == ([], 0, 0)
+
+
+@pytest.mark.parametrize("query", [
+    {"page": 0}, {"page": -1}, {"page": "x"}, {"page": "1.5"}, {"page": "1.0"}, {"page": ""}, {"size": 0},
+    {"size": 101}, {"size": "ten"}, {"limit": 5},
+])
+def test_bad_pages_are_refused_like_the_issue_list(client, add, query):
+    add()
+    jobs, issues = client.get("/jobs", params=query), client.get("/issues", params=query)
+    assert jobs.status_code == issues.status_code == 400 and jobs.json() == issues.json()
 
 
 def test_search_finds_the_result(client, add, engine, github):
@@ -15,7 +44,7 @@ def test_search_finds_the_result(client, add, engine, github):
     engine.tick()
     github.open("claude/job-1-1", body="Used a unique index")
     engine.tick()
-    assert [j["id"] for j in client.get("/jobs", params={"q": "unique INDEX"}).json()] == [job_id]
+    assert [j["id"] for j in client.get("/jobs", params={"q": "unique INDEX"}).json()["contents"]] == [job_id]
 
 
 @pytest.mark.parametrize("change, status", [
@@ -25,7 +54,7 @@ def test_search_finds_the_result(client, add, engine, github):
 def test_bad_jobs_are_refused(client, lab, change, status):
     body = {"project_id": "lab", "title": "t", "request": "r", "criteria": ["c"], **change}
     assert client.post("/jobs", json=body).status_code == status
-    assert client.get("/jobs").json() == []
+    assert client.get("/jobs").json()["contents"] == []
 
 
 def test_cancel_and_retry_only_where_they_make_sense(client, add):

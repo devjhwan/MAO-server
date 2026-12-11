@@ -15,6 +15,7 @@ import sqlite3
 
 from board.core.clock import now
 from board.core.errors import ApiError
+from board.core.pages import page
 from board.core.events import record
 from board.issues.service import check_link
 from board.jobs.models import JobAmend, JobCreate, JobQuery, JobRevise
@@ -55,17 +56,17 @@ def in_states(conn: sqlite3.Connection, project_id: str, *states: str) -> list[d
     return [_job(r) for r in rows if r["state"] in states]
 
 
-def list_jobs(conn: sqlite3.Connection, query: JobQuery) -> list[dict]:
-    sql, params = "SELECT * FROM jobs WHERE 1", []
+def list_jobs(conn: sqlite3.Connection, query: JobQuery) -> dict:
+    where, params = "WHERE 1", []
     for column in ("project_id", "state"):
         if (value := getattr(query, column)) is not None:
-            sql += f" AND {column} = ?"
+            where += f" AND {column} = ?"
             params.append(value)
     if query.q:
-        sql += (" AND (instr(lower(title || char(10) || request || char(10) || criteria), lower(?))"
-                " OR EXISTS (SELECT 1 FROM runs WHERE job_id = jobs.id AND instr(lower(summary), lower(?))))")
+        where += (" AND (instr(lower(title || char(10) || request || char(10) || criteria), lower(?))"
+                  " OR EXISTS (SELECT 1 FROM runs WHERE job_id = jobs.id AND instr(lower(summary), lower(?))))")
         params += [query.q, query.q]
-    return [_job(r) for r in conn.execute(sql + " ORDER BY id DESC LIMIT ?", [*params, query.limit])]
+    return page(conn, "jobs", where, params, query, _job)
 
 
 def create_job(conn: sqlite3.Connection, body: JobCreate) -> dict:

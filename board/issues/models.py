@@ -1,9 +1,9 @@
-import re
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BeforeValidator, Field
+from pydantic import AfterValidator, Field
 
 from board.core.models import Line, Strict, Text
+from board.core.pages import PageQuery
 
 State = Literal["open", "closed"]
 
@@ -12,13 +12,6 @@ def _unique(ids: list[str]) -> list[str]:
     if len(set(ids)) != len(ids):
         raise ValueError("project ids must not repeat")
     return ids
-
-
-def _integer(value: object) -> object:
-    # Query strings arrive as text; "1.0", "abc" and true are not counts.
-    if isinstance(value, bool) or not (isinstance(value, int) or (isinstance(value, str) and re.fullmatch(r"-?\d+", value))):
-        raise ValueError("must be an integer")
-    return value
 
 
 ProjectIds = Annotated[list[str], Field(min_length=1, description="Ids of the projects the work concerns, from list_projects"),
@@ -43,12 +36,10 @@ class IssueClose(Strict):
         description="done: the work was done; dropped: it is no longer needed")]
 
 
-class IssueQuery(Strict):
+class IssueQuery(PageQuery):
     project_id: Annotated[str | None, Field(description="Only issues that concern this project")] = None
     state: State | None = None
     q: Annotated[str | None, Field(description="Text to look for in title or body")] = None
-    page: Annotated[int, BeforeValidator(_integer), Field(ge=1)] = 1
-    size: Annotated[int, BeforeValidator(_integer), Field(ge=1, le=100)] = 20
 
 
 class JobIssue(Strict):
