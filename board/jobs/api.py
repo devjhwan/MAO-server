@@ -4,7 +4,7 @@ from fastapi import APIRouter, Query, Request
 
 from board.core.deps import read, write
 from board.jobs import service
-from board.jobs.models import JobCreate, JobQuery, JobRevise
+from board.jobs.models import JobAmend, JobCreate, JobQuery, JobRevise
 from board.measures.models import Reason
 
 router = APIRouter()
@@ -36,6 +36,12 @@ def list_jobs(query: Annotated[JobQuery, Query()], request: Request):
 def get_job(job_id: int, request: Request):
     with read(request) as conn:
         return service.get_details(conn, job_id)
+
+
+@router.patch("/jobs/{job_id}")
+def amend_job(job_id: int, body: JobAmend, request: Request):
+    with write(request) as conn:
+        return service.amend_job(conn, job_id, body)
 
 
 @router.post("/jobs/{job_id}/cancel")

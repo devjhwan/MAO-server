@@ -11,7 +11,7 @@ USAGE = {"input_tokens": 10, "output_tokens": 2000, "cache_write_tokens": 300, "
 
 @pytest.fixture
 def broken_then_fixed(add, engine, github, routines, clock):
-    """A job that was attacked at A, found BROKEN with tests B, fixed at C and merged. Returns its id."""
+    """A job that a QA session checked at A, found BROKEN with tests B, fixed at C and merged. Returns its id."""
     job_id = add(light=False)
     clock.advance(minutes=4)
     engine.tick()
@@ -20,10 +20,10 @@ def broken_then_fixed(add, engine, github, routines, clock):
     github.checks.update({A: "success", B: "failure", C: "success"})
     github.diffs = {(A, B): ("ahead", [("added", "test_zero.py")]), (B, C): ("ahead", [("modified", "calc.py")])}
     engine.tick()
-    key = re.findall(r"MAO-BREAK (\w+) HELD", routines.fired[-1][2])[0]
+    key = re.findall(r"MAO-QA (\w+) HELD", routines.fired[-1][2])[0]
     clock.advance(minutes=20)
     pr["head"]["sha"] = B
-    github.said.append(f"MAO-BREAK {key} BROKEN {B}\n\nDividing by zero returns 0")
+    github.said.append(f"MAO-QA {key} BROKEN {B}\n\nDividing by zero returns 0")
     engine.tick()
     clock.advance(minutes=6)
     pr["head"]["sha"] = C
@@ -38,10 +38,10 @@ def results(client):
 
 
 def test_a_measured_job(client, broken_then_fixed, job):
-    implement, attack = [r["id"] for r in job(broken_then_fixed)["runs"]]
+    implement, qa = [r["id"] for r in job(broken_then_fixed)["runs"]]
     assert client.put(f"/runs/{implement}/usage", json=USAGE).status_code == 200
-    assert client.put(f"/runs/{attack}/usage", json={**USAGE, "cost_usd": 0.05}).status_code == 200
-    note = {"kind": "verdict", "label": "real", "text": "zero must raise", "run_id": attack}
+    assert client.put(f"/runs/{qa}/usage", json={**USAGE, "cost_usd": 0.05}).status_code == 200
+    note = {"kind": "verdict", "label": "real", "text": "zero must raise", "run_id": qa}
     assert client.post(f"/jobs/{broken_then_fixed}/notes", json=note).status_code == 201
     for code, sha, passed in (("before", A, 7), ("final", C, 9)):
         grade = {"code": code, "commit_sha": sha, "tests_commit": T, "passed": passed, "failed": 10 - passed}
@@ -51,11 +51,28 @@ def test_a_measured_job(client, broken_then_fixed, job):
     assert row["state"] == "staged" and row["alone"] is True
     assert row["minutes"] == {"waiting": 4.0, "working": 36.0, "attacking": 26.0, "total": 40.0}
     assert row["commits"] == {"before": A, "final": C}
-    assert row["attacks"] == [{"run_id": attack, "verdict": "BROKEN", "class": "real"}]
+    assert row["attacks"] == [{"run_id": qa, "verdict": "BROKEN", "class": "real"}]
     assert row["usage"]["implement"] == {**USAGE, "sessions": 1, "unmeasured": 0}
-    assert row["usage"]["break"]["cost_usd"] == 0.05
+    assert row["usage"]["qa"]["cost_usd"] == 0.05 and row["usage"]["break"]["sessions"] == 0
     assert {k: (g["passed"], g["rate"]) for k, g in row["grades"].items()} == {"before": (7, 0.7), "final": (9, 0.9)}
-    assert all("key" not in r for r in job(broken_then_fixed)["runs"]), "the break key stays secret"
+    assert all("key" not in r for r in job(broken_then_fixed)["runs"]), "the QA key stays secret"
+
+
+def test_runs_of_kind_break_are_still_measured(app, client, add, engine):
+    """Runs from before the QA session was named so keep kind break and their MAO-BREAK verdict."""
+    job_id = add(light=False)
+    engine.tick()
+    with app.state.db.transaction(write=True) as conn:
+        run_id = conn.execute(
+            "INSERT INTO runs (job_id, kind, key, head_sha, summary, started_at, cost_usd, input_tokens, output_tokens,"
+            " cache_write_tokens, cache_read_tokens) VALUES (?, 'break', 'k', ?, ?, '2026-01-01T00:00:00Z', 0.5, 1, 1, 1, 1)",
+            (job_id, A, f"MAO-BREAK k HELD {A}\n\nWhat I tried")).lastrowid
+    note = {"kind": "verdict", "label": "wrong", "text": "it held", "run_id": run_id}
+    assert client.post(f"/jobs/{job_id}/notes", json=note).status_code == 201
+
+    row, = results(client)
+    assert row["attacks"] == [{"run_id": run_id, "verdict": "HELD", "class": "wrong"}]
+    assert row["usage"]["break"]["cost_usd"] == 0.5 and row["usage"]["qa"]["sessions"] == 0
 
 
 def test_interventions_are_counted(client, add, engine, github, job):

@@ -1,8 +1,9 @@
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from board.core.models import Line, Strict, Text
+from board.core.pages import PageQuery
 
 State = Literal["queued", "running", "checking", "staged", "released", "failed", "cancelled"]
 
@@ -18,8 +19,8 @@ class JobCreate(Strict):
     depends: Annotated[list[int], Field(
         max_length=20, description="Ids of jobs that must be on staging before this one starts")] = []
     light: Annotated[bool, Field(description=(
-        "True only for a small edit that cannot break behaviour (wording, comments, docs, styling). Otherwise a second "
-        "session tries to break the result before it reaches staging."))] = False
+        "True only for a small edit that cannot break behaviour (wording, comments, docs, styling). Otherwise a QA session "
+        "checks the result before it reaches staging."))] = False
     issue_id: Annotated[int | None, Field(description=(
         "The issue this job works on, from list_issues; it must concern the job's project"))] = None
 
@@ -34,8 +35,20 @@ class JobRevise(Strict):
     light: Annotated[bool, Field(description=JobCreate.model_fields["light"].description)] = False
 
 
-class JobQuery(Strict):
+class JobAmend(Strict):
+    """Omitted = unchanged; null is refused."""
+    request: Annotated[Text, Field(description=JobCreate.model_fields["request"].description)] = None  # type: ignore[assignment]
+    criteria: Annotated[list[Line], Field(
+        min_length=1, max_length=20, description=JobCreate.model_fields["criteria"].description)] = None  # type: ignore[assignment]
+
+    @model_validator(mode="after")
+    def _not_empty(self) -> "JobAmend":
+        if not self.model_fields_set & {"request", "criteria"}:
+            raise ValueError("give request, criteria or both")
+        return self
+
+
+class JobQuery(PageQuery):
     project_id: str | None = None
     state: State | None = None
     q: Annotated[str | None, Field(description="Text to look for in past work")] = None
-    limit: Annotated[int, Field(ge=1, le=100)] = 20

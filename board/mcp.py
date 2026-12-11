@@ -14,7 +14,7 @@ from board.core.models import Strict
 from board.issues import service as issues
 from board.issues.models import IssueClose, IssueCreate, IssuePatch, IssueQuery, JobIssue
 from board.jobs import service as jobs
-from board.jobs.models import JobCreate, JobQuery, JobRevise
+from board.jobs.models import JobAmend, JobCreate, JobQuery, JobRevise
 from board.measures import service as measures
 from board.measures.models import GradeRecord, NoteCreate, Reason, UsageRecord
 from board.projects.service import list_projects
@@ -46,6 +46,10 @@ class _JobId(Strict):
 
 class _Revise(JobRevise):
     job_id: Annotated[int, Field(description="The job on staging to change")]
+
+
+class _Amend(JobAmend):
+    job_id: Annotated[int, Field(description="The job to change: queued, running, checking or failed")]
 
 
 class _JobReason(Reason):
@@ -100,7 +104,12 @@ TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
          f"that is given the original request, conditions and pull request, so describe only what changes. {ASK_FIRST}"),
         _Revise, True,
         lambda c, a: jobs.revise_job(c, a.job_id, _without(a, "job_id", JobRevise))),
-    "search_jobs": ("List or search current and past jobs, newest first.", JobQuery, False, jobs.list_jobs),
+    "amend_job": (
+        ("Correct the request and/or criteria of a job that is not on staging yet (queued, running, checking or failed); "
+         "what is not given stays. Sessions started afterwards get the new text, but a session already running keeps "
+         "the old text: tell it about the change yourself with send_message."),
+        _Amend, True, lambda c, a: jobs.amend_job(c, a.job_id, _without(a, "job_id", JobAmend))),
+    "search_jobs": ("List or search current and past jobs, newest first, a page at a time.", JobQuery, False, jobs.list_jobs),
     "get_job": ("One job with its sessions, pull requests, results and history.", _JobId, False,
                 lambda c, a: jobs.get_details(c, a.job_id)),
     "cancel_job": ("Cancel a job that is not on staging yet. Its cloud session is not stopped, but its work is not used.",
@@ -128,7 +137,7 @@ TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
     "reopen_issue": ("Open a closed issue again.", _IssueId, True, lambda c, a: issues.reopen_issue(c, a.issue_id)),
     "set_job_issue": ("Link a job to an issue, or unlink it with issue_id null.", _JobIssue, True,
                       lambda c, a: jobs.set_issue(c, a.job_id, a.issue_id)),
-    "job_results": ("One row of measurement results per job of a project: times, attacks, interventions, usage, grades.",
+    "job_results": ("One row of measurement results per job of a project: times, QA verdicts, interventions, usage, grades.",
                     _Project, False, lambda c, a: measures.results(c, a.project_id)),
 }
 

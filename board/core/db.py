@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS jobs (
         ('queued', 'running', 'checking', 'staged', 'released', 'failed', 'cancelled')),
     detail     TEXT NOT NULL DEFAULT '',  -- why it is where it is
     release_pr INTEGER,
-    light      INTEGER NOT NULL DEFAULT 0,  -- 1: merged without being attacked first
+    light      INTEGER NOT NULL DEFAULT 0,  -- 1: merged without a QA session first
     revises    INTEGER REFERENCES jobs(id),  -- the staged job this one changes
     issue_id   INTEGER REFERENCES issues(id),
     created_at TEXT NOT NULL,
@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_active ON jobs(project_id) WHERE state IN ('running', 'checking');
 CREATE INDEX IF NOT EXISTS idx_jobs_issue ON jobs(issue_id);
 
--- One cloud session: 'implement' works on a branch of its own, 'break' attacks the result.
+-- One cloud session: 'implement' works on a branch of its own, 'qa' checks the result
+-- ('break' in runs from before the QA session was named so).
 CREATE TABLE IF NOT EXISTS runs (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     job_id      INTEGER NOT NULL REFERENCES jobs(id),
@@ -57,10 +58,10 @@ CREATE TABLE IF NOT EXISTS runs (
     session_url TEXT,
     pr          INTEGER,
     head_sha    TEXT,
-    summary     TEXT NOT NULL DEFAULT '',  -- implement: the PR body; break: the verdict
+    summary     TEXT NOT NULL DEFAULT '',  -- implement: the PR body; qa, break: the verdict
     started_at  TEXT NOT NULL,
     kind        TEXT NOT NULL DEFAULT 'implement',
-    key         TEXT,                      -- break: proves that a verdict comes from this session
+    key         TEXT,                      -- qa, break: proves that a verdict comes from this session
     -- What the session used, read from its log after it ended
     input_tokens       INTEGER,
     output_tokens      INTEGER,

@@ -1,9 +1,11 @@
 """Jobs: one piece of work, from request to release.
 
     queued -> running (a cloud session works) -> checking (its PR is open:
-           CI, then another session tries to break it)
+           CI, then a QA session checks it)
            -> staged (merged to staging) -> released (merged to main)
     failed / cancelled -> queued again with retry
+
+Until a job is on staging its request and criteria can be amended; sessions started afterwards get the new text.
 
 A revision is a new job that changes a staged one; it carries what the session needs to know of the original.
 """
@@ -13,13 +15,15 @@ import sqlite3
 
 from board.core.clock import now
 from board.core.errors import ApiError
+from board.core.pages import page
 from board.core.events import record
 from board.issues.service import check_link
-from board.jobs.models import JobCreate, JobQuery, JobRevise
+from board.jobs.models import JobAmend, JobCreate, JobQuery, JobRevise
 from board.projects.service import get_project
 
 ACTIVE = ("running", "checking")
 ON_STAGING = ("staged", "released")
+AMENDABLE = ("queued", *ACTIVE, "failed")
 PERSON_MERGED = "merged by someone other than the server"
 MAX_SUMMARY = 4000  # of the original pull request body, in a revision's request
 
@@ -52,17 +56,17 @@ def in_states(conn: sqlite3.Connection, project_id: str, *states: str) -> list[d
     return [_job(r) for r in rows if r["state"] in states]
 
 
-def list_jobs(conn: sqlite3.Connection, query: JobQuery) -> list[dict]:
-    sql, params = "SELECT * FROM jobs WHERE 1", []
+def list_jobs(conn: sqlite3.Connection, query: JobQuery) -> dict:
+    where, params = "WHERE 1", []
     for column in ("project_id", "state"):
         if (value := getattr(query, column)) is not None:
-            sql += f" AND {column} = ?"
+            where += f" AND {column} = ?"
             params.append(value)
     if query.q:
-        sql += (" AND (instr(lower(title || char(10) || request || char(10) || criteria), lower(?))"
-                " OR EXISTS (SELECT 1 FROM runs WHERE job_id = jobs.id AND instr(lower(summary), lower(?))))")
+        where += (" AND (instr(lower(title || char(10) || request || char(10) || criteria), lower(?))"
+                  " OR EXISTS (SELECT 1 FROM runs WHERE job_id = jobs.id AND instr(lower(summary), lower(?))))")
         params += [query.q, query.q]
-    return [_job(r) for r in conn.execute(sql + " ORDER BY id DESC LIMIT ?", [*params, query.limit])]
+    return page(conn, "jobs", where, params, query, _job)
 
 
 def create_job(conn: sqlite3.Connection, body: JobCreate) -> dict:
@@ -121,6 +125,20 @@ def _insert(conn: sqlite3.Connection, body: JobCreate, revises: int | None = Non
          json.dumps(body.depends), body.light, revises, body.issue_id, ts, ts),
     ).lastrowid
     record(conn, "queued", body.project_id, job_id, f"revises job {revises}" if revises else "")
+    return get_job(conn, job_id)
+
+
+def amend_job(conn: sqlite3.Connection, job_id: int, body: JobAmend) -> dict:
+    """Change the stored request and/or criteria of a job not yet on staging; its state stays."""
+    job = get_job(conn, job_id)
+    if job["state"] not in AMENDABLE:
+        raise ApiError(409, "WRONG_STATE", f"job {job_id} is {job['state']}: only a job not yet on staging can be amended")
+    new = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v != job[k]}
+    if new:
+        stored = {k: json.dumps(v, ensure_ascii=False) if k == "criteria" else v for k, v in new.items()}
+        sets = ", ".join(f"{column} = ?" for column in stored)  # column names are model field names
+        conn.execute(f"UPDATE jobs SET {sets}, updated_at = ? WHERE id = ?", (*stored.values(), now(), job_id))
+        record(conn, "amended", job["project_id"], job_id, json.dumps({k: job[k] for k in new}, ensure_ascii=False))
     return get_job(conn, job_id)
 
 
