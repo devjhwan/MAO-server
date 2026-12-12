@@ -11,20 +11,23 @@ def test_tables(tmp_path):
     db = Database(tmp_path / "a.db")  # opening again is fine
     with db.transaction() as conn:
         names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")}
-    assert names == {"projects", "jobs", "runs", "events", "tokens", "grades", "notes", "issues"}
+    assert names == {"projects", "jobs", "runs", "events", "tokens", "grades", "notes", "issues", "qa_checks"}
 
 
-@pytest.mark.parametrize("version", [3, 4, 5, 6])
+@pytest.mark.parametrize("version", [3, 4, 5, 6, 7])
 def test_an_older_db_is_upgraded(tmp_path, version):
     path = tmp_path / "old.db"
     v4 = ", light INTEGER NOT NULL DEFAULT 0" if version >= 4 else ""
     v4 += ", revises INTEGER" if version >= 5 else ""
+    v4 += ", issue_id INTEGER" if version >= 7 else ""
     runs = ", kind TEXT NOT NULL DEFAULT 'implement', key TEXT" if version >= 4 else ""
     runs += ", input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_usd" if version >= 6 else ""
     with closing(sqlite3.connect(path)) as conn:
         conn.executescript(f"""
+            CREATE TABLE projects (id TEXT PRIMARY KEY);
             CREATE TABLE jobs (id INTEGER PRIMARY KEY, project_id, state{v4});
             CREATE TABLE runs (id INTEGER PRIMARY KEY, job_id{runs});
+            INSERT INTO projects (id) VALUES ('p');
             INSERT INTO jobs (id, project_id, state) VALUES (1, 'p', 'released'); INSERT INTO runs (id, job_id) VALUES (1, 1);
             PRAGMA user_version = {version};""")
     Database(path)
@@ -33,7 +36,8 @@ def test_an_older_db_is_upgraded(tmp_path, version):
         assert conn.execute("SELECT COUNT(*) FROM issues").fetchone()[0] == 0
         assert tuple(conn.execute("SELECT kind, key FROM runs").fetchone()) == ("implement", None)
         assert conn.execute("SELECT input_tokens, cost_usd FROM runs").fetchone()[0] is None
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert conn.execute("SELECT qa FROM projects").fetchone()[0] == 1
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
 
 
 @pytest.mark.parametrize("version", [0, 2])

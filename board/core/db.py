@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS projects (
     staging_branch TEXT NOT NULL,
     main_branch    TEXT NOT NULL,
     checks         TEXT NOT NULL,         -- JSON array of required GitHub Actions job names
-    created_at     TEXT NOT NULL
+    created_at     TEXT NOT NULL,
+    qa             INTEGER NOT NULL DEFAULT 1  -- 0: jobs merge once the checks pass, without QA
 );
 
 -- A piece of work still to do; jobs hand it to sessions.
@@ -58,10 +59,10 @@ CREATE TABLE IF NOT EXISTS runs (
     session_url TEXT,
     pr          INTEGER,
     head_sha    TEXT,
-    summary     TEXT NOT NULL DEFAULT '',  -- implement: the PR body; qa, break: the verdict
+    summary     TEXT NOT NULL DEFAULT '',  -- implement: the PR body; qa: its DONE comment; break: the verdict
     started_at  TEXT NOT NULL,
     kind        TEXT NOT NULL DEFAULT 'implement',
-    key         TEXT,                      -- qa, break: proves that a verdict comes from this session
+    key         TEXT,                      -- qa, break: proves that a comment comes from this session
     -- What the session used, read from its log after it ended
     input_tokens       INTEGER,
     output_tokens      INTEGER,
@@ -70,6 +71,20 @@ CREATE TABLE IF NOT EXISTS runs (
     cost_usd           REAL                -- list price; for comparison only
 );
 CREATE INDEX IF NOT EXISTS idx_runs_job ON runs(job_id);
+
+-- One run of qa.yml in the QA repository: the tests of a QA session, run against one commit of the job.
+CREATE TABLE IF NOT EXISTS qa_checks (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id     INTEGER NOT NULL REFERENCES runs(id),  -- the QA session
+    sha        TEXT NOT NULL,             -- the commit of the project tested
+    ref        TEXT NOT NULL,             -- of the QA repository
+    started_at TEXT NOT NULL,
+    url        TEXT,                      -- of the workflow run, once found
+    passed     INTEGER,                   -- NULL until the result is read
+    result     TEXT,                      -- qa-result.json
+    error      TEXT                       -- why a person is needed
+);
+CREATE INDEX IF NOT EXISTS idx_qa_checks_run ON qa_checks(run_id);
 
 CREATE TABLE IF NOT EXISTS events (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -122,7 +137,7 @@ CREATE TABLE IF NOT EXISTS tokens (
 );
 """
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 MIGRATIONS = {  # from version -> statements to the next version
     3: """
 ALTER TABLE jobs ADD COLUMN light INTEGER NOT NULL DEFAULT 0;
@@ -141,6 +156,9 @@ ALTER TABLE runs ADD COLUMN cost_usd REAL;
 """,
     6: """
 ALTER TABLE jobs ADD COLUMN issue_id INTEGER REFERENCES issues(id);
+""",
+    7: """
+ALTER TABLE projects ADD COLUMN qa INTEGER NOT NULL DEFAULT 1;
 """,
 }
 

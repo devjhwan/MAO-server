@@ -1,6 +1,8 @@
 """What is really sent to GitHub and the routine API, and how answers are read."""
 
+import io
 import json
+import zipfile
 
 import httpx
 import pytest
@@ -59,6 +61,69 @@ def test_changed_files_reads_every_page_and_old_names():
     gh, _ = github(lambda r: pages[r.url.params["page"]])
     files = gh.changed_files("me/lab", 1)
     assert len(files) == 102 and ".github/workflows/ci.yml" in files
+
+
+def test_dispatch_starts_a_workflow_on_a_ref():
+    gh, seen = github(lambda r: httpx.Response(204))
+    gh.dispatch("me/qa", "qa.yml", "qa/job-1", {"project": "lab", "sha": "abc"})
+    assert seen[0].method == "POST" and seen[0].url.path == "/repos/me/qa/actions/workflows/qa.yml/dispatches"
+    assert json.loads(seen[0].content) == {"ref": "qa/job-1", "inputs": {"project": "lab", "sha": "abc"}}
+
+
+def test_find_run_takes_the_newest_with_the_name():
+    runs = [{"id": 1, "display_title": "QA lab abc", "created_at": "2026-01-01T00:00:00Z"},
+            {"id": 3, "display_title": "QA lab abc", "created_at": "2026-01-02T00:00:00Z"},
+            {"id": 4, "display_title": "QA lab abd", "created_at": "2026-01-03T00:00:00Z"}]
+    gh, seen = github(lambda r: {"workflow_runs": runs})
+    assert gh.find_run("me/qa", "qa.yml", "QA lab abc")["id"] == 3
+    assert seen[0].url.params["event"] == "workflow_dispatch"
+    assert gh.find_run("me/qa", "qa.yml", "QA lab xyz") is None
+
+
+def _zip(name, content):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr(name, content)
+    return out.getvalue()
+
+
+def test_read_artifact_follows_the_download_without_the_token():
+    def answer(request):
+        if request.url.path.endswith("/artifacts"):
+            return {"artifacts": [{"name": "qa-result", "expired": False,
+                                   "archive_download_url": "https://api.github.com/repos/me/qa/actions/artifacts/9/zip"}]}
+        if request.url.host == "api.github.com":
+            return httpx.Response(302, headers={"location": "https://blob.example/x.zip"})
+        return httpx.Response(200, content=_zip("qa-result.json", '{"passed": true}'))
+    gh, seen = github(answer)
+    assert gh.read_artifact("me/qa", 7, "qa-result", "qa-result.json") == {"passed": True}
+    assert seen[0].url.path == "/repos/me/qa/actions/runs/7/artifacts"
+    assert seen[-1].url.host == "blob.example" and "authorization" not in seen[-1].headers
+
+
+def test_read_artifact_without_one():
+    gh, _ = github(lambda r: {"artifacts": [{"name": "qa-result", "expired": True}]})
+    assert gh.read_artifact("me/qa", 7, "qa-result", "qa-result.json") is None
+
+
+@pytest.mark.parametrize("status, exists", [(200, True), (404, False)])
+def test_branch_exists(status, exists):
+    gh, seen = github(lambda r: httpx.Response(status, json={}))
+    assert gh.branch_exists("me/qa", "qa/job-1") is exists
+    assert seen[0].url.path == "/repos/me/qa/branches/qa/job-1"
+
+
+@pytest.mark.parametrize("status", [204, 404, 422])
+def test_delete_branch_that_may_be_gone(status):
+    gh, seen = github(lambda r: httpx.Response(status))
+    gh.delete_branch("me/qa", "qa/job-1")
+    assert seen[0].method == "DELETE" and seen[0].url.path == "/repos/me/qa/git/refs/heads/qa/job-1"
+
+
+def test_comment():
+    gh, seen = github(lambda r: {"id": 1})
+    gh.comment("me/lab", 3, "hi")
+    assert seen[0].url.path == "/repos/me/lab/issues/3/comments" and json.loads(seen[0].content) == {"body": "hi"}
 
 
 def fire(answer):

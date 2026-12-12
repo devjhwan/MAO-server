@@ -4,18 +4,23 @@ GitHub is the source of truth: a webhook only makes the next tick come sooner, s
 missed or repeated webhook changes nothing. One server process runs one tick at a time.
 """
 
+import json
 import logging
 import secrets
 import sqlite3
+import zipfile
 from datetime import datetime, timedelta
+from typing import NoReturn
 
 import httpx
 
 from board.core import clock, config
 from board.core.db import Database
+from board.core.events import record
+from board.flow import qa
 from board.flow.github import GitHub
-from board.flow.prompt import STUCK, job_text, qa_text
-from board.flow.qa import NeedsPerson, check_fixed, check_tests_commit, find_verdict
+from board.flow.prompt import STUCK, gets_qa, job_text, qa_text
+from board.flow.qa import NeedsPerson
 from board.flow.routines import Routines, StartRefused, StartUnknown
 from board.jobs import service as jobs
 from board.projects.service import list_projects
@@ -24,6 +29,10 @@ log = logging.getLogger("mao")
 PROTECTED = ".github/"  # the checks themselves: a person must look before these merge
 MAX_ATTACKS = 3  # QA sessions per implement session
 QA_WAITING = "a QA session is checking it"
+QA_RUNNING = "the QA tests are running"
+QA_FAILED = "the QA tests failed: waiting for a fix"
+RUN_FOUND_MINUTES = 10  # after starting qa.yml, by when its run must show up
+QA_LANDED = ("qa_merged", "qa_no_branch", "qa_needs_person")  # events that end the landing of a job's QA tests
 
 
 class Engine:
@@ -34,7 +43,7 @@ class Engine:
         with self.db.transaction() as conn:
             projects = list_projects(conn)
         for project in projects:
-            for step in (self._sync_active, self._release, self._start_next):
+            for step in (self._sync_active, self._land_qa, self._release, self._start_next):
                 try:
                     step(project)
                 except Exception:  # one project's trouble must not stop the others
@@ -145,31 +154,79 @@ class Engine:
         return waiting
 
     def _qa(self, project: dict, job: dict, run: sqlite3.Row, pr: dict) -> str:
-        """Have a QA session check the PR. Returns what is being waited for, "" when it may merge."""
-        if job["light"]:
+        """QA of the PR, whose checks pass. Returns what is being waited for, "" when it may merge."""
+        if not gets_qa(job, project):
             return ""
+        if config.QA_REPO is None:
+            raise NeedsPerson("MAO_QA_REPO is not set")
         repo, head = project["repo"], pr["head"]["sha"]
         with self.db.transaction() as conn:
             sessions = [r for r in _runs(conn, job, "qa") if r["id"] > run["id"]]
-        if sessions:
-            last = sessions[-1]
-            verdict = find_verdict(self.github.comments(repo, pr["number"]), last["key"])
-            if verdict is None:
-                if _timed_out(last, config.QA_TIMEOUT_HOURS):
-                    raise NeedsPerson("the QA session gave no verdict")
-                return QA_WAITING
-            with self.db.transaction(write=True) as conn:
-                conn.execute("UPDATE runs SET summary = ? WHERE id = ?", (verdict.text, last["id"]))
-            if verdict.broken:
-                check_fixed(self.github, repo, last["head_sha"], verdict.sha, head)
-                return ""
-            if verdict.sha != last["head_sha"]:  # HELD with a commit of passing tests
-                check_tests_commit(self.github, repo, last["head_sha"], verdict.sha)
-            if head == verdict.sha:
-                return ""
+        if not sessions:
+            return self._start_qa(project, job, pr)
+        last = sessions[-1]
+        done = qa.find_done(self.github.comments(repo, pr["number"]), last["key"])
+        if done is None:
+            if _timed_out(last, config.QA_TIMEOUT_HOURS):
+                raise NeedsPerson("the QA session did not say it was done")
+            return QA_WAITING
+        with self.db.transaction(write=True) as conn:
+            conn.execute("UPDATE runs SET summary = ? WHERE id = ?", (done.text, last["id"]))
+            checks = conn.execute("SELECT * FROM qa_checks WHERE run_id = ? ORDER BY id", (last["id"],)).fetchall()
+        if head != done.sha and not any(c["passed"] == 0 for c in checks):  # not a fix for a failed QA run
             if len(sessions) >= MAX_ATTACKS:
                 raise NeedsPerson("it kept changing during the QA sessions")
-        return self._start_qa(project, job, pr)
+            return self._start_qa(project, job, pr)
+        return self._qa_check(project, job, last, pr, checks)
+
+    def _qa_check(self, project: dict, job: dict, session: sqlite3.Row, pr: dict, checks: list[sqlite3.Row]) -> str:
+        """Run the QA session's tests with qa.yml on the head of the PR."""
+        qa_repo, head = config.QA_REPO, pr["head"]["sha"]
+        check = next((c for c in reversed(checks) if c["sha"] == head), None)
+        if check is None:
+            if checks:  # a fix: the same tests again
+                ref = checks[0]["ref"]
+            else:
+                ref = qa.branch(job) if self.github.branch_exists(qa_repo, qa.branch(job)) else "main"
+            with self.db.transaction(write=True) as conn:
+                check_id = conn.execute("INSERT INTO qa_checks (run_id, sha, ref, started_at) VALUES (?, ?, ?, ?)",
+                                        (session["id"], head, ref, clock.now())).lastrowid
+            # Recorded first: a crash here never starts it twice.
+            try:
+                self.github.dispatch(qa_repo, qa.WORKFLOW, ref, {"project": project["id"], "sha": head})
+            except httpx.HTTPError as exc:
+                self._qa_error(check_id, f"could not start {qa.WORKFLOW}: {exc}")
+            return QA_RUNNING
+        if check["error"]:
+            raise NeedsPerson(check["error"])
+        if check["passed"] is not None:
+            return "" if check["passed"] else QA_FAILED
+
+        found = self.github.find_run(qa_repo, qa.WORKFLOW, qa.run_name(project, head))
+        if found is None:
+            started = datetime.fromisoformat(check["started_at"].replace("Z", "+00:00"))
+            if clock.utcnow() - started > timedelta(minutes=RUN_FOUND_MINUTES):
+                self._qa_error(check["id"], f"no {qa.WORKFLOW} run named {qa.run_name(project, head)}")
+            return QA_RUNNING
+        if found["status"] != "completed":
+            return QA_RUNNING
+        try:
+            result = self.github.read_artifact(qa_repo, found["id"], qa.ARTIFACT, qa.RESULT)
+            if result is None:
+                raise ValueError(f"no {qa.ARTIFACT} artifact")
+            passed = qa.check_result(result, project, head)
+        except (ValueError, KeyError, zipfile.BadZipFile, httpx.HTTPError) as exc:
+            self._qa_error(check["id"], f"cannot read the result of {found['html_url']}: {exc}")
+        self.github.comment(project["repo"], pr["number"], qa.result_comment(result, found["html_url"]))
+        with self.db.transaction(write=True) as conn:
+            conn.execute("UPDATE qa_checks SET url = ?, passed = ?, result = ? WHERE id = ?",
+                         (found["html_url"], passed, json.dumps(result, ensure_ascii=False), check["id"]))
+        return "" if passed else QA_FAILED
+
+    def _qa_error(self, check_id: int, error: str) -> NoReturn:
+        with self.db.transaction(write=True) as conn:
+            conn.execute("UPDATE qa_checks SET error = ? WHERE id = ?", (error, check_id))
+        raise NeedsPerson(error)
 
     def _start_qa(self, project: dict, job: dict, pr: dict) -> str:
         token = config.routine_token(project["id"])
@@ -189,11 +246,56 @@ class Engine:
                 conn.execute("DELETE FROM runs WHERE id = ?", (run_id,))
             return f"could not start the QA session: {exc}"
         except StartUnknown:
-            pass  # wait for a verdict
+            pass  # wait for it to say it is done
         else:
             with self.db.transaction(write=True) as conn:
                 conn.execute("UPDATE runs SET session_url = ? WHERE id = ?", (url, run_id))
         return QA_WAITING
+
+    # --- QA tests of staged jobs -> main of the QA repository
+
+    def _land_qa(self, project: dict) -> None:
+        """Merge the QA tests of each job on staging into the QA repository's main, once its `test` check passes."""
+        qa_repo = config.QA_REPO
+        if qa_repo is None:
+            return
+        with self.db.transaction() as conn:
+            waiting = [j for j in jobs.in_states(conn, project["id"], *jobs.ON_STAGING)
+                       if _runs(conn, j, "qa") and not conn.execute(
+                           f"SELECT 1 FROM events WHERE job_id = ? AND type IN ({', '.join('?' * len(QA_LANDED))})",
+                           (j["id"], *QA_LANDED)).fetchone()]
+        for job in waiting:
+            branch = qa.branch(job)
+            pr = self.github.find_pr(qa_repo, branch, "main")
+            if pr is None:
+                if not self.github.branch_exists(qa_repo, branch):
+                    self._event(job, "qa_no_branch", f"no branch {branch} in {qa_repo}")
+                    continue
+                pr = self.github.create_pr(qa_repo, branch, "main", f"QA tests of {project['id']} job {job['id']}",
+                                           f"QA tests of job {job['id']} of {project['repo']}: {job['title']}")
+                self._event(job, "qa_pr_opened", pr["html_url"])
+            if pr["merged_at"]:
+                self.github.delete_branch(qa_repo, branch)
+                self._event(job, "qa_merged", pr["html_url"])
+            elif pr["state"] == "closed":
+                self._event(job, "qa_needs_person", f"{pr['html_url']} was closed")
+            elif self.github.get_pr(qa_repo, pr["number"])["mergeable"] is False:
+                self._event(job, "qa_needs_person", f"{pr['html_url']} conflicts with main")
+            elif (result := self.github.check(qa_repo, pr["head"]["sha"], "test")) == "failure":
+                self._event(job, "qa_needs_person", f"the test check of {pr['html_url']} failed")
+            elif result == "success":
+                try:
+                    self.github.merge_pr(qa_repo, pr["number"], pr["head"]["sha"])
+                except httpx.HTTPStatusError as exc:
+                    self._event(job, "qa_needs_person",
+                                f"GitHub refused to merge {pr['html_url']} ({exc.response.status_code})")
+                else:
+                    self.github.delete_branch(qa_repo, branch)
+                    self._event(job, "qa_merged", pr["html_url"])
+
+    def _event(self, job: dict, type_: str, detail: str) -> None:
+        with self.db.transaction(write=True) as conn:
+            record(conn, type_, job["project_id"], job["id"], detail)
 
     # --- staged -> released
 

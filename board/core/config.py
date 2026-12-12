@@ -12,12 +12,14 @@ PORT = int(os.environ.get("MAO_PORT", "8000"))
 ADMIN_TOKEN = os.environ.get("MAO_ADMIN_TOKEN") or None
 GITHUB_TOKEN = os.environ.get("MAO_GITHUB_TOKEN") or None  # of the repository owner's GitHub account
 WEBHOOK_SECRET = os.environ.get("MAO_GITHUB_WEBHOOK_SECRET") or None
+# owner/name of the repository that holds every project's QA tests and runs them with qa.yml.
+QA_REPO = os.environ.get("MAO_QA_REPO") or None
 
 # The flow also runs without any webhook, every this many seconds.
 POLL_SECONDS = float(os.environ.get("MAO_POLL_SECONDS", "120"))
 # A job with no mergeable PR after this long has failed.
 JOB_TIMEOUT_HOURS = float(os.environ.get("MAO_JOB_TIMEOUT_HOURS", "6"))
-# How long a QA session may take to give its verdict.
+# How long a QA session may take to say it is done.
 QA_TIMEOUT_HOURS = float(os.environ.get("MAO_QA_TIMEOUT_HOURS", "1"))
 
 

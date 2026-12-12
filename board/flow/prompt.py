@@ -1,5 +1,9 @@
 """What a cloud session is told."""
 
+from board.core import config
+from board.flow.qa import branch as qa_branch
+from board.flow.qa import done_line
+
 STUCK = "[stuck]"
 
 
@@ -7,10 +11,24 @@ def _criteria(job: dict) -> str:
     return "\n".join(f"{i}. {c}" for i, c in enumerate(job["criteria"], 1))
 
 
-def _attach(project: dict) -> str:
-    repo = project["repo"]
+def _attach(repo: str) -> str:
     return (f"- If `{repo}` is not in your working folder, attach it with the `add_repo` tool "
             f"(owner and repo from `{repo}`, access `push`), then clone it as the tool says.")
+
+
+def gets_qa(job: dict, project: dict) -> bool:
+    return project["qa"] and not job["light"]
+
+
+def _watch(job: dict, project: dict) -> str:
+    if not gets_qa(job, project):
+        return "- Keep watching the pull request until it is merged."
+    return f"""- Keep watching the pull request until it is merged. Once CI passes, a QA session checks it. QA tests live in
+  the QA repository `{config.QA_REPO}`, not in this project. The server runs them on every new commit of the pull
+  request after the QA session is done and comments the result on the pull request. A failed QA result arrives as such
+  a comment: fix the code and push again. To see why a test fails, you may check out the branch `{qa_branch(job)}` of
+  `{config.QA_REPO}` and run this project's QA tests yourself, as its README says. Never change the QA repository.
+  If a QA test contradicts the request, say so in a comment on the pull request."""
 
 
 def job_text(job: dict, project: dict, branch: str) -> str:
@@ -25,7 +43,7 @@ def job_text(job: dict, project: dict, branch: str) -> str:
 
 ## How to work
 - Nobody can answer questions. Decide from the request and the code.
-{_attach(project)} If that fails, stop and say why in your final message.
+{_attach(project['repo'])} If that fails, stop and say why in your final message.
 - Branch `{branch}` from the latest `{staging}` and push only to that branch.
 - Implement the request. Then clean up: no dead code, no needless tests, no leftovers of what you replaced.
 - Write unit tests only for the functions and modules you changed or added. Integration and regression tests across
@@ -33,9 +51,7 @@ def job_text(job: dict, project: dict, branch: str) -> str:
 - Run the tests, then open a pull request into `{staging}`. Keep it a draft until every condition above is met.
 - In the PR body, say for each condition how you know it is met (command and result). Do not claim what you did not check.
 - If CI fails, fix the code in this session and push again. Never weaken or delete a test to make it pass.
-- Keep watching the pull request until it is merged. The QA session may push failing tests to your branch to show
-  that something is broken. Pull them and fix the code. Never change those test files; if one contradicts the request,
-  say so in a comment on the pull request. It may also push tests that pass; leave those as they are.
+{_watch(job, project)}
 - Do not change anything under `.github/` unless the request asks for it.
 - Never merge a pull request and never push to `{staging}` or `{project['main_branch']}`. The server merges when CI passes.
 - If you cannot finish, undo your changes, push an empty commit if the branch has none, and open the pull request
@@ -44,11 +60,12 @@ def job_text(job: dict, project: dict, branch: str) -> str:
 
 
 def qa_text(job: dict, project: dict, pr: dict, key: str) -> str:
-    sha, branch = pr["head"]["sha"], pr["head"]["ref"]
-    return f"""QA of job {job['id']} of {project['repo']}: pull request #{pr['number']}, branch `{branch}`, commit {sha}
+    sha, qa_repo, branch = pr["head"]["sha"], config.QA_REPO, qa_branch(job)
+    return f"""QA of job {job['id']} of {project['repo']}: pull request #{pr['number']}, branch `{pr['head']['ref']}`, commit {sha}
 
 Another session implemented the request below with unit tests of what it changed, and they pass. As the QA session,
-find out whether it is wrong anyway and whether it harmed anything else.
+find out whether it is wrong anyway and whether it harmed anything else, and keep the tests you checked it with in the
+QA repository `{qa_repo}`.
 
 ## Request
 {job['request']}
@@ -58,41 +75,36 @@ find out whether it is wrong anyway and whether it harmed anything else.
 
 ## How to work
 - Nobody can answer questions.
-{_attach(project)} If that fails, stop and say why in your final message.
-- Check out commit {sha} of that branch.
-- First run the repository's full test suite.
-- Then read the change and check it by running it:
+{_attach(project['repo'])}
+{_attach(qa_repo)}
+  If either fails, stop and say why in your final message.
+- Check out commit {sha} of `{project['repo']}`. First run its full test suite.
+- Start the project and check the change by running it:
   - the request and every claim: edge cases, unusual order, repetition, two things at the same time, failures half way;
   - regression: features that worked before the change still work;
   - integration: the change works together with the other features;
   - security: wrong input, permissions, data exposed to those who should not see it.
 - Something is broken only if it contradicts the request or a claim, harms what worked before, or is plainly a bug to
   any reasonable user. Style, taste and requirements nobody stated do not count.
-- Do not fix the code, do not change existing files, and never merge or close the pull request.
-- Tests you write go in new files named after the behaviour they test, the way the project's tests are written so that
-  CI runs them. Do not write tests that overlap existing tests.
+- Do not fix the code, push nothing to `{project['repo']}`, and never merge or close the pull request.
 
-If it is broken: write tests that fail because of it. No tests for things that work. Run them and make sure each fails
-for the reason you mean. Push them as one commit to `{branch}`, then comment on the pull request. The first line of the
-comment must be exactly this, with the full id of your commit, followed by what is broken and why:
+## Tests
+- Write the tests you checked it with in `{qa_repo}`, on a branch `{branch}` made from its `main`, the way its README
+  says. This project's tests are in `projects/{project['id']}/`. If that folder does not exist yet, create it in
+  your branch the same way as the existing projects: `project.toml`, `conftest.py` and the schema sweep test.
+- For what is broken, write tests that fail because of it, each for the reason you mean. For the rest, write the
+  regression, integration and security tests worth keeping; they must pass. Do not write tests that overlap existing ones.
+- Change an existing test only when the request deliberately changes the behaviour it tests, and then say in your
+  comment which test and why. You may change the shared code in `lib/` and `conftest.py`.
+- Run only the tests you wrote, not the whole suite. Push `{branch}` to `{qa_repo}`. If no test is worth keeping, push
+  nothing.
 
-{verdict_line(key, "BROKEN", "<commit id>")}
+## When you are done
+Comment on pull request #{pr['number']} of `{project['repo']}`. The first line must be exactly this, with the full id of
+the commit you looked at, followed by what you tested and what you found broken:
 
-If nothing is broken: write the regression, integration and security tests you checked that are worth keeping. Run
-them and make sure they pass. Push them as one commit to `{branch}` that only adds new files, then comment on the pull
-request with exactly this first line, with the full id of your commit, followed by what you checked:
+{done_line(key, sha)}
 
-{verdict_line(key, "HELD", "<commit id>")}
-
-If nothing is broken and no test is worth adding: push nothing, and comment with exactly this first line, followed by
-what you checked:
-
-{verdict_line(key, "HELD", sha)}
-
-Then you are done. Do not watch the pull request and do not react to anything that happens on it later: the other
-session does that.
+Then you are done. Do not watch the pull request and do not react to anything that happens on it later: the server runs
+your tests on it and the other session fixes what they find.
 """
-
-
-def verdict_line(key: str, verdict: str, sha: str) -> str:
-    return f"MAO-QA {key} {verdict} {sha}"
