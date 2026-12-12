@@ -26,8 +26,10 @@ CREATE TABLE IF NOT EXISTS issues (
     close_reason TEXT CHECK (close_reason IN ('done', 'dropped')),  -- NULL while open
     created_at   TEXT NOT NULL,
     updated_at   TEXT NOT NULL,
-    closed_at    TEXT
+    closed_at    TEXT,
+    parent_id    INTEGER REFERENCES issues(id)  -- NULL: a top-level issue
 );
+CREATE INDEX IF NOT EXISTS idx_issues_parent ON issues(parent_id);
 
 CREATE TABLE IF NOT EXISTS jobs (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -139,7 +141,7 @@ CREATE TABLE IF NOT EXISTS tokens (
 );
 """
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 MIGRATIONS = {  # from version -> statements to the next version
     3: """
 ALTER TABLE jobs ADD COLUMN light INTEGER NOT NULL DEFAULT 0;
@@ -178,12 +180,25 @@ CREATE TABLE IF NOT EXISTS qa_checks (
 ALTER TABLE qa_checks ADD COLUMN dispatched_at TEXT;
 UPDATE qa_checks SET dispatched_at = started_at;
 """,
+    10: """
+CREATE TABLE IF NOT EXISTS issues (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, project_ids TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('open', 'closed')), close_reason TEXT CHECK (close_reason IN ('done', 'dropped')),
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, closed_at TEXT
+);
+ALTER TABLE issues ADD COLUMN parent_id INTEGER REFERENCES issues(id);
+""",
 }
+
+
+def storable(value: int) -> bool:
+    """Whether SQLite can store this integer (64 bits)."""
+    return -2**63 <= value < 2**63
 
 
 def row_by_id(conn: sqlite3.Connection, table: str, row_id: int) -> sqlite3.Row | None:
     """The row of `table` with this id, or None. An id SQLite cannot store (64 bits) is one that does not exist."""
-    if not -2**63 <= row_id < 2**63:
+    if not storable(row_id):
         return None
     return conn.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,)).fetchone()
 

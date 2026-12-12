@@ -112,13 +112,23 @@ QA 세션이 이렇게 불리기 전의 `break` 세션은 그대로 `test` 없�
 
 | 도구 | REST | 하는 일 |
 |---|---|---|
-| `create_issue` | `POST /issues` | `project_ids`, `title`, `body`로 만들기 |
-| `list_issues` | `GET /issues` | 최신순. `project_id`, `state`, `q`로 거르고 `page`, `size`로 나눔 |
-| `get_issue` | `GET /issues/{id}` | 이슈와 이어진 작업(`id`, `title`, `state`) |
-| `update_issue` | `PATCH /issues/{id}` | `title`, `body`, `project_ids` 바꾸기 |
-| `close_issue` | `POST /issues/{id}/close` | `{"reason": "done" \| "dropped"}`. 이어진 작업이 대기·진행 중이면 409 |
-| `reopen_issue` | `POST /issues/{id}/reopen` | 다시 열기 |
+| `create_issue` | `POST /issues` | `project_ids`, `title`, `body`, 선택 `parent_id`로 만들기 |
+| `list_issues` | `GET /issues` | 최신순. `project_id`, `state`, `q`, `parent_id`(바로 아래 자식만), `top_level`(`true`면 부모 없는 이슈만)로 거르고 `page`, `size`로 나눔 |
+| `get_issue` | `GET /issues/{id}` | 이슈와 이어진 작업(`id`, `title`, `state`), 바로 아래 자식 이슈(`children`: `id`, `title`, `state`) |
+| `update_issue` | `PATCH /issues/{id}` | `title`, `body`, `project_ids`, `parent_id` 바꾸기. `parent_id`는 `null`이면 부모에서 떼어냄 |
+| `close_issue` | `POST /issues/{id}/close` | `{"reason": "done" \| "dropped"}`. 이어진 작업이 대기·진행 중이거나 열린 자식 이슈가 있으면 409 |
+| `reopen_issue` | `POST /issues/{id}/reopen` | 다시 열기. 부모가 닫혀 있으면 409 |
 | `set_job_issue` | `PUT /jobs/{id}/issue` | `{"issue_id": 3}`로 잇고 `null`로 끊기 |
+
+이슈는 나무를 이룹니다. 큰 이슈가 부모이고 그 부분들이 자식 이슈입니다(`parent_id`, 없으면 `null`인 최상위 이슈).
+모든 이슈 응답에 `parent_id`가 있습니다. 부모와 자식의 프로젝트는 달라도 됩니다.
+
+- 깊이는 최상위를 1로 세어 8단계까지입니다. 부모를 바꾸면 아래 이슈가 모두 함께 옮겨지므로, 옮긴 뒤 가장 깊은 자손이
+  8단계를 넘으면 거부합니다. 8단계 이슈 아래에 만들 수도 없습니다(400 `ISSUE_TOO_DEEP`).
+- 자기 자신이나 자기 자손을 부모로 둘 수 없습니다(A→B→C→A 포함, 400 `ISSUE_CYCLE`).
+- 닫힌 이슈 아래에 열린 이슈가 있을 수 없습니다. 열린 자식이 있으면 닫을 수 없고(409 `ISSUE_HAS_OPEN_CHILD`), 부모가 닫혀
+  있으면 다시 열 수 없으며, 닫힌 이슈를 열린 이슈의 부모로 두거나 닫힌 이슈 아래에 새로 만들 수도 없습니다(409 `ISSUE_PARENT_CLOSED`).
+- 없는 부모는 404 `ISSUE_NOT_FOUND`입니다.
 
 작업은 등록할 때 `issue_id`를 줄 수 있고, 수정 작업은 원래 작업의 이슈를 물려받습니다. 작업의 프로젝트가 이슈의
 `project_ids`에 있어야 이을 수 있습니다. 모든 경로는 입력이 잘못된 요청에 400, 대상이 없으면 404, 상태가 허락하지 않으면 409로 답합니다.

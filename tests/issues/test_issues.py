@@ -2,7 +2,7 @@
 
 import pytest
 
-KEYS = {"id", "project_ids", "title", "body", "state", "close_reason", "created_at", "updated_at", "closed_at"}
+KEYS = {"id", "project_ids", "title", "body", "state", "close_reason", "created_at", "updated_at", "closed_at", "parent_id"}
 
 
 @pytest.fixture
@@ -32,8 +32,8 @@ def test_an_issue(client, lab, clock):
     assert r.status_code == 201
     assert r.json() == {"id": 1, "project_ids": ["lab"], "title": "Slow search", "body": "It takes seconds",
                         "state": "open", "close_reason": None, "created_at": "2026-01-01T00:00:00Z",
-                        "updated_at": "2026-01-01T00:00:00Z", "closed_at": None}
-    assert client.get("/issues/1").json() == {**r.json(), "jobs": []}
+                        "updated_at": "2026-01-01T00:00:00Z", "closed_at": None, "parent_id": None}
+    assert client.get("/issues/1").json() == {**r.json(), "jobs": [], "children": []}
     assert client.get("/issues/2").status_code == 404
 
 
