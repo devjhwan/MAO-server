@@ -35,7 +35,7 @@ def test_initialize(rpc, client, asked, got):
 def test_tools_are_described(rpc):
     tools = {t["name"]: t for t in rpc("tools/list")["result"]["tools"]}
     assert set(tools) == {"list_projects", "register_job", "request_revision", "amend_job", "search_jobs", "get_job", "cancel_job",
-                          "retry_job", "retry_qa_check", "add_note", "add_grade", "record_usage", "job_results", "create_issue", "list_issues",
+                          "retry_job", "retry_qa_check", "record_resume", "add_note", "add_grade", "record_usage", "job_results", "create_issue", "list_issues",
                           "get_issue", "update_issue", "close_issue", "reopen_issue", "set_job_issue", "get_stats"}
     assert set(tools["register_job"]["inputSchema"]["required"]) == {"project_id", "title", "request", "criteria"}
     assert set(tools["request_revision"]["inputSchema"]["required"]) == {"job_id", "change", "criteria"}

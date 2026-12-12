@@ -146,11 +146,13 @@ def amend_job(conn: sqlite3.Connection, job_id: int, body: JobAmend) -> dict:
 
 
 def set_state(conn: sqlite3.Connection, job_id: int, state: str, detail: str = "") -> None:
-    """Move a job and record it; nothing happens if state and detail are already so."""
+    """Move a job and record it; nothing happens if state and detail are already so.
+    A move ends any wait to try a refused start again."""
     job = get_job(conn, job_id)
     if (job["state"], job["detail"]) == (state, detail):
         return
-    conn.execute("UPDATE jobs SET state = ?, detail = ?, updated_at = ? WHERE id = ?", (state, detail, now(), job_id))
+    conn.execute("UPDATE jobs SET state = ?, detail = ?, start_refused_at = NULL, start_retry_at = NULL, updated_at = ?"
+                 " WHERE id = ?", (state, detail, now(), job_id))
     record(conn, state, job["project_id"], job_id, detail)
 
 
@@ -168,6 +170,15 @@ def cancel_job(conn: sqlite3.Connection, job_id: int, reason: str | None = None)
 
 def retry_job(conn: sqlite3.Connection, job_id: int, reason: str | None = None) -> dict:
     return _move(conn, job_id, ("failed", "cancelled"), "queued", reason)
+
+
+def record_resume(conn: sqlite3.Connection, job_id: int, reason: str | None = None) -> dict:
+    """Record that a session of the job, stopped by the Claude usage limit, was told to continue. The state stays."""
+    job = get_job(conn, job_id)
+    if job["state"] not in ACTIVE:
+        raise ApiError(409, "WRONG_STATE", f"job {job_id} is {job['state']}: only a running or checking job is resumed")
+    record(conn, "resumed", job["project_id"], job_id, reason or "")
+    return get_job(conn, job_id)
 
 
 def retry_qa_check(conn: sqlite3.Connection, job_id: int, reason: str | None = None) -> dict:

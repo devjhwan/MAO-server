@@ -144,6 +144,9 @@ TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
                         "(qa.yml could not be started, its run was not found or its result could not be read), after "
                         "the cause was fixed. Not for QA tests that failed. No new QA session is started."),
                        _JobReason, True, lambda c, a: jobs.retry_qa_check(c, a.job_id, a.reason)),
+    "record_resume": (("Record that a session of a running or checking job, stopped by the Claude usage limit, was "
+                       "told to continue. The job's state does not change; job_results counts it in automatic.resumed."),
+                      _JobReason, True, lambda c, a: jobs.record_resume(c, a.job_id, a.reason)),
     "add_note": (f"Record what was found out about a job: an intervention, a bug found after staging, what a failed QA "
                  f"test turned out to be, or about its hidden tests. A verdict note on a QA run classifies one test "
                  f"(`test`) that failed in the run's first qa.yml check; note it again to change its class, and "

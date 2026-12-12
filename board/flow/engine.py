@@ -35,6 +35,7 @@ QA_RUNNING = "the QA tests are running"
 QA_FAILED = "the QA tests failed: waiting for a fix"
 RUN_FOUND_MINUTES = 10  # after starting qa.yml, by when its run must show up
 RUN_CLOCK_SKEW = timedelta(minutes=1)  # a run created this much before qa.yml was started still counts as its run
+START_RETRY = timedelta(minutes=10)  # after a start refused for a passing reason, unless it said when
 QA_LANDED = ("qa_merged", "qa_no_branch", "qa_needs_person")  # events that end the landing of a job's QA tests
 
 
@@ -74,24 +75,45 @@ class Engine:
             log.warning("project %s has no routine token", project["id"])
             return
         with self.db.transaction(write=True) as conn:
+            _fail_late_starts(conn, project)
             job = _claim(conn, project)
             if job is None:
                 return
+            if job["start_refused_at"] is not None:
+                record(conn, "start_retried", project["id"], job["id"], job["detail"])
             branch = new_branch(job)
             run_id = conn.execute("INSERT INTO runs (job_id, branch, started_at) VALUES (?, ?, ?)",
                                   (job["id"], branch, clock.now())).lastrowid
             jobs.set_state(conn, job["id"], "running")
+            event_id = conn.execute("SELECT MAX(id) FROM events WHERE job_id = ?", (job["id"],)).fetchone()[0]
         # Recorded as running first: a crash here can never start the job twice.
         try:
             url = self.routines.fire(project["routine_id"], token, job_text(job, project, branch))
         except StartRefused as exc:
-            self._set_active(job, "failed", str(exc))
+            if exc.retry:
+                self._wait_to_start(job, run_id, event_id, exc)
+            else:
+                self._set_active(job, "failed", str(exc))
         except StartUnknown as exc:
             # A session may be running, so keep waiting for its PR until the timeout.
             self._set_active(job, "running", f"start not confirmed: {exc}")
         else:
             with self.db.transaction(write=True) as conn:
                 conn.execute("UPDATE runs SET session_url = ? WHERE id = ?", (url, run_id))
+
+    def _wait_to_start(self, job: dict, run_id: int, event_id: int, refused: StartRefused) -> None:
+        """Undo an attempt that started nothing, and leave the job queued until it is tried again."""
+        now = clock.utcnow()
+        first = job["start_refused_at"] or clock.fmt_time(now)
+        retry_at = refused.retry_at or now + START_RETRY
+        with self.db.transaction(write=True) as conn:
+            conn.execute("DELETE FROM runs WHERE id = ?", (run_id,))
+            conn.execute("DELETE FROM events WHERE id = ?", (event_id,))  # its running
+            if jobs.get_job(conn, job["id"])["state"] != "running":
+                return  # cancelled meanwhile
+            conn.execute("UPDATE jobs SET state = 'queued', detail = ?, start_refused_at = ?, start_retry_at = ?,"
+                         " updated_at = ? WHERE id = ?",
+                         (str(refused), first, clock.fmt_time(retry_at), clock.fmt_time(now), job["id"]))
 
     # --- running / checking -> staged
 
@@ -342,13 +364,22 @@ def new_branch(job: dict) -> str:
 
 
 def _claim(conn: sqlite3.Connection, project: dict) -> dict | None:
-    """The oldest queued job that may start now."""
+    """The oldest queued job that may start now. While it waits to be tried again, no job starts."""
     if jobs.in_states(conn, project["id"], *jobs.ACTIVE):
         return None
     for job in jobs.in_states(conn, project["id"], "queued"):
         if all(jobs.get_job(conn, d)["state"] in ("staged", "released") for d in job["depends"]):
-            return job
+            waiting = job["start_retry_at"] is not None and _parse(job["start_retry_at"]) > clock.utcnow()
+            return None if waiting else job
     return None
+
+
+def _fail_late_starts(conn: sqlite3.Connection, project: dict) -> None:
+    """Queued jobs whose start was first refused longer ago than the job timeout fail with the last reason."""
+    for job in jobs.in_states(conn, project["id"], "queued"):
+        refused_at = job["start_refused_at"]
+        if refused_at is not None and clock.utcnow() - _parse(refused_at) > timedelta(hours=config.JOB_TIMEOUT_HOURS):
+            jobs.set_state(conn, job["id"], "failed", job["detail"])
 
 
 def _runs(conn: sqlite3.Connection, job: dict, kind: str) -> list[sqlite3.Row]:
