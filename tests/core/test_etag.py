@@ -59,9 +59,10 @@ def _patches(client, lab, add):
     ]
 
 
-def test_if_match_that_matches_changes(client, lab, add):
+@pytest.mark.parametrize("weak", ["", "W/"])
+def test_if_match_that_matches_changes(client, lab, add, weak):
     for path, body, current, read, new in _patches(client, lab, add):
-        r = client.patch(path, json=body, headers={"If-Match": current()})
+        r = client.patch(path, json=body, headers={"If-Match": weak + current()})
         assert r.status_code == 200, (path, r.text)
         assert read() == new
 
@@ -69,9 +70,9 @@ def test_if_match_that_matches_changes(client, lab, add):
 def test_if_match_that_does_not_match_is_412_and_changes_nothing(client, lab, add):
     for path, body, current, read, new in _patches(client, lab, add):
         before, tag = read(), current()
-        r = client.patch(path, json=body, headers={"If-Match": '"stale"'})
-        assert r.status_code == 412 and r.json()["error"]["code"] == "PRECONDITION_FAILED", path
-        assert client.patch(path, json=body, headers={"If-Match": f"W/{tag}"}).status_code == 412  # strong comparison
+        for stale in ('"stale"', 'W/"stale"'):
+            r = client.patch(path, json=body, headers={"If-Match": stale})
+            assert r.status_code == 412 and r.json()["error"]["code"] == "PRECONDITION_FAILED", (path, stale)
         assert (read(), current()) == (before, tag)
 
 
@@ -98,6 +99,8 @@ def test_check_match():
     etag.check_match(None, content)
     etag.check_match("*", content)
     etag.check_match(f'"x", {etag.of(content)}', content)
-    with pytest.raises(ApiError) as e:
-        etag.check_match('"x"', content)
-    assert e.value.status_code == 412
+    etag.check_match(f"W/{etag.of(content)}", content)
+    for stale in ('"x"', 'W/"x"'):
+        with pytest.raises(ApiError) as e:
+            etag.check_match(stale, content)
+        assert e.value.status_code == 412
