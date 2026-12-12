@@ -1,11 +1,13 @@
 """Measurement: what was found out about jobs, and one row of results per job."""
 
+import json
 import re
 import sqlite3
 from datetime import datetime
 
 from board.auth import context
 from board.core.clock import now
+from board.core.db import row_by_id
 from board.core.errors import ApiError
 from board.core.events import record
 from board.jobs import service as jobs
@@ -14,7 +16,7 @@ from board.projects.service import get_project
 
 USAGE = ("input_tokens", "output_tokens", "cache_write_tokens", "cache_read_tokens", "cost_usd")
 CHECKING = ("break", "qa")  # break: the kind of the QA session before it was named so
-_VERDICT = re.compile(r"MAO-(?:QA|BREAK) \S+ (HELD|BROKEN) ")  # MAO-BREAK: runs of kind break
+_VERDICT = re.compile(r"MAO-BREAK \S+ (HELD|BROKEN) ")  # the summary of a run of kind break
 
 
 def _actor() -> str | None:
@@ -23,7 +25,7 @@ def _actor() -> str | None:
 
 
 def _run(conn: sqlite3.Connection, run_id: int) -> sqlite3.Row:
-    row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+    row = row_by_id(conn, "runs", run_id)
     if row is None:
         raise ApiError(404, "RUN_NOT_FOUND", f"run {run_id} not found")
     return row
@@ -39,11 +41,21 @@ def add_note(conn: sqlite3.Connection, job_id: int, body: NoteCreate) -> dict:
         run = _run(conn, body.run_id)
         if run["job_id"] != job_id or run["kind"] not in CHECKING:
             raise ApiError(400, "WRONG_RUN", f"run {body.run_id} is not a QA or break run of job {job_id}")
+        if run["kind"] == "break" and body.test is not None:
+            raise ApiError(400, "TEST_ON_BREAK", "a verdict note on a break run classifies the whole run, not a test")
+        if run["kind"] == "qa":
+            if body.test is None:
+                raise ApiError(400, "TEST_NEEDED", "a verdict note on a QA run names the failed test it classifies")
+            if body.test not in _failed_tests(_first_check(conn, run["id"])):
+                raise ApiError(400, "TEST_NOT_FAILED",
+                               f"{body.test} did not fail in the first qa.yml check of run {run['id']}")
     elif body.run_id is not None:
         raise ApiError(400, "NO_RUN", "only a verdict note names a run")
+    elif body.test is not None:
+        raise ApiError(400, "NO_TEST", "only a verdict note names a test")
     note_id = conn.execute(
-        "INSERT INTO notes (job_id, run_id, kind, label, text, at, actor) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (job_id, body.run_id, body.kind, body.label, body.text, now(), _actor()),
+        "INSERT INTO notes (job_id, run_id, kind, label, text, at, actor, test) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (job_id, body.run_id, body.kind, body.label, body.text, now(), _actor(), body.test),
     ).lastrowid
     record(conn, "note", job["project_id"], job_id, f"{body.kind}: {body.label}")
     return dict(conn.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone())
@@ -95,6 +107,7 @@ def _result(conn: sqlite3.Connection, job_id: int) -> dict:
     final = implement[-1]["head_sha"] if on_staging and implement else None
     interventions = {
         "retried": sum(e["type"] == "queued" for e in events[1:]),
+        "qa_retried": sum(e["type"] == "qa_retried" for e in events),
         "cancelled": sum(e["type"] == "cancelled" for e in events),
         "merged_by_person": sum(e["type"] == "staged" and e["detail"] == jobs.PERSON_MERGED for e in events),
         "noted": sum(n["kind"] == "intervention" for n in notes),
@@ -109,8 +122,7 @@ def _result(conn: sqlite3.Connection, job_id: int) -> dict:
             "total": _minutes(registered, staged),
         },
         "commits": {"before": attacks[0]["head_sha"] if attacks else final, "final": final},
-        "attacks": [{"run_id": r["id"], "verdict": _verdict(r["summary"]),
-                     "class": next((n["label"] for n in notes if n["run_id"] == r["id"]), None)} for r in attacks],
+        "attacks": [_attack(conn, r, [n for n in notes if n["run_id"] == r["id"]]) for r in attacks],
         "handed_to_person": sum(e["detail"].startswith("needs a person") for e in events),
         "failed": sum(e["type"] == "failed" for e in events),
         "interventions": interventions,
@@ -118,7 +130,7 @@ def _result(conn: sqlite3.Connection, job_id: int) -> dict:
         "usage": {kind: _usage([r for r in runs if r["kind"] == kind]) for kind in ("implement", *CHECKING)},
         "grades": _grades(conn, job_id),
         "bugs_after_staging": [n["label"] for n in notes if n["kind"] == "bug"],
-        "notes": [{k: n[k] for k in ("kind", "label", "text", "run_id", "at")} for n in notes],
+        "notes": [{k: n[k] for k in ("kind", "label", "text", "run_id", "test", "at")} for n in notes],
     }
 
 
@@ -129,9 +141,36 @@ def _minutes(start: str | None, end: str | None) -> float | None:
     return round((parse(end) - parse(start)).total_seconds() / 60, 1)
 
 
-def _verdict(summary: str) -> str | None:
-    m = _VERDICT.match(summary.strip())
-    return m[1] if m else None
+def _attack(conn: sqlite3.Connection, run: dict, notes: list[dict]) -> dict:
+    """A QA run: each test that failed in its first qa.yml check, classed by its latest verdict note.
+    A break run: its verdict from the summary, classed by its first note."""
+    if run["kind"] == "break":
+        m = _VERDICT.match(run["summary"].strip())
+        return {"run_id": run["id"], "verdict": m[1] if m else None,
+                "class": next((n["label"] for n in notes), None)}
+    check = _first_check(conn, run["id"])
+    classes = {n["test"]: n["label"] for n in notes}  # oldest first: the latest note of a test wins
+    found = [{"test": t, "class": classes.get(t)} for t in _failed_tests(check)]
+    counts = {label: sum(f["class"] == label for f in found) for label in LABELS["verdict"]}
+    counts["unclassified"] = sum(f["class"] is None for f in found)
+    verdict = None if check is None else "HELD" if check["passed"] else "BROKEN"
+    return {"run_id": run["id"], "verdict": verdict, "found": found, "counts": counts}
+
+
+def _first_check(conn: sqlite3.Connection, run_id: int) -> sqlite3.Row | None:
+    """The first qa.yml check of a QA run with a result: the one on the commit its session saw.
+    Checks that ended in an error without a result are skipped; a re-run of one is a later check of the same commit."""
+    return conn.execute("SELECT * FROM qa_checks WHERE run_id = ? AND passed IS NOT NULL ORDER BY id LIMIT 1",
+                        (run_id,)).fetchone()
+
+
+def _failed_tests(check: sqlite3.Row | None) -> list[str]:
+    """The names of the failed tests of a check, as `failures[].test` of its qa-result.json."""
+    if check is None:
+        return []
+    failures = json.loads(check["result"]).get("failures") or []
+    names = (f.get("test") if isinstance(f, dict) else f for f in failures)
+    return list(dict.fromkeys(str(n) for n in names if n is not None))
 
 
 def _usage(runs: list[dict]) -> dict:

@@ -46,6 +46,12 @@
 4. 실패 전에 PR에 새 커밋이 오면 QA 세션을 다시 시작합니다(QA 세션은 모두 3번까지).
 5. `qa.yml`을 시작하지 못하거나, 실행을 찾지 못하거나, 결과를 읽지 못하거나, QA 세션이 `MAO_QA_TIMEOUT_HOURS` 안에
    DONE 댓글을 남기지 않으면 서버가 결정하지 않고 사람에게 남깁니다.
+   `qa.yml` 검사가 오류로 끝나 멈춘 작업은 사람이 원인(예: 서버 토큰 권한)을 고친 뒤 `retry_qa_check`
+   (`POST /jobs/{id}/qa-check/retry`, 선택 `{"reason": "..."}`)로 다시 돌립니다. 오류로 끝난 검사는 이력으로 남고,
+   같은 QA 세션, 같은 커밋, 같은 ref로 새 검사를 만들어 서버가 다음 확인 때 `qa.yml`을 다시 시작합니다. QA 세션은 새로
+   시작하지 않습니다. `checking`이고 PR의 현재 head에 대한 마지막 검사가 결과 없이 오류로 끝나 멈춘 작업만 받고, 그 밖에는
+   (검사가 도는 중, 테스트가 통과·실패함, head에 검사가 없음, `.github/` 변경이나 QA 세션 무응답처럼 다른 이유로 멈춤) 409입니다.
+   `qa_retried` 기록에 이유가 남고, 결과표의 `interventions.qa_retried`로 셉니다. 실패한 작업을 다시 대기열에 넣는 `retry`와는 다릅니다.
 6. 작업이 `staging`에 병합되면 서버가 `qa/job-<작업 id>`를 QA 저장소의 `main`으로 PR을 열고, QA 저장소의 검사 `test`가
    통과하면 병합한 뒤 브랜치를 지웁니다. 충돌이나 검사 실패는 작업 기록(`qa_needs_person`)에 남기고 PR은 사람에게 둡니다.
    진행은 `qa_pr_opened`, `qa_merged`, `qa_no_branch` 기록으로 남습니다. 취소한 작업의 QA 브랜치는 그대로 둡니다.
@@ -59,6 +65,32 @@
 - **`.github/`을 바꾼 PR은 자동으로 병합하지 않습니다.** 검사 자체를 약하게 만들 수 있기 때문입니다.
 - **같은 작업을 두 번 시작하지 않습니다.** 시작 요청의 응답을 잃어버려도 다시 보내지 않습니다.
 - **GitHub의 상태가 기준입니다.** webhook은 확인을 앞당길 뿐이라 빠지거나 중복돼도 괜찮습니다.
+
+### QA가 찾은 문제 분류
+
+QA 세션의 첫 `qa.yml` 검사(QA 세션이 본 커밋)에서 실패한 테스트 하나가 문제 하나입니다. 결과 없이 오류로 끝난 검사는
+건너뛰므로, 결과가 있는 첫 검사가 기준입니다. 구현 세션이 고치는 동안의 재검사에서 실패한 테스트는 세지 않습니다. 실패한 테스트마다 판정 기록(`add_note`, `POST /jobs/{id}/notes`)을 남깁니다.
+
+```
+{"kind": "verdict", "label": "real", "text": "0으로 나누면 오류여야 함", "run_id": 31, "test": "tests/test_calc.py::test_divide"}
+```
+
+- `label`: `real`(실제 버그를 잡음), `minor`(버그지만 사소함), `wrong`(테스트가 틀림)
+- `test`: `qa-result.json`의 `failures[].test` 그대로. 그 QA 세션의 첫 검사에서 실패한 테스트여야 합니다.
+- 같은 테스트를 다시 기록하면 결과에는 마지막 기록이 쓰이고, 앞의 기록은 이력으로 남습니다.
+- 거부(400): QA 세션에 `test` 없이(`TEST_NEEDED`), 첫 검사에서 실패하지 않은 테스트(결과가 아직 없을 때도,
+  `TEST_NOT_FAILED`), `break` 세션에 `test`(`TEST_ON_BREAK`), 판정이 아닌 기록에 `test`(`NO_TEST`).
+
+결과표(`job_results`, `GET /projects/{id}/results`)의 `attacks`에서 QA 세션은 이렇게 보입니다. `verdict`는 첫 검사가
+통과하면 `HELD`, 실패하면 `BROKEN`, 결과가 있는 검사가 없으면 `null`입니다. 줄인 버그 수는 `counts.real`입니다.
+
+```
+{"run_id": 31, "verdict": "BROKEN", "found": [{"test": "...", "class": "real"}, {"test": "...", "class": null}],
+ "counts": {"real": 1, "minor": 0, "wrong": 0, "unclassified": 1}}
+```
+
+QA 세션이 이렇게 불리기 전의 `break` 세션은 그대로 `test` 없이 세션 전체를 분류하고, 결과도 `{"run_id", "verdict", "class"}`
+(요약의 판정과 첫 기록)입니다.
 
 ### 수정 요청
 

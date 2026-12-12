@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS qa_checks (
     sha        TEXT NOT NULL,             -- the commit of the project tested
     ref        TEXT NOT NULL,             -- of the QA repository
     started_at TEXT NOT NULL,
+    dispatched_at TEXT,                   -- when qa.yml was started; NULL until the engine starts it
     url        TEXT,                      -- of the workflow run, once found
     passed     INTEGER,                   -- NULL until the result is read
     result     TEXT,                      -- qa-result.json
@@ -121,7 +122,8 @@ CREATE TABLE IF NOT EXISTS notes (
     label  TEXT NOT NULL,
     text   TEXT NOT NULL,
     at     TEXT NOT NULL,
-    actor  TEXT
+    actor  TEXT,
+    test   TEXT                -- verdict on a qa run: the failed test of its first qa.yml check it classifies
 );
 CREATE INDEX IF NOT EXISTS idx_notes_job ON notes(job_id, id);
 
@@ -137,7 +139,7 @@ CREATE TABLE IF NOT EXISTS tokens (
 );
 """
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 10
 MIGRATIONS = {  # from version -> statements to the next version
     3: """
 ALTER TABLE jobs ADD COLUMN light INTEGER NOT NULL DEFAULT 0;
@@ -160,7 +162,30 @@ ALTER TABLE jobs ADD COLUMN issue_id INTEGER REFERENCES issues(id);
     7: """
 ALTER TABLE projects ADD COLUMN qa INTEGER NOT NULL DEFAULT 1;
 """,
+    8: """
+CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES jobs(id),
+    run_id INTEGER REFERENCES runs(id), kind TEXT NOT NULL, label TEXT NOT NULL, text TEXT NOT NULL,
+    at TEXT NOT NULL, actor TEXT
+);
+ALTER TABLE notes ADD COLUMN test TEXT;
+""",
+    9: """
+CREATE TABLE IF NOT EXISTS qa_checks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL REFERENCES runs(id), sha TEXT NOT NULL,
+    ref TEXT NOT NULL, started_at TEXT NOT NULL, url TEXT, passed INTEGER, result TEXT, error TEXT
+);
+ALTER TABLE qa_checks ADD COLUMN dispatched_at TEXT;
+UPDATE qa_checks SET dispatched_at = started_at;
+""",
 }
+
+
+def row_by_id(conn: sqlite3.Connection, table: str, row_id: int) -> sqlite3.Row | None:
+    """The row of `table` with this id, or None. An id SQLite cannot store (64 bits) is one that does not exist."""
+    if not -2**63 <= row_id < 2**63:
+        return None
+    return conn.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,)).fetchone()
 
 
 class Database:

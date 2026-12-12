@@ -2,6 +2,8 @@
 
 import httpx
 
+from board.core import clock
+
 
 class FakeGitHub:
     """Pull requests in memory, with the methods of board.flow.github.GitHub."""
@@ -64,7 +66,8 @@ class FakeGitHub:
         self.dispatched.append((repo, workflow, ref, inputs))
         name = f"QA {inputs['project']} {inputs['sha']}"
         n = len(self.dispatched)
-        self.runs[name] = {"id": n, "status": "in_progress", "html_url": f"https://github.com/run/{n}"}
+        self.runs[name] = {"id": n, "status": "in_progress", "html_url": f"https://github.com/run/{n}",
+                           "created_at": clock.now()}
 
     def finish(self, sha, passed=True, project="lab", **result):
         """The run of qa.yml on `sha` ends with this qa-result.json."""

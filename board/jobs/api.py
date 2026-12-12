@@ -58,3 +58,11 @@ def retry_job(job_id: int, request: Request, body: Reason | None = None):
         job = service.retry_job(conn, job_id, body and body.reason)
     request.app.state.worker.wake()
     return job
+
+
+@router.post("/jobs/{job_id}/qa-check/retry")
+def retry_qa_check(job_id: int, request: Request, body: Reason | None = None):
+    with write(request) as conn:
+        job = service.retry_qa_check(conn, job_id, body and body.reason)
+    request.app.state.worker.wake()
+    return job

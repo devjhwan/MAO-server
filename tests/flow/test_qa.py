@@ -338,3 +338,116 @@ def test_a_cancelled_job_leaves_its_qa_branch_alone(qa, client, engine, github):
     client.post(f"/jobs/{qa.id}/cancel")
     engine.tick()
     assert len(github.prs) == 1 and ("me/qa", "qa/job-1") in github.branches
+
+
+# --- a person re-runs a qa.yml check that ended in an error
+
+
+def _checks(client, job_id):
+    with client.app.state.db.transaction() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT q.* FROM qa_checks q JOIN runs r ON q.run_id = r.id WHERE r.job_id = ? ORDER BY q.id", (job_id,))]
+
+
+def test_a_check_that_could_not_start_is_run_again(qa, engine, github, routines, client, job):
+    github.branches.add(("me/qa", "qa/job-1"))
+    dispatch, github.dispatch = github.dispatch, _refuse
+    qa.done(A)
+    assert "could not start qa.yml" in qa.state[1]
+    github.dispatch = dispatch  # a person fixed the token
+    r = client.post(f"/jobs/{qa.id}/qa-check/retry", json={"reason": "gave the token Actions write"})
+    assert r.status_code == 200, r.text
+    errored, new = _checks(client, qa.id)
+    assert "could not start qa.yml" in errored["error"], "kept as history"
+    assert (new["run_id"], new["sha"], new["ref"]) == (errored["run_id"], A, "qa/job-1")
+    assert (new["dispatched_at"], new["error"], new["passed"]) == (None, None, None)
+    assert [(e["type"], e["detail"]) for e in job(qa.id)["events"] if e["type"] == "qa_retried"] == [
+        ("qa_retried", "gave the token Actions write")]
+
+    engine.tick()
+    assert github.dispatched == [("me/qa", "qa.yml", "qa/job-1", {"project": "lab", "sha": A})]
+    assert qa.state == RUNNING and _checks(client, qa.id)[1]["dispatched_at"] is not None
+    qa.finish(A)
+    assert qa.state[0] == "staged" and len(routines.fired) == 2, "no new QA session"
+    row, = client.get("/projects/lab/results").json()
+    assert row["interventions"]["qa_retried"] == 1 and row["interventions"]["retried"] == 0
+    assert row["attacks"][0]["verdict"] == "HELD", "the first check with a result counts"
+
+
+def test_a_re_run_waits_for_its_own_run(qa, engine, github, client, clock):
+    read, github.read_artifact = github.read_artifact, lambda *a: None
+    qa.done(A)
+    qa.finish(A)
+    assert "no qa-result artifact" in qa.state[1]
+    old = dict(github.runs[f"QA lab {A}"])
+    clock.advance(hours=1)
+    github.read_artifact = read
+    assert client.post(f"/jobs/{qa.id}/qa-check/retry").status_code == 200
+    engine.tick()
+    assert len(github.dispatched) == 2
+    find_run, github.find_run = github.find_run, lambda *a: old  # the new run has not shown up yet
+    engine.tick()
+    assert qa.state == RUNNING
+    github.find_run = find_run
+    qa.finish(A, passed=False)
+    assert qa.state == FAILED and "https://github.com/run/2" in github.commented[-1][2]
+    assert [e["detail"] for e in client.get(f"/jobs/{qa.id}").json()["events"] if e["type"] == "qa_retried"] == [""]
+
+
+def test_a_re_run_that_errs_again_can_be_retried_again(qa, engine, github, client):
+    github.dispatch = _refuse
+    qa.done(A)
+    assert client.post(f"/jobs/{qa.id}/qa-check/retry").status_code == 200
+    engine.tick()
+    assert "could not start qa.yml" in qa.state[1] and len(_checks(client, qa.id)) == 2
+    assert client.post(f"/jobs/{qa.id}/qa-check/retry").status_code == 200
+    assert len(_checks(client, qa.id)) == 3
+
+
+def _wrong_state(client, job_id):
+    r = client.post(f"/jobs/{job_id}/qa-check/retry")
+    return r.status_code == 409 and r.json()["error"]["code"] == "WRONG_STATE"
+
+
+def _failing_dispatch(qa, github, client, engine):
+    github.dispatch = _refuse
+    qa.done(A)
+
+
+def _protected(qa, github, client, engine):
+    _failing_dispatch(qa, github, client, engine)
+    github.files[1] = [".github/workflows/ci.yml"]
+    engine.tick()
+    assert "changes .github/workflows/ci.yml" in qa.state[1]
+
+
+@pytest.mark.parametrize("situation", [
+    lambda qa, github, client, engine: None,  # no check yet
+    lambda qa, github, client, engine: qa.done(A),  # running
+    lambda qa, github, client, engine: (qa.done(A), qa.finish(A, passed=False)),
+    lambda qa, github, client, engine: (qa.done(A), qa.finish(A)),
+    lambda qa, github, client, engine: (_failing_dispatch(qa, github, client, engine),
+                                        client.post(f"/jobs/{qa.id}/qa-check/retry")),  # not started again yet
+    _protected,
+    lambda qa, github, client, engine: (_failing_dispatch(qa, github, client, engine),
+                                        client.post(f"/jobs/{qa.id}/cancel")),
+], ids=["no check", "running", "failed", "passed", "retried", "protected", "cancelled"])
+def test_only_a_check_that_ended_in_an_error_is_run_again(qa, engine, github, client, situation):
+    situation(qa, github, client, engine)
+    before = _checks(client, qa.id), len(client.get(f"/jobs/{qa.id}").json()["events"])
+    assert _wrong_state(client, qa.id)
+    assert (_checks(client, qa.id), len(client.get(f"/jobs/{qa.id}").json()["events"])) == before
+
+
+def test_a_silent_qa_session_is_not_a_check_to_re_run(clock, qa, engine, client):
+    clock.advance(hours=9)
+    engine.tick()
+    assert "did not say it was done" in qa.state[1] and _wrong_state(client, qa.id)
+
+
+def test_an_error_on_an_older_commit_is_not_re_run(qa, engine, github, client):
+    github.dispatch = _refuse
+    qa.done(A)
+    with client.app.state.db.transaction(write=True) as conn:  # the head moved on since the error
+        conn.execute("UPDATE runs SET head_sha = ? WHERE kind = 'implement'", (B,))
+    assert _wrong_state(client, qa.id)
