@@ -152,18 +152,20 @@ def _attack(conn: sqlite3.Connection, run: dict, notes: list[dict]) -> dict:
     found = [{"test": t, "class": classes.get(t)} for t in _failed_tests(check)]
     counts = {label: sum(f["class"] == label for f in found) for label in LABELS["verdict"]}
     counts["unclassified"] = sum(f["class"] is None for f in found)
-    verdict = None if check is None or check["passed"] is None else "HELD" if check["passed"] else "BROKEN"
+    verdict = None if check is None else "HELD" if check["passed"] else "BROKEN"
     return {"run_id": run["id"], "verdict": verdict, "found": found, "counts": counts}
 
 
 def _first_check(conn: sqlite3.Connection, run_id: int) -> sqlite3.Row | None:
-    """The first qa.yml check of a QA run: the one on the commit its session saw."""
-    return conn.execute("SELECT * FROM qa_checks WHERE run_id = ? ORDER BY id LIMIT 1", (run_id,)).fetchone()
+    """The first qa.yml check of a QA run with a result: the one on the commit its session saw.
+    Checks that ended in an error without a result are skipped; a re-run of one is a later check of the same commit."""
+    return conn.execute("SELECT * FROM qa_checks WHERE run_id = ? AND passed IS NOT NULL ORDER BY id LIMIT 1",
+                        (run_id,)).fetchone()
 
 
 def _failed_tests(check: sqlite3.Row | None) -> list[str]:
     """The names of the failed tests of a check, as `failures[].test` of its qa-result.json."""
-    if check is None or not check["result"]:
+    if check is None:
         return []
     failures = json.loads(check["result"]).get("failures") or []
     names = (f.get("test") if isinstance(f, dict) else f for f in failures)

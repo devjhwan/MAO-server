@@ -1,5 +1,6 @@
 """Measurement records and the results table."""
 
+import json
 import re
 
 import pytest
@@ -111,6 +112,33 @@ def test_a_qa_run_that_held(client, qa_run, github, engine):
     assert note(client, job_id, run_id, DIVIDE).json()["error"]["code"] == "TEST_NOT_FAILED"
     row, = results(client)
     assert row["attacks"][0]["verdict"] == "HELD" and row["attacks"][0]["found"] == []
+
+
+def check_ended_in_error(app, run_id, result=None):
+    """The run's check ended in an error; with a result, a person re-ran it on the same commit and it ended so."""
+    with app.state.db.transaction(write=True) as conn:
+        conn.execute("UPDATE qa_checks SET error = 'no run found' WHERE run_id = ?", (run_id,))
+        if result is not None:
+            conn.execute("INSERT INTO qa_checks (run_id, sha, ref, started_at, passed, result)"
+                         " VALUES (?, ?, 'main', '2026-01-01T00:00:00Z', 0, ?)", (run_id, A, json.dumps(result)))
+
+
+def test_checks_that_ended_in_an_error_are_skipped(app, client, qa_run):
+    job_id, run_id = qa_run
+    check_ended_in_error(app, run_id, {"project": "lab", "sha": A, "passed": False,
+                                       "failures": [{"test": ZERO, "message": "0"}]})
+    assert note(client, job_id, run_id, ZERO).status_code == 201
+    row, = results(client)
+    assert row["attacks"] == [{"run_id": run_id, "verdict": "BROKEN", "found": [{"test": ZERO, "class": "real"}],
+                               "counts": {"real": 1, "minor": 0, "wrong": 0, "unclassified": 0}}]
+
+
+def test_a_qa_run_whose_checks_all_ended_in_an_error(app, client, qa_run):
+    job_id, run_id = qa_run
+    check_ended_in_error(app, run_id)
+    assert note(client, job_id, run_id, DIVIDE).json()["error"]["code"] == "TEST_NOT_FAILED"
+    row, = results(client)
+    assert row["attacks"][0]["verdict"] is None and row["attacks"][0]["found"] == []
 
 
 @pytest.mark.parametrize("test, code", [(None, "TEST_NEEDED"), (LATER, "TEST_NOT_FAILED"), ("nope", "TEST_NOT_FAILED")])

@@ -62,8 +62,8 @@
 
 ### QA가 찾은 문제 분류
 
-QA 세션의 첫 `qa.yml` 검사(QA 세션이 본 커밋)에서 실패한 테스트 하나가 문제 하나입니다. 구현 세션이 고치는 동안의 재검사에서
-실패한 테스트는 세지 않습니다. 실패한 테스트마다 판정 기록(`add_note`, `POST /jobs/{id}/notes`)을 남깁니다.
+QA 세션의 첫 `qa.yml` 검사(QA 세션이 본 커밋)에서 실패한 테스트 하나가 문제 하나입니다. 결과 없이 오류로 끝난 검사는
+건너뛰므로, 결과가 있는 첫 검사가 기준입니다. 구현 세션이 고치는 동안의 재검사에서 실패한 테스트는 세지 않습니다. 실패한 테스트마다 판정 기록(`add_note`, `POST /jobs/{id}/notes`)을 남깁니다.
 
 ```
 {"kind": "verdict", "label": "real", "text": "0으로 나누면 오류여야 함", "run_id": 31, "test": "tests/test_calc.py::test_divide"}
@@ -76,7 +76,7 @@ QA 세션의 첫 `qa.yml` 검사(QA 세션이 본 커밋)에서 실패한 테스
   `TEST_NOT_FAILED`), `break` 세션에 `test`(`TEST_ON_BREAK`), 판정이 아닌 기록에 `test`(`NO_TEST`).
 
 결과표(`job_results`, `GET /projects/{id}/results`)의 `attacks`에서 QA 세션은 이렇게 보입니다. `verdict`는 첫 검사가
-통과하면 `HELD`, 실패하면 `BROKEN`, 결과가 없으면 `null`입니다. 줄인 버그 수는 `counts.real`입니다.
+통과하면 `HELD`, 실패하면 `BROKEN`, 결과가 있는 검사가 없으면 `null`입니다. 줄인 버그 수는 `counts.real`입니다.
 
 ```
 {"run_id": 31, "verdict": "BROKEN", "found": [{"test": "...", "class": "real"}, {"test": "...", "class": null}],

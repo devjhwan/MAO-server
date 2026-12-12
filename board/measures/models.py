@@ -28,7 +28,7 @@ class NoteCreate(Strict):
     run_id: Annotated[int | None, Field(description="verdict: the QA (or older break) run whose verdict this classifies")] = None
     test: Annotated[TestName | None, Field(description=(
         "verdict on a QA run (required): the failed test this classifies, exactly as `failures[].test` of the "
-        "qa-result.json of the run's first qa.yml check. A later note on the same test replaces it in the results. "
+        "qa-result.json of the run's first qa.yml check with a result (checks that ended in an error are skipped). A later note on the same test replaces it in the results. "
         "Not given for break runs"))] = None
 
 
