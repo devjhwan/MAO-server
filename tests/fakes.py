@@ -10,10 +10,11 @@ class FakeGitHub:
         self.prs, self.checks, self.files, self.calls = {}, {}, {}, []
         self.refuse_merge, self.down, self.ahead = False, False, 1
         self.said, self.diffs = [], {}
+        self.branches, self.dispatched, self.runs, self.results, self.commented = set(), [], {}, {}, []
 
     def open(self, head, base="staging", sha=None, **fields):
         n = len(self.prs) + 1
-        self.prs[n] = {"number": n, "title": "Work", "body": "It works.", "state": "open", "draft": False,
+        self.prs[n] = {"number": n, "html_url": f"https://github.com/pr/{n}", "mergeable": True, "title": "Work", "body": "It works.", "state": "open", "draft": False,
                        "merged_at": None, "head": {"sha": sha or f"sha{n}", "ref": head}, "base": {"ref": base}, **fields}
         return self.prs[n]
 
@@ -47,6 +48,38 @@ class FakeGitHub:
 
     def comments(self, repo, number):
         return self.said
+
+    def comment(self, repo, number, body):
+        self.commented.append((repo, number, body))
+
+    def branch_exists(self, repo, branch):
+        return (repo, branch) in self.branches
+
+    def delete_branch(self, repo, branch):
+        self.calls.append(("delete", repo, branch))
+        self.branches.discard((repo, branch))
+
+    def dispatch(self, repo, workflow, ref, inputs):
+        """Starts a run named like qa.yml names it, in progress until `finish`."""
+        self.dispatched.append((repo, workflow, ref, inputs))
+        name = f"QA {inputs['project']} {inputs['sha']}"
+        n = len(self.dispatched)
+        self.runs[name] = {"id": n, "status": "in_progress", "html_url": f"https://github.com/run/{n}"}
+
+    def finish(self, sha, passed=True, project="lab", **result):
+        """The run of qa.yml on `sha` ends with this qa-result.json."""
+        run = self.runs[f"QA {project} {sha}"]
+        run["status"] = "completed"
+        self.results[run["id"]] = {"project": project, "sha": sha, "passed": passed,
+                                   "counts": {"passed": 1, "failed": 0 if passed else 1, "errors": 0, "skipped": 0},
+                                   "failures": [] if passed else [{"test": "test_divide", "message": "1/0"}],
+                                   "setup_error": None, **result}
+
+    def find_run(self, repo, workflow, name):
+        return self.runs.get(name)
+
+    def read_artifact(self, repo, run_id, artifact, file):
+        return self.results.get(run_id)
 
     def compare(self, repo, base, head):
         status, files = self.diffs.get((base, head), ("ahead", []))

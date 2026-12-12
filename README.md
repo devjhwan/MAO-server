@@ -23,23 +23,35 @@
 |---|---|---|
 | `queued` | 대기 | 같은 프로젝트에 진행 중인 작업이 없고 선행 작업이 `staging`에 있음 |
 | `running` | 클라우드 세션이 작업 중 | `staging`으로 가는 PR이 열림 |
-| `checking` | PR 검사 중 | 필수 검사와 QA 세션을 통과하면 서버가 병합 |
+| `checking` | PR 검사 중 | 필수 검사와 QA(`qa.yml`)를 통과하면 서버가 병합 |
 | `staged` | `staging`에 있음 | 서버가 연 `main` PR을 사람이 병합 |
 | `released` | `main`에 있음 | 끝 |
 | `failed` / `cancelled` | 실패 / 취소 | `retry` |
 
 ### QA 세션
 
-구현 세션은 자기가 바꾸거나 더한 함수와 모듈의 단위 테스트만 씁니다. 검사가 통과하면 **구현하지 않은 다른 세션**이
-QA를 합니다. 전체 테스트를 먼저 돌리고, 요청과 완료 조건, 기존 기능이 깨지지 않았는지(회귀), 다른 기능과 함께
-동작하는지(통합), 보안(잘못된 입력, 권한, 데이터 노출)을 확인합니다. 작은 수정(`light`)은 건너뜁니다.
+구현 세션은 자기가 바꾸거나 더한 함수와 모듈의 단위 테스트만 씁니다. QA 테스트는 프로젝트 저장소가 아니라 모든 프로젝트가
+함께 쓰는 **QA 저장소**(`MAO_QA_REPO`, 예: `devjhwan/mao-qa`)의 `projects/<프로젝트 id>/`에 있습니다. QA 저장소의
+`qa.yml`은 `project`와 `sha`를 받아 run-name `QA <project> <sha>`로 돌고, 결과를 `qa-result` artifact의
+`qa-result.json`에 남깁니다.
 
-- 문제를 찾으면 **실패하는 테스트**를 같은 브랜치에 올립니다. 구현한 세션이 코드를 고쳐 통과해야 병합됩니다.
-- 찾지 못하면 확인한 회귀·통합·보안 테스트 중 기존 테스트와 겹치지 않는 것을 **새 파일만 더하는 커밋 하나**로 올리고
-  그 커밋을 판정에 적습니다. 그 커밋이 확인한 커밋 바로 위에서 새 파일만 더했고, PR이 아직 그 커밋이며, 필수 검사를 통과해야 병합됩니다.
-- 더할 테스트가 없으면 아무것도 올리지 않고 확인한 커밋을 판정에 적습니다. 그 커밋 그대로일 때만 병합됩니다.
-- 판정 뒤 PR에 새 커밋이 오면 QA 세션을 다시 시작합니다(QA 세션은 모두 3번까지).
-- QA 테스트를 고치거나 지웠거나, 기존 파일을 바꿨거나, 판정이 오지 않으면 서버가 결정하지 않고 사람에게 남깁니다.
+1. PR의 필수 검사가 통과하면 **구현하지 않은 다른 세션**이 QA를 합니다. PR의 head 커밋을 띄워 요청과 완료 조건,
+   회귀, 통합, 보안을 확인하고, 확인한 테스트를 QA 저장소의 `main`에서 만든 `qa/job-<작업 id>` 브랜치에 올립니다
+   (찾은 버그는 실패하는 테스트로, 나머지는 통과하는 회귀 테스트로). 프로젝트 PR에는 아무것도 올리지 않고,
+   `MAO-QA <키> DONE <본 커밋>`으로 시작하는 댓글을 남기고 끝냅니다. 올릴 테스트가 없으면 아무것도 올리지 않아도 됩니다.
+2. 서버가 QA 저장소의 `qa.yml`을 `qa/job-<작업 id>`(없으면 `main`)에서 PR의 현재 head로 시작하고, 결과를 읽어 PR에
+   댓글로 남깁니다(통과/실패, 실행 링크, 실패한 테스트와 메시지).
+3. **통과하면 병합합니다.** 실패하면 구현 세션이 고쳐 올리기를 기다리고, 새 head마다 필수 검사와 `qa.yml`을 같은 ref로
+   다시 돌려 둘 다 통과하면 병합합니다. 고친 커밋에는 QA 세션을 새로 시작하지 않습니다.
+4. 실패 전에 PR에 새 커밋이 오면 QA 세션을 다시 시작합니다(QA 세션은 모두 3번까지).
+5. `qa.yml`을 시작하지 못하거나, 실행을 찾지 못하거나, 결과를 읽지 못하거나, QA 세션이 `MAO_QA_TIMEOUT_HOURS` 안에
+   DONE 댓글을 남기지 않으면 서버가 결정하지 않고 사람에게 남깁니다.
+6. 작업이 `staging`에 병합되면 서버가 `qa/job-<작업 id>`를 QA 저장소의 `main`으로 PR을 열고, QA 저장소의 검사 `test`가
+   통과하면 병합한 뒤 브랜치를 지웁니다. 충돌이나 검사 실패는 작업 기록(`qa_needs_person`)에 남기고 PR은 사람에게 둡니다.
+   진행은 `qa_pr_opened`, `qa_merged`, `qa_no_branch` 기록으로 남습니다. 취소한 작업의 QA 브랜치는 그대로 둡니다.
+
+작은 수정(`light`)과 `qa`가 `false`인 프로젝트(예: QA 저장소 자신)의 작업은 QA 없이 필수 검사만 통과하면 병합합니다.
+`MAO_QA_REPO`가 없으면 QA가 필요한 작업은 QA 단계에서 멈추고(`checking`) 절대 병합하지 않습니다.
 
 지키는 것:
 
@@ -103,7 +115,8 @@ QA를 합니다. 전체 테스트를 먼저 돌리고, 요청과 완료 조건, 
 | `MAO_GITHUB_WEBHOOK_SECRET` | webhook 비밀값. 없으면 webhook을 끄고 주기적으로만 확인 |
 | `MAO_POLL_SECONDS` | 확인 주기(기본 120초) |
 | `MAO_JOB_TIMEOUT_HOURS` | 작업 제한 시간(기본 6시간) |
-| `MAO_QA_TIMEOUT_HOURS` | QA 세션 제한 시간(기본 1시간) |
+| `MAO_QA_REPO` | QA 저장소(`owner/name`). 기본값 없음. 없으면 QA가 필요한 작업은 병합하지 않습니다. `MAO_GITHUB_TOKEN`에 이 저장소의 Contents·Pull requests 쓰기와 Actions 쓰기를 줍니다 |
+| `MAO_QA_TIMEOUT_HOURS` | QA 세션이 DONE 댓글을 남길 제한 시간(기본 1시간) |
 | `MAO_JOBS_DB_PATH`, `MAO_HOST`, `MAO_PORT` | 기본 `data/jobs.db`, `127.0.0.1`, `8000` |
 
 ## 실행
@@ -120,6 +133,9 @@ docker compose up -d --build
 POST /projects
 {"id": "mao-lab", "name": "MAO lab", "repo": "devjhwan/mao-lab", "routine_id": "trig_...", "checks": ["test"]}
 ```
+
+`qa`(기본 `true`)를 `false`로 주면 그 프로젝트의 작업은 QA 없이 병합합니다. `PATCH /projects/{id}`로 `name`,
+`routine_id`, `checks`, `qa`를 바꿀 수 있습니다.
 
 일반 Claude에 줄 토큰을 만들고(`POST /auth/tokens`, `{"name": "claude", "scope": "write"}`) 연결합니다.
 

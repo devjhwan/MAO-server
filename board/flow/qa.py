@@ -1,65 +1,66 @@
-"""Judges the QA session on a pull request: may it merge now?
+"""QA of a pull request in the QA repository.
 
-A `qa` session looks at one commit and comments a verdict with the secret key only it was given:
-BROKEN with a commit that adds failing tests, after which the tests must pass unchanged; HELD with a commit
-that adds passing tests; or HELD naming the commit it looked at, when it added nothing.
+A `qa` session looks at one commit, writes its tests to the branch `qa/job-<id>` of the QA repository and comments
+`MAO-QA <key> DONE <commit>` with the secret key only it was given. The verdict is not that comment but the result
+of qa.yml, which the QA repository runs on a commit of the project with the session's tests.
 """
 
 import re
 from typing import NamedTuple
 
-from board.flow.github import GitHub
-from board.flow.prompt import verdict_line
-
-MAX_FILES = 300  # what GitHub lists when it compares commits
+WORKFLOW = "qa.yml"
+ARTIFACT, RESULT = "qa-result", "qa-result.json"
+MAX_COMMENT = 60000  # GitHub takes at most 65536 characters
 
 
 class NeedsPerson(Exception):
     """The server must not decide this alone."""
 
 
-class Verdict(NamedTuple):
-    broken: bool
+class Done(NamedTuple):
     sha: str
     text: str
 
 
-def find_verdict(comments: list[str], key: str) -> Verdict | None:
+def done_line(key: str, sha: str) -> str:
+    return f"MAO-QA {key} DONE {sha}"
+
+
+def find_done(comments: list[str], key: str) -> Done | None:
     for text in comments:
         first = text.strip().partition("\n")[0].strip()
-        m = re.fullmatch(verdict_line(key, "(HELD|BROKEN)", "([0-9a-f]{40})"), first)
+        m = re.fullmatch(done_line(key, "([0-9a-f]{40})"), first)
         if m:
-            return Verdict(m[1] == "BROKEN", m[2], text)
+            return Done(m[1], text)
     return None
 
 
-def check_added(github: GitHub, repo: str, looked_at: str, tests: str) -> set[str]:
-    """`tests` only added new files to `looked_at`. Returns their names."""
-    added = _changes(github, repo, looked_at, tests)
-    if not added:
-        raise NeedsPerson("the QA session added no tests")
-    if any(f["status"] != "added" for f in added):
-        raise NeedsPerson("the QA session changed existing files")
-    return {f["filename"] for f in added}
+def branch(job: dict) -> str:
+    return f"qa/job-{job['id']}"
 
 
-def check_tests_commit(github: GitHub, repo: str, looked_at: str, tests: str) -> None:
-    """After HELD with tests: `tests` is one commit right on `looked_at` that only adds new files."""
-    check_added(github, repo, looked_at, tests)
-    if github.compare(repo, looked_at, tests)["ahead_by"] != 1:
-        raise NeedsPerson("the tests of the QA session are not one commit on the commit it checked")
+def run_name(project: dict, sha: str) -> str:
+    return f"QA {project['id']} {sha}"
 
 
-def check_fixed(github: GitHub, repo: str, looked_at: str, tests: str, head: str) -> None:
-    """After BROKEN: `tests` only added files to `looked_at`, and `head` builds on it without touching them."""
-    names = check_added(github, repo, looked_at, tests)
-    touched = {n for f in _changes(github, repo, tests, head) for n in (f["filename"], f.get("previous_filename"))}
-    if names & touched:
-        raise NeedsPerson(f"tests of the QA session were changed: {', '.join(sorted(names & touched))}")
+def check_result(result, project: dict, sha: str) -> bool:
+    """`passed` of a qa-result.json, after making sure it is about this project and commit."""
+    if not isinstance(result, dict) or (result.get("project"), result.get("sha")) != (project["id"], sha):
+        raise ValueError(f"{RESULT} is not about {project['id']} {sha}")
+    if not isinstance(result.get("passed"), bool) or not isinstance(result.get("failures", []), list):
+        raise ValueError(f"{RESULT} does not say whether it passed")
+    return result["passed"]
 
 
-def _changes(github: GitHub, repo: str, base: str, head: str) -> list[dict]:
-    found = github.compare(repo, base, head)
-    if found["status"] not in ("ahead", "identical") or len(found["files"]) >= MAX_FILES:
-        raise NeedsPerson("commits of the QA session are missing from the branch")
-    return found["files"]
+def result_comment(result: dict, url: str) -> str:
+    sha = result["sha"]
+    if result["passed"]:
+        return f"QA passed on {sha}.\n\nRun: {url}"
+    lines = [f"QA failed on {sha}.", "", f"Run: {url}", ""]
+    if result.get("setup_error"):
+        lines.append(f"The project could not be started: {result['setup_error']}")
+    for failure in result.get("failures", []):
+        failure = failure if isinstance(failure, dict) else {"test": str(failure)}
+        lines.append(f"- `{failure.get('test', '?')}`: {failure.get('message', '')}")
+    text = "\n".join(lines)
+    return text if len(text) <= MAX_COMMENT else text[:MAX_COMMENT] + "\n[...]"

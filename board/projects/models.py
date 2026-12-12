@@ -19,6 +19,7 @@ class ProjectCreate(Strict):
     staging_branch: Branch = "staging"
     main_branch: Branch = "main"
     checks: Checks = ["test"]
+    qa: bool = True
 
 
 class ProjectPatch(Strict):
@@ -26,6 +27,7 @@ class ProjectPatch(Strict):
     name: Line = None  # type: ignore[assignment]
     routine_id: RoutineId = None  # type: ignore[assignment]
     checks: Checks = None  # type: ignore[assignment]
+    qa: bool = None  # type: ignore[assignment]
 
 
 class Project(BaseModel):
@@ -36,4 +38,5 @@ class Project(BaseModel):
     staging_branch: str
     main_branch: str
     checks: list[str]
+    qa: bool
     created_at: str

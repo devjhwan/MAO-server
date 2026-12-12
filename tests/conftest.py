@@ -27,6 +27,7 @@ def routines():
 @pytest.fixture
 def app(tmp_path, monkeypatch, github, routines):
     monkeypatch.setattr(config, "ADMIN_TOKEN", ADMIN)
+    monkeypatch.setattr(config, "QA_REPO", "me/qa")
     monkeypatch.setenv("MAO_ROUTINE_TOKEN", "routine-secret")
     return create_app(tmp_path / "test.db", github, routines)
 
