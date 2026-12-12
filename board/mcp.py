@@ -116,8 +116,10 @@ TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
                    _JobReason, True, lambda c, a: jobs.cancel_job(c, a.job_id, a.reason)),
     "retry_job": ("Put a failed or cancelled job back in the queue.", _JobReason, True,
                   lambda c, a: jobs.retry_job(c, a.job_id, a.reason)),
-    "add_note": (f"Record what was found out about a job: an intervention, a bug found after staging, what a BROKEN "
-                 f"verdict turned out to be, or about its hidden tests. {MEASURE}", _Note, True,
+    "add_note": (f"Record what was found out about a job: an intervention, a bug found after staging, what a failed QA "
+                 f"test turned out to be, or about its hidden tests. A verdict note on a QA run classifies one test "
+                 f"(`test`) that failed in the run's first qa.yml check; note it again to change its class, and "
+                 f"job_results uses the latest. {MEASURE}", _Note, True,
                  lambda c, a: measures.add_note(c, a.job_id, _without(a, "job_id", NoteCreate))),
     "add_grade": (f"Record the result of running the hidden tests on a commit of a job. {MEASURE}", _Grade, True,
                   lambda c, a: measures.add_grade(c, a.job_id, _without(a, "job_id", GradeRecord))),
@@ -137,7 +139,9 @@ TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
     "reopen_issue": ("Open a closed issue again.", _IssueId, True, lambda c, a: issues.reopen_issue(c, a.issue_id)),
     "set_job_issue": ("Link a job to an issue, or unlink it with issue_id null.", _JobIssue, True,
                       lambda c, a: jobs.set_issue(c, a.job_id, a.issue_id)),
-    "job_results": ("One row of measurement results per job of a project: times, QA verdicts, interventions, usage, grades.",
+    "job_results": (("One row of measurement results per job of a project: times, QA verdicts with each failed test "
+                     "of a QA run's first check and its class (reduced bugs are those classed real), interventions, "
+                     "usage, grades."),
                     _Project, False, lambda c, a: measures.results(c, a.project_id)),
 }
 

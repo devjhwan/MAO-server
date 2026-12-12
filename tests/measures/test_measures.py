@@ -5,25 +5,30 @@ import re
 import pytest
 
 A, B, C, T = "a" * 40, "b" * 40, "c" * 40, "d" * 40
+DIVIDE, ZERO, LATER = "tests/test_calc.py::test_divide", "tests/test_calc.py::test_zero[0]", "test_later"
 USAGE = {"input_tokens": 10, "output_tokens": 2000, "cache_write_tokens": 300, "cache_read_tokens": 40000,
          "cost_usd": 0.25}
 
 
 @pytest.fixture
 def broken_then_fixed(add, engine, github, routines, clock):
-    """A job whose QA tests failed on A, fixed at C and merged. Returns its id."""
+    """A job whose QA tests DIVIDE and ZERO failed on A, LATER failed on the fix B, passed at C and merged."""
     job_id = add(light=False)
     clock.advance(minutes=4)
     engine.tick()
     clock.advance(minutes=10)
     pr = github.open("claude/job-1-1", sha=A)
-    github.checks.update({A: "success", C: "success"})
+    github.checks.update({A: "success", B: "success", C: "success"})
     engine.tick()
     key = re.findall(r"MAO-QA (\w+) DONE", routines.fired[-1][2])[0]
     clock.advance(minutes=20)
     github.said.append(f"MAO-QA {key} DONE {A}\n\nDividing by zero returns 0")
     engine.tick()
-    github.finish(A, passed=False)
+    github.finish(A, passed=False, failures=[{"test": DIVIDE, "message": "1/0"}, {"test": ZERO, "message": "0"}])
+    engine.tick()
+    pr["head"]["sha"] = B
+    engine.tick()
+    github.finish(B, passed=False, failures=[{"test": LATER, "message": "x"}])
     engine.tick()
     clock.advance(minutes=6)
     pr["head"]["sha"] = C
@@ -31,6 +36,11 @@ def broken_then_fixed(add, engine, github, routines, clock):
     github.finish(C)
     engine.tick()
     return job_id
+
+
+def note(client, job_id, run_id, test, label="real"):
+    return client.post(f"/jobs/{job_id}/notes",
+                       json={"kind": "verdict", "label": label, "text": "why", "run_id": run_id, "test": test})
 
 
 def results(client):
@@ -43,8 +53,7 @@ def test_a_measured_job(client, broken_then_fixed, job):
     implement, qa = [r["id"] for r in job(broken_then_fixed)["runs"]]
     assert client.put(f"/runs/{implement}/usage", json=USAGE).status_code == 200
     assert client.put(f"/runs/{qa}/usage", json={**USAGE, "cost_usd": 0.05}).status_code == 200
-    note = {"kind": "verdict", "label": "real", "text": "zero must raise", "run_id": qa}
-    assert client.post(f"/jobs/{broken_then_fixed}/notes", json=note).status_code == 201
+    assert note(client, broken_then_fixed, qa, DIVIDE).status_code == 201
     for code, sha, passed in (("before", A, 7), ("final", C, 9)):
         grade = {"code": code, "commit_sha": sha, "tests_commit": T, "passed": passed, "failed": 10 - passed}
         assert client.post(f"/jobs/{broken_then_fixed}/grades", json=grade).status_code == 201
@@ -53,11 +62,63 @@ def test_a_measured_job(client, broken_then_fixed, job):
     assert row["state"] == "staged" and row["alone"] is True
     assert row["minutes"] == {"waiting": 4.0, "working": 36.0, "attacking": 26.0, "total": 40.0}
     assert row["commits"] == {"before": A, "final": C}
-    assert row["attacks"] == [{"run_id": qa, "verdict": None, "class": "real"}]
+    assert row["attacks"] == [{"run_id": qa, "verdict": "BROKEN",
+                               "found": [{"test": DIVIDE, "class": "real"}, {"test": ZERO, "class": None}],
+                               "counts": {"real": 1, "minor": 0, "wrong": 0, "unclassified": 1}}]
     assert row["usage"]["implement"] == {**USAGE, "sessions": 1, "unmeasured": 0}
     assert row["usage"]["qa"]["cost_usd"] == 0.05 and row["usage"]["break"]["sessions"] == 0
     assert {k: (g["passed"], g["rate"]) for k, g in row["grades"].items()} == {"before": (7, 0.7), "final": (9, 0.9)}
     assert all("key" not in r for r in job(broken_then_fixed)["runs"]), "the QA key stays secret"
+
+
+def test_the_latest_note_of_a_test_counts_and_earlier_ones_remain(client, broken_then_fixed, job):
+    qa = job(broken_then_fixed)["runs"][1]["id"]
+    for test, label in ((DIVIDE, "real"), (ZERO, "minor"), (DIVIDE, "wrong")):
+        assert note(client, broken_then_fixed, qa, f"  {test} ", label).status_code == 201
+
+    row, = results(client)
+    assert row["attacks"][0]["found"] == [{"test": DIVIDE, "class": "wrong"}, {"test": ZERO, "class": "minor"}]
+    assert row["attacks"][0]["counts"] == {"real": 0, "minor": 1, "wrong": 1, "unclassified": 0}
+    assert [(n["test"], n["label"]) for n in row["notes"]] == [(DIVIDE, "real"), (ZERO, "minor"), (DIVIDE, "wrong")]
+
+
+@pytest.fixture
+def qa_run(add, engine, github, routines):
+    """A job whose QA session said it was done on A; qa.yml has not ended yet. Returns (job id, run id)."""
+    job_id = add(light=False)
+    engine.tick()
+    github.open("claude/job-1-1", sha=A)
+    github.checks[A] = "success"
+    engine.tick()
+    key = re.findall(r"MAO-QA (\w+) DONE", routines.fired[-1][2])[0]
+    github.said.append(f"MAO-QA {key} DONE {A}")
+    engine.tick()
+    return job_id, 2
+
+
+def test_a_qa_run_without_a_result_yet(client, qa_run):
+    job_id, run_id = qa_run
+    assert note(client, job_id, run_id, DIVIDE).json()["error"]["code"] == "TEST_NOT_FAILED"
+    row, = results(client)
+    assert row["attacks"] == [{"run_id": run_id, "verdict": None, "found": [],
+                               "counts": {"real": 0, "minor": 0, "wrong": 0, "unclassified": 0}}]
+
+
+def test_a_qa_run_that_held(client, qa_run, github, engine):
+    job_id, run_id = qa_run
+    github.finish(A)
+    engine.tick()
+    assert note(client, job_id, run_id, DIVIDE).json()["error"]["code"] == "TEST_NOT_FAILED"
+    row, = results(client)
+    assert row["attacks"][0]["verdict"] == "HELD" and row["attacks"][0]["found"] == []
+
+
+@pytest.mark.parametrize("test, code", [(None, "TEST_NEEDED"), (LATER, "TEST_NOT_FAILED"), ("nope", "TEST_NOT_FAILED")])
+def test_verdict_notes_on_a_qa_run_name_a_test_of_its_first_check(client, broken_then_fixed, job, test, code):
+    qa = job(broken_then_fixed)["runs"][1]["id"]
+    r = note(client, broken_then_fixed, qa, test)
+    assert r.status_code == 400 and r.json()["error"]["code"] == code
+    assert results(client)[0]["notes"] == []
 
 
 def test_runs_of_kind_break_are_still_measured(app, client, add, engine):
@@ -69,11 +130,15 @@ def test_runs_of_kind_break_are_still_measured(app, client, add, engine):
             "INSERT INTO runs (job_id, kind, key, head_sha, summary, started_at, cost_usd, input_tokens, output_tokens,"
             " cache_write_tokens, cache_read_tokens) VALUES (?, 'break', 'k', ?, ?, '2026-01-01T00:00:00Z', 0.5, 1, 1, 1, 1)",
             (job_id, A, f"MAO-BREAK k HELD {A}\n\nWhat I tried")).lastrowid
-    note = {"kind": "verdict", "label": "wrong", "text": "it held", "run_id": run_id}
-    assert client.post(f"/jobs/{job_id}/notes", json=note).status_code == 201
+    held = {"kind": "verdict", "label": "wrong", "text": "it held", "run_id": run_id}
+    assert client.post(f"/jobs/{job_id}/notes", json=held).status_code == 201
+
+    assert note(client, job_id, run_id, DIVIDE).json()["error"]["code"] == "TEST_ON_BREAK"
+    assert client.post(f"/jobs/{job_id}/notes", json={**held, "label": "real"}).status_code == 201
 
     row, = results(client)
     assert row["attacks"] == [{"run_id": run_id, "verdict": "HELD", "class": "wrong"}]
+    assert [n["test"] for n in row["notes"]] == [None, None]
     assert row["usage"]["break"]["cost_usd"] == 0.5 and row["usage"]["qa"]["sessions"] == 0
 
 
@@ -105,6 +170,7 @@ def test_a_job_not_yet_done(client, add):
     ({"kind": "verdict", "label": "real", "text": "x"}, "RUN_NEEDED"),
     ({"kind": "verdict", "label": "real", "text": "x", "run_id": 1}, "WRONG_RUN"),
     ({"kind": "bug", "label": "person", "text": "x", "run_id": 1}, "NO_RUN"),
+    ({"kind": "bug", "label": "person", "text": "x", "test": "t"}, "NO_TEST"),
 ])
 def test_bad_notes_are_refused(client, add, engine, note, code):
     add()
