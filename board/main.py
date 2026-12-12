@@ -10,7 +10,7 @@ from board import mcp
 from board.auth import api as auth
 from board.auth import middleware as auth_middleware
 from board.auth.service import check_admin
-from board.core import config
+from board.core import config, etag
 from board.core.db import Database
 from board.core.errors import ApiError
 from board.flow import webhook
@@ -38,6 +38,7 @@ def create_app(db_path: str | Path | None = None, github: GitHub | None = None, 
         check_admin(conn, config.ADMIN_TOKEN)
     app.state.worker = Worker(Engine(db, github or GitHub(config.GITHUB_TOKEN), routines or Routines()))
     auth_middleware.install(app, config.ADMIN_TOKEN)
+    etag.install(app)
     for module in (projects, issues, jobs, measures, auth, webhook, mcp):
         app.include_router(module.router)
 

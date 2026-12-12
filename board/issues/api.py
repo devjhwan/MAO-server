@@ -1,7 +1,8 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Header, Query, Request
 
+from board.core import etag
 from board.core.deps import read, write
 from board.issues import service
 from board.issues.models import IssueClose, IssueCreate, IssuePatch, IssueQuery, JobIssue
@@ -30,8 +31,9 @@ def get_issue(issue_id: int, request: Request):
 
 
 @router.patch("/issues/{issue_id}")
-def update_issue(issue_id: int, body: IssuePatch, request: Request):
+def update_issue(issue_id: int, body: IssuePatch, request: Request, if_match: Annotated[str | None, Header()] = None):
     with write(request) as conn:
+        etag.check_match(if_match, service.get_details(conn, issue_id))
         return service.update_issue(conn, issue_id, body)
 
 
