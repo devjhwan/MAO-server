@@ -36,7 +36,7 @@ def test_tools_are_described(rpc):
     tools = {t["name"]: t for t in rpc("tools/list")["result"]["tools"]}
     assert set(tools) == {"list_projects", "register_job", "request_revision", "amend_job", "search_jobs", "get_job", "cancel_job",
                           "retry_job", "retry_qa_check", "add_note", "add_grade", "record_usage", "job_results", "create_issue", "list_issues",
-                          "get_issue", "update_issue", "close_issue", "reopen_issue", "set_job_issue"}
+                          "get_issue", "update_issue", "close_issue", "reopen_issue", "set_job_issue", "get_stats"}
     assert set(tools["register_job"]["inputSchema"]["required"]) == {"project_id", "title", "request", "criteria"}
     assert set(tools["request_revision"]["inputSchema"]["required"]) == {"job_id", "change", "criteria"}
     assert "issue_id" in tools["register_job"]["inputSchema"]["properties"]
@@ -92,6 +92,15 @@ def test_measure(tool, lab):
     assert "is labelled one of" in tool("add_note", job_id=job_id, kind="verdict", label="nope", text="x")
     assert "only a verdict note names a test" in tool("add_note", job_id=job_id, kind="bug", label="person", text="x",
                                                       test="t")
+
+
+def test_stats(tool, lab, clock):
+    tool("register_job", **JOB)
+    stats = tool("get_stats", unit="week", project_id="lab")
+    assert (stats["unit"], stats["project_id"], len(stats["buckets"])) == ("week", "lab", 12)
+    assert stats["buckets"][-1]["jobs"]["registered"] == stats["totals"]["jobs"]["registered"] == 1
+    assert "project nope not found" in tool("get_stats", unit="day", project_id="nope")
+    assert "unit" in tool("get_stats", unit="year")
 
 
 def test_mistakes_are_explained(tool, rpc, lab):

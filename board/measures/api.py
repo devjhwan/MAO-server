@@ -1,8 +1,10 @@
-from fastapi import APIRouter, Request
+from typing import Annotated
+
+from fastapi import APIRouter, Query, Request
 
 from board.core.deps import read, write
 from board.measures import service
-from board.measures.models import GradeRecord, NoteCreate, UsageRecord
+from board.measures.models import GradeRecord, NoteCreate, StatsQuery, UsageRecord
 
 router = APIRouter()
 
@@ -29,3 +31,9 @@ def record_usage(run_id: int, body: UsageRecord, request: Request):
 def results(project_id: str, request: Request):
     with read(request) as conn:
         return service.results(conn, project_id)
+
+
+@router.get("/stats")
+def stats(query: Annotated[StatsQuery, Query()], request: Request):
+    with read(request) as conn:
+        return service.stats(conn, query.unit, query.project_id)

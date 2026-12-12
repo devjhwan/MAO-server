@@ -16,7 +16,7 @@ from board.issues.models import IssueClose, IssueCreate, IssuePatch, IssueQuery,
 from board.jobs import service as jobs
 from board.jobs.models import JobAmend, JobCreate, JobQuery, JobRevise
 from board.measures import service as measures
-from board.measures.models import GradeRecord, NoteCreate, Reason, UsageRecord
+from board.measures.models import GradeRecord, NoteCreate, Reason, StatsQuery, UsageRecord
 from board.projects.service import list_projects
 
 router = APIRouter()
@@ -150,6 +150,12 @@ TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
                      "of a QA run's first check and its class (reduced bugs are those classed real), interventions, "
                      "usage, grades."),
                     _Project, False, lambda c, a: measures.results(c, a.project_id)),
+    "get_stats": (("Totals per day (last 30), week (last 12, from Monday) or month (last 12) in Europe/Madrid time, "
+                   "oldest first, the last being the current one, and over the whole period: jobs registered "
+                   "(by created_at) and released (when released), the job_results minutes of the jobs that reached "
+                   "staging then, and the tokens and cost of the sessions started then, implement and qa (break "
+                   "sessions count as qa; unrecorded usage as 0). Of one project or all."),
+                  StatsQuery, False, lambda c, a: measures.stats(c, a.unit, a.project_id)),
 }
 
 
