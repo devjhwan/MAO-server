@@ -9,6 +9,7 @@ from typing import Annotated, Callable
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field, ValidationError
 
+from board.core import etag
 from board.core.errors import ApiError
 from board.core.models import Strict
 from board.issues import service as issues
@@ -16,7 +17,7 @@ from board.issues.models import IssueClose, IssueCreate, IssuePatch, IssueQuery,
 from board.jobs import service as jobs
 from board.jobs.models import JobAmend, JobCreate, JobQuery, JobRevise
 from board.measures import service as measures
-from board.measures.models import GradeRecord, NoteCreate, Reason, UsageRecord
+from board.measures.models import GradeRecord, NoteCreate, Reason, StatsQuery, UsageRecord
 from board.projects.service import list_projects
 
 router = APIRouter()
@@ -48,8 +49,13 @@ class _Revise(JobRevise):
     job_id: Annotated[int, Field(description="The job on staging to change")]
 
 
+IfMatch = Annotated[str | None, Field(description=(
+    "The etag of get_job/get_issue as read; refused, changing nothing, if the item has changed since"))]
+
+
 class _Amend(JobAmend):
     job_id: Annotated[int, Field(description="The job to change: queued, running, checking or failed")]
+    if_match: IfMatch = None
 
 
 class _JobReason(Reason):
@@ -74,6 +80,7 @@ class _IssueId(Strict):
 
 class _IssuePatch(IssuePatch):
     issue_id: int
+    if_match: IfMatch = None
 
 
 class _IssueClose(IssueClose):
@@ -92,7 +99,23 @@ MEASURE = "For measuring; use it when measuring or when the user reports what it
 
 
 def _without(args: BaseModel, key: str, model: type[BaseModel]) -> BaseModel:
-    return model(**args.model_dump(exclude={key}, exclude_unset=True))
+    """`args` without `key`, for `model`; `if_match` is checked before, never passed on."""
+    return model(**args.model_dump(exclude={key, "if_match"}, exclude_unset=True))
+
+
+def _with_etag(details: dict) -> dict:
+    """`etag` is the ETag header GET of the same item answers with."""
+    return {**details, "etag": etag.of(details)}
+
+
+def _amend(c, a: _Amend) -> dict:
+    etag.check_match(a.if_match, jobs.get_details(c, a.job_id))
+    return jobs.amend_job(c, a.job_id, _without(a, "job_id", JobAmend))
+
+
+def _update_issue(c, a: _IssuePatch) -> dict:
+    etag.check_match(a.if_match, issues.get_details(c, a.issue_id))
+    return issues.update_issue(c, a.issue_id, _without(a, "issue_id", IssuePatch))
 
 
 # name -> (description, argument model, changes something, function)
@@ -107,11 +130,12 @@ TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
     "amend_job": (
         ("Correct the request and/or criteria of a job that is not on staging yet (queued, running, checking or failed); "
          "what is not given stays. Sessions started afterwards get the new text, but a session already running keeps "
-         "the old text: tell it about the change yourself with send_message."),
-        _Amend, True, lambda c, a: jobs.amend_job(c, a.job_id, _without(a, "job_id", JobAmend))),
+         "the old text: tell it about the change yourself with send_message. Give if_match the etag of get_job to "
+         "refuse the change if the job changed since you read it."),
+        _Amend, True, _amend),
     "search_jobs": ("List or search current and past jobs, newest first, a page at a time.", JobQuery, False, jobs.list_jobs),
-    "get_job": ("One job with its sessions, pull requests, results and history.", _JobId, False,
-                lambda c, a: jobs.get_details(c, a.job_id)),
+    "get_job": ("One job with its sessions, pull requests, results and history, and its etag for amend_job's if_match.",
+                _JobId, False, lambda c, a: _with_etag(jobs.get_details(c, a.job_id))),
     "cancel_job": ("Cancel a job that is not on staging yet. Its cloud session is not stopped, but its work is not used.",
                    _JobReason, True, lambda c, a: jobs.cancel_job(c, a.job_id, a.reason)),
     "retry_job": ("Put a failed or cancelled job back in the queue.", _JobReason, True,
@@ -135,11 +159,12 @@ TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
                      IssueCreate, True, issues.create_issue),
     "list_issues": ("List or search issues, newest first, a page at a time; parent_id lists the children of an issue, "
                     "top_level only issues without a parent.", IssueQuery, False, issues.list_issues),
-    "get_issue": ("One issue with the jobs linked to it and its direct child issues.", _IssueId, False,
-                  lambda c, a: issues.get_details(c, a.issue_id)),
+    "get_issue": (("One issue with the jobs linked to it and its direct child issues, and its etag for update_issue's "
+                   "if_match."), _IssueId, False, lambda c, a: _with_etag(issues.get_details(c, a.issue_id))),
     "update_issue": (("Change the title, body, projects or parent of an issue; what is not given stays. A new parent "
-                      "takes the issue's whole subtree along; parent_id null makes it a top-level issue."), _IssuePatch, True,
-                     lambda c, a: issues.update_issue(c, a.issue_id, _without(a, "issue_id", IssuePatch))),
+                      "takes the issue's whole subtree along; parent_id null makes it a top-level issue. To append to "
+                      "the body, read it with get_issue and give its etag as if_match, so that a change made meanwhile "
+                      "is refused rather than overwritten."), _IssuePatch, True, _update_issue),
     "close_issue": ("Close an issue: its work was done, or it is no longer needed. Not while a linked job is queued or "
                     "in progress, nor while a child issue is open.", _IssueClose, True,
                     lambda c, a: issues.close_issue(c, a.issue_id, _without(a, "issue_id", IssueClose))),
@@ -150,6 +175,12 @@ TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
                      "of a QA run's first check and its class (reduced bugs are those classed real), interventions, "
                      "usage, grades."),
                     _Project, False, lambda c, a: measures.results(c, a.project_id)),
+    "get_stats": (("Totals per day (last 30), week (last 12, from Monday) or month (last 12) in Europe/Madrid time, "
+                   "oldest first, the last being the current one, and over the whole period: jobs registered "
+                   "(by created_at) and released (when released), the job_results minutes of the jobs that reached "
+                   "staging then, and the tokens and cost of the sessions started then, implement and qa (break "
+                   "sessions count as qa; unrecorded usage as 0). Of one project or all."),
+                  StatsQuery, False, lambda c, a: measures.stats(c, a.unit, a.project_id)),
 }
 
 

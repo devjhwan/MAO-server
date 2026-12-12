@@ -50,7 +50,7 @@
    (`POST /jobs/{id}/qa-check/retry`, 선택 `{"reason": "..."}`)로 다시 돌립니다. 오류로 끝난 검사는 이력으로 남고,
    같은 QA 세션, 같은 커밋, 같은 ref로 새 검사를 만들어 서버가 다음 확인 때 `qa.yml`을 다시 시작합니다. QA 세션은 새로
    시작하지 않습니다. `checking`이고 PR의 현재 head에 대한 마지막 검사가 결과 없이 오류로 끝나 멈춘 작업만 받고, 그 밖에는
-   (검사가 도는 중, 테스트가 통과·실패함, head에 검사가 없음, `.github/` 변경이나 QA 세션 무응답처럼 다른 이유로 멈춤) 409입니다.
+   (검사가 도는 중, 테스트가 통과·실패함, head에 검사가 없음, `.github/`·gitleaks 설정 변경이나 QA 세션 무응답처럼 다른 이유로 멈춤) 409입니다.
    `qa_retried` 기록에 이유가 남고, 결과표의 `interventions.qa_retried`로 셉니다. 실패한 작업을 다시 대기열에 넣는 `retry`와는 다릅니다.
 6. 작업이 `staging`에 병합되면 서버가 `qa/job-<작업 id>`를 QA 저장소의 `main`으로 PR을 열고, QA 저장소의 검사 `test`가
    통과하면 병합한 뒤 브랜치를 지웁니다. 충돌이나 검사 실패는 작업 기록(`qa_needs_person`)에 남기고 PR은 사람에게 둡니다.
@@ -62,7 +62,7 @@
 지키는 것:
 
 - **검사한 커밋만 병합합니다.** 검사 뒤 새 커밋이 올라오면 GitHub이 병합을 거부합니다.
-- **`.github/`을 바꾼 PR은 자동으로 병합하지 않습니다.** 검사 자체를 약하게 만들 수 있기 때문입니다.
+- **`.github/`, `.gitleaksignore`, `.gitleaks.toml`을 바꾼 PR은 자동으로 병합하지 않습니다.** 검사 자체(비밀 스캔 설정 포함)를 약하게 만들 수 있기 때문입니다.
 - **같은 작업을 두 번 시작하지 않습니다.** 시작 요청의 응답을 잃어버려도 다시 보내지 않습니다.
 - **GitHub의 상태가 기준입니다.** webhook은 확인을 앞당길 뿐이라 빠지거나 중복돼도 괜찮습니다.
 
@@ -91,6 +91,23 @@ QA 세션의 첫 `qa.yml` 검사(QA 세션이 본 커밋)에서 실패한 테스
 
 QA 세션이 이렇게 불리기 전의 `break` 세션은 그대로 `test` 없이 세션 전체를 분류하고, 결과도 `{"run_id", "verdict", "class"}`
 (요약의 판정과 첫 기록)입니다.
+
+### 통계
+
+`get_stats`(`GET /stats?unit=day|week|month&project_id=...`, `read` 범위)는 최근 기간을 Europe/Madrid 시간으로 나눈 묶음별
+합계를 줍니다. `project_id`를 빼면 모든 프로젝트입니다. `unit`이 틀리면 400, 없는 프로젝트는 404입니다.
+
+- `day`: 최근 30일, `week`: 최근 12주(월요일 시작), `month`: 최근 12개월. 마지막 묶음은 지금 진행 중인 기간입니다.
+- `buckets`는 오래된 것부터, 빈 묶음도 0으로 모두 있습니다. `start`는 현지 날짜(그날, 그 주의 월요일, 그 달의 1일)입니다.
+- 묶음과 기간 전체(`totals`)마다 `jobs: {registered, released}`, `minutes: {waiting, working, attacking, total}`,
+  `usage: {implement, qa}`(각각 `input_tokens`, `output_tokens`, `cache_write_tokens`, `cache_read_tokens`, `cost_usd`)가 있습니다.
+- 넣는 묶음: `registered`는 작업의 `created_at`, `released`는 `released`가 된 때, `minutes`는 `staging`에 간 때(값은
+  결과표의 `minutes`), `usage`는 세션의 `started_at`과 종류(`break` 세션은 `qa`로). 사용량이 기록되지 않은 세션은 0입니다.
+
+```
+{"unit": "week", "project_id": null, "timezone": "Europe/Madrid", "totals": {...},
+ "buckets": [{"start": "2026-09-28", "jobs": {"registered": 3, "released": 1}, "minutes": {...}, "usage": {...}}, ...]}
+```
 
 ### 수정 요청
 
@@ -132,6 +149,21 @@ QA 세션이 이렇게 불리기 전의 `break` 세션은 그대로 `test` 없�
 
 작업은 등록할 때 `issue_id`를 줄 수 있고, 수정 작업은 원래 작업의 이슈를 물려받습니다. 작업의 프로젝트가 이슈의
 `project_ids`에 있어야 이을 수 있습니다. 모든 경로는 입력이 잘못된 요청에 400, 대상이 없으면 404, 상태가 허락하지 않으면 409로 답합니다.
+
+### ETag와 동시 수정
+
+모든 `GET` 응답에는 응답 본문의 SHA-256으로 만든 강한 `ETag`(예: `"3f2a…"`, `W/` 없음)가 붙습니다. 요청의
+`If-None-Match`가 그 값과 맞으면(`*`, 여러 값, `W/` 붙은 값도 됨) 본문 없이 `304 Not Modified`와 같은 `ETag`로 답합니다.
+서버가 하는 일은 그대로이고 전송과 클라이언트의 일만 줄어듭니다. 오류 응답에도 `ETag`는 붙지만 304가 되지는 않습니다.
+
+모든 `PATCH`(`/issues/{id}`, `/jobs/{id}`, `/projects/{id}`)는 선택으로 `If-Match`를 받습니다. 지금 그 항목의 상세 `GET`
+(`GET /issues/{id}`, `GET /jobs/{id}`)이 돌려줄 `ETag`와 비교해(강한 비교, `*`는 항상 맞음) 다르면 아무것도 바꾸지 않고
+`412 PRECONDITION_FAILED`로 답합니다. 프로젝트는 상세 `GET`이 없어, `GET /projects` 목록에 나오는 그 프로젝트의 JSON 객체를
+같은 방식(공백 없는 UTF-8 JSON)으로 해시한 값과 비교합니다. `If-Match`가 없으면 전과 똑같이 동작합니다.
+
+MCP에서는 `get_issue`, `get_job`의 결과에 `etag`(같은 항목의 `GET` 응답 `ETag`와 같은 값)가 있고, `update_issue`,
+`amend_job`은 선택 인자 `if_match`를 받아 같은 규칙으로 거부합니다. 이슈 본문을 읽고 덧붙여 통째로 저장할 때 그 사이 다른
+사람이 고친 내용을 모르고 지우지 않도록, 읽은 `etag`를 `if_match`로 넘깁니다.
 
 ## 준비
 
@@ -218,6 +250,6 @@ pytest -q
 |---|---|
 | `board/flow` | 작업을 다음 단계로 넘기는 엔진, GitHub·루틴 호출, webhook |
 | `board/jobs`, `board/issues`, `board/projects` | 작업, 이슈, 프로젝트 |
-| `board/measures` | 측정 기록과 결과표 |
+| `board/measures` | 측정 기록, 결과표, 통계 |
 | `board/mcp.py` | 일반 Claude가 쓰는 도구 |
 | `board/auth`, `board/core` | 토큰, DB, 설정, 기록 |

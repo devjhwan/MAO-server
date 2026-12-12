@@ -1,7 +1,8 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Header, Query, Request
 
+from board.core import etag
 from board.core.deps import read, write
 from board.jobs import service
 from board.jobs.models import JobAmend, JobCreate, JobQuery, JobRevise
@@ -39,8 +40,9 @@ def get_job(job_id: int, request: Request):
 
 
 @router.patch("/jobs/{job_id}")
-def amend_job(job_id: int, body: JobAmend, request: Request):
+def amend_job(job_id: int, body: JobAmend, request: Request, if_match: Annotated[str | None, Header()] = None):
     with write(request) as conn:
+        etag.check_match(if_match, service.get_details(conn, job_id))
         return service.amend_job(conn, job_id, body)
 
 
