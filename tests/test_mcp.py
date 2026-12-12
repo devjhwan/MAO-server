@@ -117,3 +117,19 @@ def test_issues(tool, lab):
     assert [i["id"] for i in page["contents"]] == [issue["id"]] and page["total_pages"] == 1
     assert "issue 9 not found" in tool("get_issue", issue_id=9)
     assert "size" in tool("list_issues", size=0)
+
+
+def test_issue_tree(tool, rpc, lab):
+    tools = {t["name"]: t for t in rpc("tools/list")["result"]["tools"]}
+    for name in ("create_issue", "update_issue"):
+        assert "parent_id" in tools[name]["inputSchema"]["properties"]
+    assert {"parent_id", "top_level"} <= set(tools["list_issues"]["inputSchema"]["properties"])
+    top = tool("create_issue", project_ids=["lab"], title="Search", body="All of search")
+    child = tool("create_issue", project_ids=["lab"], title="Index", body="Build an index", parent_id=top["id"])
+    assert child["parent_id"] == top["id"]
+    assert tool("get_issue", issue_id=top["id"])["children"] == [{"id": child["id"], "title": "Index", "state": "open"}]
+    assert [i["id"] for i in tool("list_issues", parent_id=top["id"])["contents"]] == [child["id"]]
+    assert [i["id"] for i in tool("list_issues", top_level=True)["contents"]] == [top["id"]]
+    assert f"child issue {child['id']}" in tool("close_issue", issue_id=top["id"], reason="dropped")
+    assert "same issue" in tool("update_issue", issue_id=top["id"], parent_id=top["id"])
+    assert tool("update_issue", issue_id=child["id"], parent_id=None)["parent_id"] is None
