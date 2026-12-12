@@ -22,15 +22,14 @@ def of(content) -> str:
 
 
 def _tags(header: str) -> list[str]:
-    """The tags of a header, each without a `W/` prefix."""
-    return [tag.strip().removeprefix("W/") for tag in header.split(",") if tag.strip()]
+    return [tag.strip() for tag in header.split(",") if tag.strip()]
 
 
 def none_match(header: str | None, etag: str) -> bool:
     """False when `If-None-Match` names `etag` or is `*`."""
     if header is None:
         return True
-    return not any(tag in ("*", etag) for tag in _tags(header))
+    return not any(tag == "*" or tag.removeprefix("W/") == etag for tag in _tags(header))
 
 
 def check_match(if_match: str | None, content) -> None:
@@ -38,7 +37,7 @@ def check_match(if_match: str | None, content) -> None:
     if if_match is None:
         return
     current = of(content)
-    if not any(tag in ("*", current) for tag in _tags(if_match)):
+    if not any(tag == "*" or tag.removeprefix("W/") == current for tag in _tags(if_match)):
         raise ApiError(412, "PRECONDITION_FAILED", f"If-Match {if_match} does not match the current ETag {current}")
 
 
