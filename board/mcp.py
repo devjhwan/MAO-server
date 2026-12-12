@@ -130,17 +130,20 @@ TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
     "record_usage": (f"Record the tokens and cost of one cloud session, read from its log. {MEASURE}", _Usage, True,
                      lambda c, a: measures.record_usage(c, a.run_id, _without(a, "run_id", UsageRecord))),
     "create_issue": (("Record a piece of work still to do (a problem, an improvement, an idea), so that a later "
-                      "session can see what is left. Register jobs for it with register_job's issue_id."),
+                      "session can see what is left. Register jobs for it with register_job's issue_id. Split a large "
+                      "issue into child issues with parent_id; the parent must be open."),
                      IssueCreate, True, issues.create_issue),
-    "list_issues": ("List or search issues, newest first, a page at a time.", IssueQuery, False, issues.list_issues),
-    "get_issue": ("One issue with the jobs linked to it.", _IssueId, False,
+    "list_issues": ("List or search issues, newest first, a page at a time; parent_id lists the children of an issue, "
+                    "top_level only issues without a parent.", IssueQuery, False, issues.list_issues),
+    "get_issue": ("One issue with the jobs linked to it and its direct child issues.", _IssueId, False,
                   lambda c, a: issues.get_details(c, a.issue_id)),
-    "update_issue": ("Change the title, body or projects of an issue; what is not given stays.", _IssuePatch, True,
+    "update_issue": (("Change the title, body, projects or parent of an issue; what is not given stays. A new parent "
+                      "takes the issue's whole subtree along; parent_id null makes it a top-level issue."), _IssuePatch, True,
                      lambda c, a: issues.update_issue(c, a.issue_id, _without(a, "issue_id", IssuePatch))),
     "close_issue": ("Close an issue: its work was done, or it is no longer needed. Not while a linked job is queued or "
-                    "in progress.", _IssueClose, True,
+                    "in progress, nor while a child issue is open.", _IssueClose, True,
                     lambda c, a: issues.close_issue(c, a.issue_id, _without(a, "issue_id", IssueClose))),
-    "reopen_issue": ("Open a closed issue again.", _IssueId, True, lambda c, a: issues.reopen_issue(c, a.issue_id)),
+    "reopen_issue": ("Open a closed issue again. Not while its parent is closed.", _IssueId, True, lambda c, a: issues.reopen_issue(c, a.issue_id)),
     "set_job_issue": ("Link a job to an issue, or unlink it with issue_id null.", _JobIssue, True,
                       lambda c, a: jobs.set_issue(c, a.job_id, a.issue_id)),
     "job_results": (("One row of measurement results per job of a project: times, QA verdicts with each failed test "

@@ -14,7 +14,7 @@ def test_tables(tmp_path):
     assert names == {"projects", "jobs", "runs", "events", "tokens", "grades", "notes", "issues", "qa_checks"}
 
 
-@pytest.mark.parametrize("version", [3, 4, 5, 6, 7, 8, 9])
+@pytest.mark.parametrize("version", [3, 4, 5, 6, 7, 8, 9, 10])
 def test_an_older_db_is_upgraded(tmp_path, version):
     path = tmp_path / "old.db"
     v4 = ", light INTEGER NOT NULL DEFAULT 0" if version >= 4 else ""
@@ -27,9 +27,15 @@ def test_an_older_db_is_upgraded(tmp_path, version):
              f"{', test' if version >= 9 else ''});"
              " INSERT INTO notes (job_id, kind, label, text, at) VALUES (1, 'bug', 'person', 'x', 'now');"
              if version >= 8 else "")
-    checks = ("CREATE TABLE qa_checks (id INTEGER PRIMARY KEY, run_id, sha, ref, started_at, url, passed, result, error);"
-              " INSERT INTO qa_checks (run_id, sha, ref, started_at) VALUES (1, 'a', 'main', '2026-01-01T00:00:00Z');"
-              if version >= 9 else "")
+    dispatched = ", dispatched_at" if version >= 10 else ""
+    started = ", '2026-01-01T00:00:00Z'" * (2 if version >= 10 else 1)
+    checks = (f"CREATE TABLE qa_checks (id INTEGER PRIMARY KEY, run_id, sha, ref, started_at, url, passed, result, error"
+              f"{dispatched}); INSERT INTO qa_checks (run_id, sha, ref, started_at{dispatched})"
+              f" VALUES (1, 'a', 'main'{started});" if version >= 9 else "")
+    issues = ("CREATE TABLE issues (id INTEGER PRIMARY KEY AUTOINCREMENT, project_ids, title, body, state, close_reason,"
+              " created_at, updated_at, closed_at);"
+              " INSERT INTO issues (project_ids, title, body, state, created_at, updated_at)"
+              " VALUES ('[\"p\"]', 't', 'b', 'open', 'now', 'now');" if version >= 7 else "")
     with closing(sqlite3.connect(path)) as conn:
         conn.executescript(f"""
             CREATE TABLE projects (id TEXT PRIMARY KEY{projects});
@@ -39,18 +45,19 @@ def test_an_older_db_is_upgraded(tmp_path, version):
             INSERT INTO jobs (id, project_id, state) VALUES (1, 'p', 'released'); INSERT INTO runs (id, job_id) VALUES (1, 1);
             {notes}
             {checks}
+            {issues}
             PRAGMA user_version = {version};""")
     Database(path)
     with Database(path).transaction() as conn:
         assert tuple(conn.execute("SELECT light, revises, issue_id FROM jobs").fetchone()) == (0, None, None)
-        assert conn.execute("SELECT COUNT(*) FROM issues").fetchone()[0] == 0
+        assert [r[0] for r in conn.execute("SELECT parent_id FROM issues")] == ([None] if version >= 7 else [])
         assert tuple(conn.execute("SELECT kind, key FROM runs").fetchone()) == ("implement", None)
         assert conn.execute("SELECT input_tokens, cost_usd FROM runs").fetchone()[0] is None
         assert conn.execute("SELECT qa FROM projects").fetchone()[0] == 1
         assert [r[0] for r in conn.execute("SELECT test FROM notes")] == ([None] if version >= 8 else [])
         assert [r[0] for r in conn.execute("SELECT dispatched_at FROM qa_checks")] == (
             ["2026-01-01T00:00:00Z"] if version >= 9 else []), "a check started before is not started again"
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
 
 
 @pytest.mark.parametrize("version", [0, 2])
