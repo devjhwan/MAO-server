@@ -6,7 +6,7 @@ from board.core.models import Line, Strict, Text
 
 Sha = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
 Count = Annotated[int, Field(ge=0)]
-TestName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+TestName = Annotated[str, StringConstraints(min_length=1)]  # exact, any length: it must be a failure already stored
 
 # kind -> the labels a note of that kind may have
 LABELS = {

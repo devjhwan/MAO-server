@@ -75,7 +75,7 @@ def test_a_measured_job(client, broken_then_fixed, job):
 def test_the_latest_note_of_a_test_counts_and_earlier_ones_remain(client, broken_then_fixed, job):
     qa = job(broken_then_fixed)["runs"][1]["id"]
     for test, label in ((DIVIDE, "real"), (ZERO, "minor"), (DIVIDE, "wrong")):
-        assert note(client, broken_then_fixed, qa, f"  {test} ", label).status_code == 201
+        assert note(client, broken_then_fixed, qa, test, label).status_code == 201
 
     row, = results(client)
     assert row["attacks"][0]["found"] == [{"test": DIVIDE, "class": "wrong"}, {"test": ZERO, "class": "minor"}]
@@ -139,6 +139,15 @@ def test_a_qa_run_whose_checks_all_ended_in_an_error(app, client, qa_run):
     assert note(client, job_id, run_id, DIVIDE).json()["error"]["code"] == "TEST_NOT_FAILED"
     row, = results(client)
     assert row["attacks"][0]["verdict"] is None and row["attacks"][0]["found"] == []
+
+
+def test_a_failed_test_is_named_exactly_at_any_length(app, client, qa_run):
+    job_id, run_id = qa_run
+    long_test = "test_long[" + "x" * 5000 + "]"
+    check_ended_in_error(app, run_id, {"project": "lab", "sha": A, "passed": False, "failures": [{"test": long_test}]})
+    assert note(client, job_id, run_id, f" {long_test}").json()["error"]["code"] == "TEST_NOT_FAILED"
+    assert note(client, job_id, run_id, long_test).status_code == 201
+    assert results(client)[0]["attacks"][0]["found"] == [{"test": long_test, "class": "real"}]
 
 
 @pytest.mark.parametrize("test, code", [(None, "TEST_NEEDED"), (LATER, "TEST_NOT_FAILED"), ("nope", "TEST_NOT_FAILED")])
