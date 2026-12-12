@@ -1,7 +1,10 @@
 """A job's way from request to release."""
 
+from datetime import timedelta
+
 import pytest
 
+from board.core import config
 from board.flow.engine import new_branch
 from board.flow.routines import StartRefused, StartUnknown
 
@@ -195,6 +198,127 @@ def test_refused_start_fails_the_job(add, engine, job, routines):
     job_id = add()
     engine.tick()
     assert state(job, job_id) == ("failed", "bad token")
+
+
+def types(job, job_id):
+    return [e["type"] for e in job(job_id)["events"]]
+
+
+@pytest.fixture
+def refused(add, engine, routines, clock):
+    """A job whose start was refused for a passing reason: its id."""
+    routines.error = StartRefused("routine API answered 429: busy", retry=True)
+    job_id = add()
+    engine.tick()
+    return job_id
+
+
+def test_a_passing_refusal_is_tried_again_every_10_minutes(refused, engine, job, routines, clock):
+    j = job(refused)
+    assert (j["state"], j["detail"], j["runs"]) == ("queued", "routine API answered 429: busy", [])
+    assert (j["start_refused_at"], j["start_retry_at"]) == ("2026-01-01T00:00:00Z", "2026-01-01T00:10:00Z")
+    clock.advance(minutes=9, seconds=59)
+    engine.tick()
+    assert len(routines.fired) == 1
+    clock.advance(seconds=1)
+    routines.error = StartRefused("could not reach the routine API: down", retry=True)
+    engine.tick()
+    j = job(refused)
+    assert len(routines.fired) == 2 and (j["state"], j["detail"]) == ("queued", "could not reach the routine API: down")
+    assert (j["start_refused_at"], j["start_retry_at"]) == ("2026-01-01T00:00:00Z", "2026-01-01T00:20:00Z")
+    clock.advance(minutes=10)
+    routines.error = None
+    engine.tick()
+    j = job(refused)
+    assert j["state"] == "running" and len(routines.fired) == 3 and len(j["runs"]) == 1
+    assert j["runs"][0]["session_url"] == "https://claude.ai/code/session"
+    assert (j["start_refused_at"], j["start_retry_at"]) == (None, None)
+    assert types(job, refused) == ["queued", "start_retried", "start_retried", "running"]
+    assert [e["detail"] for e in j["events"] if e["type"] == "start_retried"] == [
+        "routine API answered 429: busy", "could not reach the routine API: down"]
+
+
+def test_retry_after_is_waited_for(add, engine, job, routines, clock):
+    routines.error = StartRefused("routine API answered 429: busy", retry=True,
+                                  retry_at=clock.now + timedelta(minutes=25))
+    job_id = add()
+    engine.tick()
+    assert job(job_id)["start_retry_at"] == "2026-01-01T00:25:00Z"
+    clock.advance(minutes=24)
+    engine.tick()
+    assert len(routines.fired) == 1
+    clock.advance(minutes=1)
+    routines.error = None
+    engine.tick()
+    assert job(job_id)["state"] == "running" and len(routines.fired) == 2
+
+
+def test_a_job_not_started_6_hours_after_the_first_refusal_fails(refused, engine, job, routines, clock):
+    for _ in range(36):
+        clock.advance(minutes=10)
+        engine.tick()
+    assert job(refused)["state"] == "queued" and len(routines.fired) == 37  # the last one at 6 hours exactly
+    clock.advance(seconds=1)
+    engine.tick()
+    assert state(job, refused) == ("failed", "routine API answered 429: busy")
+    assert len(routines.fired) == 37 and types(job, refused)[-1] == "failed"
+
+
+def test_a_job_waiting_past_6_hours_fails_without_being_tried(add, engine, job, routines, clock):
+    routines.error = StartRefused("routine API answered 429: busy", retry=True, retry_at=clock.now + timedelta(hours=8))
+    job_id = add()
+    engine.tick()
+    clock.advance(hours=6, seconds=1)
+    engine.tick()
+    assert state(job, job_id) == ("failed", "routine API answered 429: busy") and len(routines.fired) == 1
+
+
+def test_the_limit_follows_the_job_timeout(refused, engine, job, monkeypatch, clock):
+    monkeypatch.setattr(config, "JOB_TIMEOUT_HOURS", 0.5)
+    clock.advance(minutes=31)
+    engine.tick()
+    assert job(refused)["state"] == "failed"
+
+
+def test_another_refusal_while_waiting_fails_at_once(refused, engine, job, routines, clock):
+    clock.advance(minutes=10)
+    routines.error = StartRefused("routine API answered 401: bad token")
+    engine.tick()
+    assert state(job, refused) == ("failed", "routine API answered 401: bad token")
+
+
+def test_a_job_cancelled_while_waiting_is_not_started(refused, engine, job, routines, client, clock):
+    client.post(f"/jobs/{refused}/cancel")
+    routines.error = None
+    clock.advance(hours=1)
+    engine.tick()
+    assert job(refused)["state"] == "cancelled" and len(routines.fired) == 1
+    assert client.post(f"/jobs/{refused}/retry").json()["start_refused_at"] is None
+    engine.tick()
+    assert job(refused)["state"] == "running" and types(job, refused).count("start_retried") == 0
+
+
+def test_a_job_cancelled_while_its_start_is_refused_stays_cancelled(add, engine, job, routines, client):
+    job_id = add()
+
+    def fire(*args):
+        client.post(f"/jobs/{job_id}/cancel")
+        raise StartRefused("routine API answered 429: busy", retry=True)
+    routines.fire = fire
+    engine.tick()
+    j = job(job_id)
+    assert j["state"] == "cancelled" and j["runs"] == [] and types(job, job_id) == ["queued", "cancelled"]
+
+
+def test_while_waiting_no_other_job_starts_and_none_twice(refused, add, engine, job, routines, clock):
+    second = add("Second")
+    engine.tick()
+    assert job(second)["state"] == "queued" and len(routines.fired) == 1
+    clock.advance(minutes=10)
+    routines.error = None
+    for _ in range(3):
+        engine.tick()
+    assert (job(refused)["state"], job(second)["state"]) == ("running", "queued") and len(routines.fired) == 2
 
 
 @pytest.mark.parametrize("error", [StartUnknown("lost"), RuntimeError("crash")])

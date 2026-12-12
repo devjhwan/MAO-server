@@ -5,6 +5,8 @@ import re
 
 import pytest
 
+from board.flow.routines import StartRefused
+
 A, B, C, T = "a" * 40, "b" * 40, "c" * 40, "d" * 40
 DIVIDE, ZERO, LATER = "tests/test_calc.py::test_divide", "tests/test_calc.py::test_zero[0]", "test_later"
 USAGE = {"input_tokens": 10, "output_tokens": 2000, "cache_write_tokens": 300, "cache_read_tokens": 40000,
@@ -193,6 +195,28 @@ def test_interventions_are_counted(client, add, engine, github, job):
     assert row["interventions"] == {"retried": 1, "qa_retried": 0, "cancelled": 1, "merged_by_person": 1, "noted": 1}
     assert [e["detail"] for e in job(job_id)["events"] if e["type"] == "cancelled"] == ["wrong project"]
     assert row["usage"]["implement"] == {k: 0 for k in USAGE} | {"sessions": 1, "unmeasured": 1}
+
+
+def test_automatic_retries_and_resumes_are_counted_apart(client, add, engine, github, routines, clock, job):
+    routines.error = StartRefused("routine API answered 429", retry=True)
+    job_id = add()
+    engine.tick()
+    for _ in range(2):
+        clock.advance(minutes=10)
+        engine.tick()
+    routines.error = None
+    clock.advance(minutes=10)
+    engine.tick()
+    client.post(f"/jobs/{job_id}/resumed", json={"reason": "usage limit"})
+    github.open(job(job_id)["runs"][-1]["branch"], sha=A)
+    github.checks[A] = "success"
+    engine.tick()
+
+    row, = results(client)
+    assert row["state"] == "staged" and row["alone"] is True
+    assert row["automatic"] == {"start_retried": 3, "resumed": 1}
+    assert row["interventions"] == {"retried": 0, "qa_retried": 0, "cancelled": 0, "merged_by_person": 0, "noted": 0}
+    assert row["minutes"]["waiting"] == 30.0
 
 
 def test_a_job_not_yet_done(client, add):

@@ -28,6 +28,26 @@
 | `released` | `main`에 있음 | 끝 |
 | `failed` / `cancelled` | 실패 / 취소 | `retry` |
 
+### 거부된 시작 다시 시도
+
+루틴 API에 닿지 못했거나 429로 답하면 세션이 시작되지 않은 것이므로 서버가 스스로 다시 시도합니다. 그동안 작업은
+`queued`이고, `detail`에 마지막 거부 이유가, `start_refused_at`에 처음 거부된 때가, `start_retry_at`에 다음 시도 때가 있습니다.
+
+- 10분마다 다시 시도합니다. 429 응답에 `Retry-After`(초 또는 HTTP 날짜)가 있으면 그때까지 기다립니다.
+- 처음 거부된 뒤 `MAO_JOB_TIMEOUT_HOURS`(기본 6시간)가 지나도 시작하지 못하면 마지막 이유로 `failed`가 됩니다.
+- 다른 거부(그 밖의 3xx/4xx)는 바로 `failed`입니다. 답이 없거나 5xx, 알 수 없는 답이면 세션이 돌 수 있으므로 다시 보내지 않고 `running`으로 둡니다.
+- 기다리는 동안 그 프로젝트의 다른 작업은 시작하지 않습니다. 기다리는 작업을 취소하면 시작하지 않습니다. 사람이 다시
+  `retry`하면 처음부터 셉니다.
+- 거부된 시도는 세션(`runs`)도 `running` 기록도 남기지 않습니다. 다시 시도할 때마다 `start_retried` 기록(이유: 직전 거부)이
+  남고, 결과표에서는 사람의 개입(`interventions`)이 아니라 `automatic.start_retried`로 셉니다.
+
+### 세션 재개 기록
+
+사용 한도로 멈춘 구현·QA 세션에 계속하라고 알리는 별도의 Claude 예약 작업은 그 사실을 `record_resume`
+(`POST /jobs/{id}/resumed`, 선택 `{"reason": "..."}`, `write` 범위)으로 남깁니다. `running`이나 `checking`인 작업만 받고,
+그 밖에는 409 `WRONG_STATE`, 없는 작업은 404입니다. 상태는 바뀌지 않고 `resumed` 기록에 이유가 남으며, 결과표의
+`automatic.resumed`로 셉니다. `automatic`은 `interventions`에 들지 않으므로 `alone`에 영향이 없습니다.
+
 ### QA 세션
 
 구현 세션은 자기가 바꾸거나 더한 함수와 모듈의 단위 테스트만 씁니다. QA 테스트는 프로젝트 저장소가 아니라 모든 프로젝트가
@@ -63,7 +83,7 @@
 
 - **검사한 커밋만 병합합니다.** 검사 뒤 새 커밋이 올라오면 GitHub이 병합을 거부합니다.
 - **`.github/`, `.gitleaksignore`, `.gitleaks.toml`을 바꾼 PR은 자동으로 병합하지 않습니다.** 검사 자체(비밀 스캔 설정 포함)를 약하게 만들 수 있기 때문입니다.
-- **같은 작업을 두 번 시작하지 않습니다.** 시작 요청의 응답을 잃어버려도 다시 보내지 않습니다.
+- **같은 작업을 두 번 시작하지 않습니다.** 시작 요청의 응답을 잃어버려도 다시 보내지 않습니다. 확실히 거부된 시작만 다시 시도합니다.
 - **GitHub의 상태가 기준입니다.** webhook은 확인을 앞당길 뿐이라 빠지거나 중복돼도 괜찮습니다.
 
 ### QA가 찾은 문제 분류
@@ -188,7 +208,7 @@ MCP에서는 `get_issue`, `get_job`의 결과에 `etag`(같은 항목의 `GET` �
 | `MAO_ROUTINE_TOKEN` | 모든 프로젝트가 함께 쓰는 루틴의 토큰. 루틴이 따로 있는 프로젝트는 `MAO_ROUTINE_TOKEN_<프로젝트>` (예: `MAO_ROUTINE_TOKEN_MAO_LAB`) |
 | `MAO_GITHUB_WEBHOOK_SECRET` | webhook 비밀값. 없으면 webhook을 끄고 주기적으로만 확인 |
 | `MAO_POLL_SECONDS` | 확인 주기(기본 120초) |
-| `MAO_JOB_TIMEOUT_HOURS` | 작업 제한 시간(기본 6시간) |
+| `MAO_JOB_TIMEOUT_HOURS` | 작업 제한 시간(기본 6시간). 거부된 시작을 다시 시도하는 기간도 같습니다 |
 | `MAO_QA_REPO` | QA 저장소(`owner/name`). 기본값 없음. 없으면 QA가 필요한 작업은 병합하지 않습니다. `MAO_GITHUB_TOKEN`에 이 저장소의 Contents·Pull requests 쓰기와 Actions 쓰기를 줍니다 |
 | `MAO_QA_TIMEOUT_HOURS` | QA 세션이 DONE 댓글을 남길 제한 시간(기본 1시간) |
 | `MAO_JOBS_DB_PATH`, `MAO_HOST`, `MAO_PORT` | 기본 `data/jobs.db`, `127.0.0.1`, `8000` |

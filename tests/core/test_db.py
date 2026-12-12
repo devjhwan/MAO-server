@@ -14,7 +14,7 @@ def test_tables(tmp_path):
     assert names == {"projects", "jobs", "runs", "events", "tokens", "grades", "notes", "issues", "qa_checks"}
 
 
-@pytest.mark.parametrize("version", [3, 4, 5, 6, 7, 8, 9, 10])
+@pytest.mark.parametrize("version", [3, 4, 5, 6, 7, 8, 9, 10, 11])
 def test_an_older_db_is_upgraded(tmp_path, version):
     path = tmp_path / "old.db"
     v4 = ", light INTEGER NOT NULL DEFAULT 0" if version >= 4 else ""
@@ -33,7 +33,7 @@ def test_an_older_db_is_upgraded(tmp_path, version):
               f"{dispatched}); INSERT INTO qa_checks (run_id, sha, ref, started_at{dispatched})"
               f" VALUES (1, 'a', 'main'{started});" if version >= 9 else "")
     issues = ("CREATE TABLE issues (id INTEGER PRIMARY KEY AUTOINCREMENT, project_ids, title, body, state, close_reason,"
-              " created_at, updated_at, closed_at);"
+              f" created_at, updated_at, closed_at{', parent_id' if version >= 11 else ''});"
               " INSERT INTO issues (project_ids, title, body, state, created_at, updated_at)"
               " VALUES ('[\"p\"]', 't', 'b', 'open', 'now', 'now');" if version >= 7 else "")
     with closing(sqlite3.connect(path)) as conn:
@@ -49,7 +49,8 @@ def test_an_older_db_is_upgraded(tmp_path, version):
             PRAGMA user_version = {version};""")
     Database(path)
     with Database(path).transaction() as conn:
-        assert tuple(conn.execute("SELECT light, revises, issue_id FROM jobs").fetchone()) == (0, None, None)
+        assert tuple(conn.execute("SELECT light, revises, issue_id, start_refused_at, start_retry_at FROM jobs")
+                     .fetchone()) == (0, None, None, None, None)
         assert [r[0] for r in conn.execute("SELECT parent_id FROM issues")] == ([None] if version >= 7 else [])
         assert tuple(conn.execute("SELECT kind, key FROM runs").fetchone()) == ("implement", None)
         assert conn.execute("SELECT input_tokens, cost_usd FROM runs").fetchone()[0] is None
@@ -57,7 +58,7 @@ def test_an_older_db_is_upgraded(tmp_path, version):
         assert [r[0] for r in conn.execute("SELECT test FROM notes")] == ([None] if version >= 8 else [])
         assert [r[0] for r in conn.execute("SELECT dispatched_at FROM qa_checks")] == (
             ["2026-01-01T00:00:00Z"] if version >= 9 else []), "a check started before is not started again"
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
 
 
 @pytest.mark.parametrize("version", [0, 2])

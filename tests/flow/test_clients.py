@@ -3,9 +3,11 @@
 import io
 import json
 import zipfile
+from datetime import datetime, timezone
 
 import httpx
 import pytest
+
 
 from board.flow.github import GitHub
 from board.flow.routines import Routines, StartRefused, StartUnknown
@@ -158,3 +160,29 @@ def test_fire_errors(answer, error):
     with pytest.raises(error) as caught:
         fire(answer)
     assert "secret" not in str(caught.value)
+
+
+@pytest.mark.parametrize("answer, retry", [
+    (_raise(httpx.ConnectError("x")), True),
+    (_raise(httpx.ConnectTimeout("x")), True),
+    (lambda r: httpx.Response(429), True),
+    (lambda r: httpx.Response(401), False),
+    (lambda r: httpx.Response(403), False),
+    (lambda r: httpx.Response(404), False),
+    (lambda r: httpx.Response(302), False),
+])
+def test_only_unreached_and_429_may_be_tried_again(answer, retry):
+    with pytest.raises(StartRefused) as caught:
+        fire(answer)
+    assert caught.value.retry is retry and caught.value.retry_at is None
+
+
+@pytest.mark.parametrize("header, at", [
+    ("120", datetime(2026, 1, 1, 0, 2, tzinfo=timezone.utc)),
+    ("Thu, 01 Jan 2026 01:30:00 GMT", datetime(2026, 1, 1, 1, 30, tzinfo=timezone.utc)),
+    ("soon", None),
+])
+def test_retry_after_in_seconds_or_as_a_date(clock, header, at):
+    with pytest.raises(StartRefused) as caught:
+        fire(lambda r: httpx.Response(429, headers={"Retry-After": header}))
+    assert caught.value.retry and caught.value.retry_at == at
