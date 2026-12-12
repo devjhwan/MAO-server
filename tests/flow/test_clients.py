@@ -180,6 +180,7 @@ def test_only_unreached_and_429_may_be_tried_again(answer, retry):
 @pytest.mark.parametrize("header, at", [
     ("120", datetime(2026, 1, 1, 0, 2, tzinfo=timezone.utc)),
     ("Thu, 01 Jan 2026 01:30:00 GMT", datetime(2026, 1, 1, 1, 30, tzinfo=timezone.utc)),
+    ("99999999999999", datetime.max.replace(tzinfo=timezone.utc)),
     ("soon", None),
 ])
 def test_retry_after_in_seconds_or_as_a_date(clock, header, at):

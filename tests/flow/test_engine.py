@@ -1,6 +1,6 @@
 """A job's way from request to release."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -268,6 +268,17 @@ def test_a_job_waiting_past_6_hours_fails_without_being_tried(add, engine, job, 
     routines.error = StartRefused("routine API answered 429: busy", retry=True, retry_at=clock.now + timedelta(hours=8))
     job_id = add()
     engine.tick()
+    clock.advance(hours=6, seconds=1)
+    engine.tick()
+    assert state(job, job_id) == ("failed", "routine API answered 429: busy") and len(routines.fired) == 1
+
+
+def test_a_retry_after_past_any_date_waits_until_the_limit(add, engine, job, routines, clock):
+    routines.error = StartRefused("routine API answered 429: busy", retry=True,
+                                  retry_at=datetime.max.replace(tzinfo=timezone.utc))
+    job_id = add()
+    engine.tick()
+    assert job(job_id)["state"] == "queued" and job(job_id)["runs"] == []
     clock.advance(hours=6, seconds=1)
     engine.tick()
     assert state(job, job_id) == ("failed", "routine API answered 429: busy") and len(routines.fired) == 1

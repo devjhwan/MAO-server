@@ -54,7 +54,10 @@ def retry_after(value: str | None) -> datetime | None:
         return None
     value = value.strip()
     if value.isdigit():
-        return clock.utcnow() + timedelta(seconds=int(value))
+        try:
+            return clock.utcnow() + timedelta(seconds=int(value))
+        except OverflowError:  # later than any date: wait as long as a start may wait
+            return datetime.max.replace(tzinfo=timezone.utc)
     try:
         at = parsedate_to_datetime(value)
     except (TypeError, ValueError):
