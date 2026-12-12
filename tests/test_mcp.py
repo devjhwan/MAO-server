@@ -142,3 +142,32 @@ def test_issue_tree(tool, rpc, lab):
     assert f"child issue {child['id']}" in tool("close_issue", issue_id=top["id"], reason="dropped")
     assert "same issue" in tool("update_issue", issue_id=top["id"], parent_id=top["id"])
     assert tool("update_issue", issue_id=child["id"], parent_id=None)["parent_id"] is None
+
+
+def test_single_item_reads_carry_the_http_etag(tool, client, lab):
+    job_id = tool("register_job", **JOB)["id"]
+    issue_id = tool("create_issue", project_ids=["lab"], title="t", body="b")["id"]
+    job, issue = tool("get_job", job_id=job_id), tool("get_issue", issue_id=issue_id)
+    assert job.pop("etag") == client.get(f"/jobs/{job_id}").headers["etag"] and "etag" not in client.get(f"/jobs/{job_id}").json()
+    assert issue.pop("etag") == client.get(f"/issues/{issue_id}").headers["etag"]
+
+
+def test_update_tools_take_if_match(tool, rpc, lab):
+    job_id = tool("register_job", **JOB)["id"]
+    issue_id = tool("create_issue", project_ids=["lab"], title="t", body="b")["id"]
+    tools = {t["name"]: t for t in rpc("tools/list")["result"]["tools"]}
+    for name in ("amend_job", "update_issue"):
+        assert "if_match" in tools[name]["inputSchema"]["properties"]
+        assert "if_match" not in tools[name]["inputSchema"].get("required", [])
+
+    stale = tool("get_issue", issue_id=issue_id)["etag"]
+    assert tool("update_issue", issue_id=issue_id, body="b\nmine", if_match=stale)["body"] == "b\nmine"
+    refused = tool("update_issue", issue_id=issue_id, body="b\ntheirs", if_match=stale)
+    assert "does not match" in refused and tool("get_issue", issue_id=issue_id)["body"] == "b\nmine"
+    assert tool("update_issue", issue_id=issue_id, title="no check")["title"] == "no check"
+
+    stale = tool("get_job", job_id=job_id)["etag"]
+    assert tool("amend_job", job_id=job_id, request="mine", if_match=stale)["request"] == "mine"
+    assert "does not match" in tool("amend_job", job_id=job_id, request="theirs", if_match=stale)
+    assert tool("get_job", job_id=job_id)["request"] == "mine"
+    assert tool("amend_job", job_id=job_id, request="no check")["request"] == "no check"
