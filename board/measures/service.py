@@ -6,6 +6,7 @@ from datetime import datetime
 
 from board.auth import context
 from board.core.clock import now
+from board.core.db import row_by_id
 from board.core.errors import ApiError
 from board.core.events import record
 from board.jobs import service as jobs
@@ -23,7 +24,7 @@ def _actor() -> str | None:
 
 
 def _run(conn: sqlite3.Connection, run_id: int) -> sqlite3.Row:
-    row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+    row = row_by_id(conn, "runs", run_id)
     if row is None:
         raise ApiError(404, "RUN_NOT_FOUND", f"run {run_id} not found")
     return row

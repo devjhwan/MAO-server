@@ -163,6 +163,13 @@ ALTER TABLE projects ADD COLUMN qa INTEGER NOT NULL DEFAULT 1;
 }
 
 
+def row_by_id(conn: sqlite3.Connection, table: str, row_id: int) -> sqlite3.Row | None:
+    """The row of `table` with this id, or None. An id SQLite cannot store (64 bits) is one that does not exist."""
+    if not -2**63 <= row_id < 2**63:
+        return None
+    return conn.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,)).fetchone()
+
+
 class Database:
     """Embedded SQLite file. One connection per transaction."""
 

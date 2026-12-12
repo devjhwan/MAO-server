@@ -14,6 +14,7 @@ import json
 import sqlite3
 
 from board.core.clock import now
+from board.core.db import row_by_id
 from board.core.errors import ApiError
 from board.core.pages import page
 from board.core.events import record
@@ -34,7 +35,7 @@ def _job(row: sqlite3.Row) -> dict:
 
 
 def get_job(conn: sqlite3.Connection, job_id: int) -> dict:
-    row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    row = row_by_id(conn, "jobs", job_id)
     if row is None:
         raise ApiError(404, "JOB_NOT_FOUND", f"job {job_id} not found")
     return _job(row)

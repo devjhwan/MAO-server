@@ -7,6 +7,7 @@ import json
 import sqlite3
 
 from board.core.clock import now
+from board.core.db import row_by_id
 from board.core.errors import ApiError
 from board.core.pages import page
 from board.issues.models import IssueClose, IssueCreate, IssuePatch, IssueQuery
@@ -18,7 +19,7 @@ def _issue(row: sqlite3.Row) -> dict:
 
 
 def get_issue(conn: sqlite3.Connection, issue_id: int) -> dict:
-    row = conn.execute("SELECT * FROM issues WHERE id = ?", (issue_id,)).fetchone()
+    row = row_by_id(conn, "issues", issue_id)
     if row is None:
         raise ApiError(404, "ISSUE_NOT_FOUND", f"issue {issue_id} not found")
     return _issue(row)
