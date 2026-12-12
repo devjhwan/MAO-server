@@ -4,6 +4,7 @@
            CI, then a QA session checks it)
            -> staged (merged to staging) -> released (merged to main)
     failed / cancelled -> queued again with retry
+    checking, stopped by a qa.yml check that ended in an error -> qa.yml again with retry_qa_check
 
 Until a job is on staging its request and criteria can be amended; sessions started afterwards get the new text.
 
@@ -26,6 +27,7 @@ ACTIVE = ("running", "checking")
 ON_STAGING = ("staged", "released")
 AMENDABLE = ("queued", *ACTIVE, "failed")
 PERSON_MERGED = "merged by someone other than the server"
+NEEDS_PERSON = "needs a person to merge"  # the detail of a checking job the server leaves to a person
 MAX_SUMMARY = 4000  # of the original pull request body, in a revision's request
 
 
@@ -166,6 +168,32 @@ def cancel_job(conn: sqlite3.Connection, job_id: int, reason: str | None = None)
 
 def retry_job(conn: sqlite3.Connection, job_id: int, reason: str | None = None) -> dict:
     return _move(conn, job_id, ("failed", "cancelled"), "queued", reason)
+
+
+def retry_qa_check(conn: sqlite3.Connection, job_id: int, reason: str | None = None) -> dict:
+    """Run qa.yml again on the head of the PR after its check ended in an error, once a person fixed the cause.
+    The errored check stays; a new one of the same QA session, commit and ref is started by the engine."""
+    job = get_job(conn, job_id)
+    check = _latest_check(conn, job)
+    if check is None or check["error"] is None or check["result"] is not None:
+        raise ApiError(409, "WRONG_STATE", f"job {job_id} is not stopped by a qa.yml check that ended in an error")
+    if (job["state"], job["detail"]) != ("checking", f"{NEEDS_PERSON}: {check['error']}"):
+        raise ApiError(409, "WRONG_STATE", f"job {job_id} is {job['state']}: {job['detail']}")
+    conn.execute("INSERT INTO qa_checks (run_id, sha, ref, started_at) VALUES (?, ?, ?, ?)",
+                 (check["run_id"], check["sha"], check["ref"], now()))
+    record(conn, "qa_retried", job["project_id"], job_id, reason or "")
+    return get_job(conn, job_id)
+
+
+def _latest_check(conn: sqlite3.Connection, job: dict) -> sqlite3.Row | None:
+    """The latest qa.yml check of the job's current QA session on the head of its PR."""
+    run = conn.execute("SELECT id, head_sha FROM runs WHERE job_id = ? AND kind = 'implement' ORDER BY id DESC LIMIT 1",
+                       (job["id"],)).fetchone()
+    if run is None:
+        return None
+    return conn.execute(
+        "SELECT * FROM qa_checks WHERE sha = ? AND run_id = (SELECT MAX(id) FROM runs WHERE job_id = ? AND kind = 'qa'"
+        " AND id > ?) ORDER BY id DESC LIMIT 1", (run["head_sha"], job["id"], run["id"])).fetchone()
 
 
 def set_issue(conn: sqlite3.Connection, job_id: int, issue_id: int | None) -> dict:

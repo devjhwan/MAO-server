@@ -190,7 +190,7 @@ def test_interventions_are_counted(client, add, engine, github, job):
 
     row, = results(client)
     assert row["state"] == "staged" and row["alone"] is False
-    assert row["interventions"] == {"retried": 1, "cancelled": 1, "merged_by_person": 1, "noted": 1}
+    assert row["interventions"] == {"retried": 1, "qa_retried": 0, "cancelled": 1, "merged_by_person": 1, "noted": 1}
     assert [e["detail"] for e in job(job_id)["events"] if e["type"] == "cancelled"] == ["wrong project"]
     assert row["usage"]["implement"] == {k: 0 for k in USAGE} | {"sessions": 1, "unmeasured": 1}
 
