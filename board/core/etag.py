@@ -1,4 +1,7 @@
-"""Strong ETags made by hashing the response body; `If-None-Match` on GET and `If-Match` on PATCH."""
+"""Strong ETags made by hashing the response body; `If-None-Match` on GET and `If-Match` on PATCH.
+
+Both headers are compared ignoring a `W/` prefix on the client's tags: proxies such as Cloudflare hand clients
+`W/"<hash>"` for the strong tag sent here, and since the tag hashes the whole body, a weak match is an exact one."""
 
 import hashlib
 
@@ -19,18 +22,19 @@ def of(content) -> str:
 
 
 def _tags(header: str) -> list[str]:
-    return [tag.strip() for tag in header.split(",") if tag.strip()]
+    """The tags of a header, each without a `W/` prefix."""
+    return [tag.strip().removeprefix("W/") for tag in header.split(",") if tag.strip()]
 
 
 def none_match(header: str | None, etag: str) -> bool:
-    """False when `If-None-Match` names `etag` (weak comparison) or is `*`."""
+    """False when `If-None-Match` names `etag` or is `*`."""
     if header is None:
         return True
-    return not any(tag == "*" or tag.removeprefix("W/") == etag for tag in _tags(header))
+    return not any(tag in ("*", etag) for tag in _tags(header))
 
 
 def check_match(if_match: str | None, content) -> None:
-    """Refuse (412) unless `If-Match` is absent, `*`, or names the current ETag of `content` (strong comparison)."""
+    """Refuse (412) unless `If-Match` is absent, `*`, or names the current ETag of `content`."""
     if if_match is None:
         return
     current = of(content)
