@@ -1,12 +1,17 @@
-"""A QA session checks a result before it reaches staging."""
+"""A QA session writes tests to the QA repository; qa.yml runs them before a result reaches staging."""
 
 import re
 
+import httpx
 import pytest
 
+from board.core import config
 from board.flow.routines import StartRefused, StartUnknown
 
 A, B, C = "a" * 40, "b" * 40, "c" * 40
+WAITING = ("checking", "a QA session is checking it")
+RUNNING = ("checking", "the QA tests are running")
+FAILED = ("checking", "the QA tests failed: waiting for a fix")
 
 
 @pytest.fixture
@@ -24,14 +29,18 @@ def qa(add, engine, github, routines, job):
 
         @property
         def key(self):
-            return re.findall(r"MAO-QA (\w+) HELD", routines.fired[-1][2])[0]
+            return re.findall(r"MAO-QA (\w+) DONE", routines.fired[-1][2])[0]
 
-        def say(self, verdict, sha, key=None):
-            github.said.append(f"MAO-QA {key or self.key} {verdict} {sha}\n\nWhat I tried")
+        def done(self, sha, key=None):
+            github.said.append(f"MAO-QA {key or self.key} DONE {sha}\n\nWhat I tried")
             engine.tick()
 
         def push(self, sha):
             self.pr["head"]["sha"] = sha
+            engine.tick()
+
+        def finish(self, sha, passed=True, **result):
+            github.finish(sha, passed, **result)
             engine.tick()
 
         @property
@@ -41,86 +50,112 @@ def qa(add, engine, github, routines, job):
     return QA()
 
 
-WAITING = ("checking", "a QA session is checking it")
-
-
-def test_not_merged_before_the_verdict(qa, engine, github, routines, job):
+def test_not_merged_before_the_session_is_done(qa, engine, github, routines, job):
     engine.tick()
-    assert qa.state == WAITING and not github.calls
+    assert qa.state == WAITING and not github.calls and not github.dispatched
     assert len(routines.fired) == 2, "one session to implement, one for QA"
     text = routines.fired[1][2]
     assert "Please add it" in text and "it works" in text and A in text and "#1" in text
     assert qa.key not in str(job(qa.id)), "the key stays secret"
 
 
-def test_merged_when_it_held(qa, github, job):
-    qa.say("HELD", A)
+def test_the_session_is_told_how_to_work(qa, routines):
+    text = routines.fired[1][2]
+    assert "`me/qa`" in text and "access `push`" in text and "`qa/job-1`" in text and "`projects/lab/`" in text
+    assert "regression" in text and "integration" in text and "security" in text and "README" in text
+    assert "push nothing to `me/lab`" in text and "Run only the tests you wrote" in text
+    assert f"MAO-QA {qa.key} DONE {A}" in text
+
+
+def test_the_implement_session_is_told_where_qa_tests_live(qa, routines):
+    text = routines.fired[0][2]
+    assert "`me/qa`" in text and "`qa/job-1`" in text and "Never change the QA repository" in text
+    assert "push failing tests to your branch" not in text
+
+
+def test_done_starts_qa_yml_on_main_without_a_qa_branch(qa, github, job):
+    qa.done(A)
+    assert github.dispatched == [("me/qa", "qa.yml", "main", {"project": "lab", "sha": A})]
+    assert qa.state == RUNNING and not github.calls
+    assert "What I tried" in job(qa.id)["runs"][-1]["summary"]
+
+
+def test_done_starts_qa_yml_on_the_qa_branch(qa, github):
+    github.branches.add(("me/qa", "qa/job-1"))
+    qa.done(A)
+    assert github.dispatched[0][2] == "qa/job-1"
+
+
+def test_passed_merges_and_is_commented(qa, github):
+    qa.done(A)
+    qa.finish(A)
     assert qa.state[0] == "staged" and github.calls == [("merge", 1, A)]
-    assert [(r["kind"], "What I tried" in r["summary"]) for r in job(qa.id)["runs"]] == [("implement", False), ("qa", True)]
+    (repo, number, body), = github.commented
+    assert (repo, number) == ("me/lab", 1) and "QA passed" in body and "https://github.com/run/1" in body
+
+
+def test_failed_waits_for_a_fix_and_runs_the_same_tests_again(qa, github, routines):
+    github.branches.add(("me/qa", "qa/job-1"))
+    qa.done(A)
+    qa.finish(A, passed=False)
+    assert qa.state == FAILED and not github.calls
+    body = github.commented[-1][2]
+    assert "QA failed" in body and "https://github.com/run/1" in body and "`test_divide`: 1/0" in body
+
+    github.checks[B] = "pending"
+    qa.push(B)
+    assert qa.state == ("checking", "test: pending") and len(github.dispatched) == 1, "checks first"
+    github.checks[B] = "success"
+    qa.push(B)
+    assert github.dispatched[-1] == ("me/qa", "qa.yml", "qa/job-1", {"project": "lab", "sha": B})
+    qa.finish(B, passed=False)
+    assert qa.state == FAILED
+
+    github.branches.clear()  # the same ref, even if it is gone meanwhile
+    qa.push(C)
+    assert github.dispatched[-1][2] == "qa/job-1"
+    qa.finish(C)
+    assert qa.state[0] == "staged" and github.calls == [("merge", 1, C)]
+    assert len(routines.fired) == 2, "no new QA session for fixes"
+    assert len(github.commented) == 3
+
+
+def test_a_setup_error_is_commented(qa, github):
+    qa.done(A)
+    qa.finish(A, passed=False, failures=[], setup_error="port 8000 in use")
+    assert "port 8000 in use" in github.commented[-1][2] and qa.state == FAILED
 
 
 @pytest.mark.parametrize("comment", [
-    f"MAO-QA wrong HELD {A}", "MAO-QA KEY HELD", f"Looks fine. MAO-QA KEY HELD {A}", f"MAO-QA KEY held {A}",
+    f"MAO-QA wrong DONE {A}", "MAO-QA KEY DONE", f"Looks fine. MAO-QA KEY DONE {A}", f"MAO-QA KEY done {A}",
+    f"MAO-QA KEY HELD {A}",
 ])
 def test_other_comments_do_not_count(qa, engine, github, comment):
     github.said.append(comment.replace("KEY", qa.key))
     engine.tick()
-    assert qa.state == WAITING and not github.calls
-
-
-def test_broken_is_merged_once_its_tests_pass(qa, github, routines):
-    github.checks[B] = "failure"
-    github.diffs = {(A, B): ("ahead", [("added", "test_zero.py")]), (B, C): ("ahead", [("modified", "calc.py")])}
-    qa.push(B)
-    qa.say("BROKEN", B)
-    assert qa.state == ("checking", "test: failure") and not github.calls
-    qa.push(C)
-    assert qa.state[0] == "staged" and github.calls == [("merge", 1, C)] and len(routines.fired) == 2
-
-
-@pytest.mark.parametrize("diffs, why", [
-    ({(A, B): ("ahead", [("modified", "calc.py")])}, "changed existing files"),
-    ({(A, B): ("ahead", [("added", "t.py")]), (B, C): ("ahead", [("modified", "t.py")])}, "were changed: t.py"),
-    ({(A, B): ("ahead", [("added", "t.py")]), (B, C): ("ahead", [("removed", "t.py")])}, "were changed: t.py"),
-    ({(A, B): ("ahead", [("added", "t.py")]), (B, C): ("diverged", [])}, "missing from the branch"),
-    ({}, "added no tests"),
-    ({(A, B): ("diverged", [])}, "missing from the branch"),
-])
-def test_tampering_needs_a_person(qa, github, clock, engine, diffs, why):
-    github.diffs = diffs
-    qa.push(C)
-    qa.say("BROKEN", B)
-    assert qa.state[0] == "checking" and "needs a person" in qa.state[1] and why in qa.state[1]
-    assert not github.calls
-
-
-def test_renaming_the_tests_away_needs_a_person(qa, github):
-    github.compare = lambda repo, base, head: {"status": "ahead", "files": [
-        {"status": "added", "filename": "t.py"} if base == A else
-        {"status": "renamed", "filename": "x.txt", "previous_filename": "t.py"}]}
-    qa.push(C)
-    qa.say("BROKEN", B)
-    assert "were changed: t.py" in qa.state[1] and not github.calls
+    assert qa.state == WAITING and not github.dispatched
 
 
 def test_what_changed_after_the_qa_is_checked_again(qa, github, routines):
     qa.push(B)
-    qa.say("HELD", A)
-    assert qa.state == WAITING and len(routines.fired) == 3 and not github.calls
-    qa.say("HELD", B)
+    qa.done(A)
+    assert qa.state == WAITING and len(routines.fired) == 3 and not github.dispatched
+    qa.done(B)
+    qa.finish(B)
     assert github.calls == [("merge", 1, B)]
+
+
+def test_a_change_while_qa_yml_runs_is_checked_again(qa, github, routines):
+    qa.done(A)
+    qa.push(B)
+    assert qa.state == WAITING and len(routines.fired) == 3
 
 
 def test_qa_does_not_go_on_forever(qa, github, routines):
     for old, new in ((A, B), (B, C), (C, A)):
         qa.push(new)
-        qa.say("HELD", old)
+        qa.done(old)
     assert "kept changing" in qa.state[1] and len(routines.fired) == 4 and not github.calls
-
-
-def test_a_verdict_on_another_commit_does_not_count(qa, github):
-    qa.say("HELD", B)
-    assert qa.state[0] == "checking" and not github.calls
 
 
 def test_silence_needs_a_person(add, engine, github, job, clock):
@@ -134,7 +169,52 @@ def test_silence_needs_a_person(add, engine, github, job, clock):
     assert job(job_id)["detail"] == WAITING[1]
     clock.advance(hours=9)
     engine.tick()
-    assert job(job_id)["state"] == "checking" and "gave no verdict" in job(job_id)["detail"] and not github.calls
+    assert job(job_id)["state"] == "checking" and "did not say it was done" in job(job_id)["detail"]
+    assert "needs a person" in job(job_id)["detail"] and not github.calls
+
+
+def _refuse(*args):
+    raise httpx.HTTPStatusError("no", request=httpx.Request("POST", "http://x"), response=httpx.Response(422))
+
+
+@pytest.mark.parametrize("trouble, why", [
+    (lambda gh: setattr(gh, "dispatch", _refuse), "could not start qa.yml"),
+    (lambda gh: setattr(gh, "read_artifact", lambda *a: None), "no qa-result artifact"),
+    (lambda gh: setattr(gh, "read_artifact", lambda *a: {"project": "lab", "sha": B, "passed": True}), "not about"),
+    (lambda gh: setattr(gh, "read_artifact", lambda *a: {"project": "lab", "sha": A, "passed": "yes"}),
+     "does not say whether it passed"),
+])
+def test_trouble_with_qa_yml_needs_a_person(qa, engine, github, trouble, why):
+    trouble(github)
+    qa.done(A)
+    if github.dispatched:
+        qa.finish(A)
+    assert qa.state[0] == "checking" and "needs a person" in qa.state[1] and why in qa.state[1]
+    engine.tick()
+    assert len(github.dispatched) <= 1 and not github.calls and not github.commented
+
+
+def test_a_run_that_never_shows_up_needs_a_person(qa, engine, github, clock):
+    github.find_run = lambda *a: None
+    qa.done(A)
+    clock.advance(minutes=5)
+    engine.tick()
+    assert qa.state == RUNNING
+    clock.advance(minutes=6)
+    engine.tick()
+    assert "needs a person" in qa.state[1] and "no qa.yml run named QA lab " + A in qa.state[1]
+
+
+def test_without_a_qa_repository_it_stops_at_qa(add, engine, github, job, routines, clock, monkeypatch):
+    monkeypatch.setattr(config, "QA_REPO", None)
+    job_id = add(light=False)
+    engine.tick()
+    pr = github.open("claude/job-1-1")
+    github.checks[pr["head"]["sha"]] = "success"
+    clock.advance(hours=24)
+    engine.tick()
+    assert job(job_id)["state"] == "checking" and "MAO_QA_REPO is not set" in job(job_id)["detail"]
+    assert len(routines.fired) == 1 and not github.calls
 
 
 @pytest.mark.parametrize("error, sessions, detail", [
@@ -153,12 +233,13 @@ def test_start_trouble(add, engine, github, job, routines, error, sessions, deta
 
 
 def test_retry_gets_a_fresh_qa(qa, engine, github, client, routines):
+    qa.done(A)
+    qa.finish(A, passed=False)
     qa.pr["state"] = "closed"
     engine.tick()
     client.post(f"/jobs/{qa.id}/retry")
     engine.tick()
     branch = re.findall(r"claude/job-1-\d+", routines.fired[-1][2])[0]
-    github.said.append(f"MAO-QA {re.findall(r'MAO-QA (.+?) HELD', routines.fired[1][2])[0]} BROKEN {B}")
     github.open(branch, sha=B)
     engine.tick()
     assert qa.state == WAITING and len(routines.fired) == 4 and not github.calls
@@ -171,6 +252,25 @@ def test_small_edits_skip_qa(add, engine, github, job, routines):
     github.checks[pr["head"]["sha"]] = "success"
     engine.tick()
     assert job(job_id)["state"] == "staged" and len(routines.fired) == 1
+    assert "QA repository" not in routines.fired[0][2]
+
+
+def test_projects_without_qa_skip_it(client, add, engine, github, job, routines):
+    assert client.patch("/projects/lab", json={"qa": False}).json()["qa"] is False
+    job_id = add(light=False)
+    engine.tick()
+    pr = github.open("claude/job-1-1")
+    github.checks[pr["head"]["sha"]] = "success"
+    engine.tick()
+    assert job(job_id)["state"] == "staged" and len(routines.fired) == 1 and not github.dispatched
+    assert "QA repository" not in routines.fired[0][2]
+
+
+def test_projects_get_qa_unless_said_otherwise(client, lab):
+    assert lab["qa"] is True and client.get("/projects").json()[0]["qa"] is True
+    body = {"id": "qa", "name": "QA", "repo": "me/qa", "routine_id": "trig_1", "qa": False}
+    assert client.post("/projects", json=body).json()["qa"] is False
+    assert client.patch("/projects/lab", json={"qa": None}).status_code == 400
 
 
 def test_jobs_get_qa_unless_said_otherwise(client, lab):
@@ -178,49 +278,63 @@ def test_jobs_get_qa_unless_said_otherwise(client, lab):
     assert client.post("/jobs", json=body).json()["light"] is False
 
 
-def test_held_with_tests_is_merged_at_the_tests_commit(qa, github, routines, job):
-    github.diffs = {(A, B): ("ahead", [("added", "test_regression.py")])}
-    qa.push(B)
-    qa.say("HELD", B)
-    assert qa.state[0] == "staged" and github.calls == [("merge", 1, B)] and len(routines.fired) == 2
-    assert job(qa.id)["runs"][-1]["kind"] == "qa"
+# --- the QA tests of a staged job reach the QA repository's main
 
 
-def test_held_with_tests_waits_for_the_checks_on_them(qa, github):
-    github.diffs = {(A, B): ("ahead", [("added", "test_regression.py")])}
-    github.checks[B] = "pending"
-    qa.push(B)
-    qa.say("HELD", B)
-    assert qa.state == ("checking", "test: pending") and not github.calls
-    github.checks[B] = "success"
-    qa.push(B)
-    assert github.calls == [("merge", 1, B)]
+@pytest.fixture
+def staged(qa, github):
+    """The job is on staging; its QA session pushed qa/job-1."""
+    github.branches.add(("me/qa", "qa/job-1"))
+    qa.done(A)
+    qa.finish(A)
+    assert qa.state[0] == "staged"
+    return qa
 
 
-@pytest.mark.parametrize("diffs, why", [
-    ({(A, B): ("ahead", [("added", "t.py"), ("modified", "calc.py")])}, "changed existing files"),
-    ({}, "added no tests"),
-    ({(A, B): ("diverged", [])}, "missing from the branch"),
+def _events(job, job_id):
+    return [(e["type"], e["detail"]) for e in job(job_id)["events"] if e["type"].startswith("qa_")]
+
+
+def test_qa_tests_are_merged_once_their_check_passes(staged, engine, github, job):
+    qa_pr = github.find_pr("me/qa", "qa/job-1", "main")
+    assert qa_pr["state"] == "open" and "job 1" in qa_pr["title"]
+    assert _events(job, staged.id) == [("qa_pr_opened", qa_pr["html_url"])]
+    assert github.calls == [("merge", 1, A)], "waits for the test check"
+    github.checks[qa_pr["head"]["sha"]] = "success"
+    engine.tick()
+    assert github.calls[1:] == [("merge", qa_pr["number"], qa_pr["head"]["sha"]), ("delete", "me/qa", "qa/job-1")]
+    assert _events(job, staged.id)[-1] == ("qa_merged", qa_pr["html_url"])
+    engine.tick()
+    assert len(github.calls) == 3 and len(github.prs) == 3, "done once"
+    assert staged.state[0] == "staged"
+
+
+@pytest.mark.parametrize("trouble, why", [
+    (lambda gh, pr: gh.checks.update({pr["head"]["sha"]: "failure"}), "test check"),
+    (lambda gh, pr: pr.update(mergeable=False), "conflicts"),
+    (lambda gh, pr: (gh.checks.update({pr["head"]["sha"]: "success"}), setattr(gh, "refuse_merge", True)),
+     "refused to merge"),
 ])
-def test_held_with_tests_that_touch_more_needs_a_person(qa, github, diffs, why):
-    github.diffs = diffs
-    qa.push(B)
-    qa.say("HELD", B)
-    assert qa.state[0] == "checking" and "needs a person" in qa.state[1] and why in qa.state[1]
-    assert not github.calls
+def test_trouble_landing_qa_tests_is_left_for_a_person(staged, engine, github, job, trouble, why):
+    qa_pr = github.find_pr("me/qa", "qa/job-1", "main")
+    trouble(github, qa_pr)
+    engine.tick()
+    kind, detail = _events(job, staged.id)[-1]
+    assert kind == "qa_needs_person" and why in detail and qa_pr["state"] == "open"
+    assert ("delete", "me/qa", "qa/job-1") not in github.calls
+    engine.tick()
+    assert len(_events(job, staged.id)) == 2, "recorded once"
 
 
-def test_held_with_tests_is_checked_again_when_the_head_moved_on(qa, github, routines):
-    github.diffs = {(A, B): ("ahead", [("added", "test_regression.py")])}
-    qa.push(C)
-    qa.say("HELD", B)
-    assert qa.state == WAITING and len(routines.fired) == 3 and not github.calls
-    qa.say("HELD", C)
-    assert github.calls == [("merge", 1, C)]
+def test_no_qa_branch_is_recorded(qa, engine, github, job):
+    qa.done(A)
+    qa.finish(A)
+    assert _events(job, qa.id) == [("qa_no_branch", "no branch qa/job-1 in me/qa")]
+    assert len(github.prs) == 2
 
 
-def test_the_session_is_told_how_to_work(qa, routines):
-    text = routines.fired[1][2]
-    assert "full test suite" in text and "regression" in text and "integration" in text and "security" in text
-    assert f"MAO-QA {qa.key} HELD <commit id>" in text and f"MAO-QA {qa.key} HELD {A}" in text
-    assert "unit tests only" in routines.fired[0][2] and "QA session" in routines.fired[0][2]
+def test_a_cancelled_job_leaves_its_qa_branch_alone(qa, client, engine, github):
+    github.branches.add(("me/qa", "qa/job-1"))
+    client.post(f"/jobs/{qa.id}/cancel")
+    engine.tick()
+    assert len(github.prs) == 1 and ("me/qa", "qa/job-1") in github.branches

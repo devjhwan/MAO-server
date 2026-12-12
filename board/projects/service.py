@@ -10,7 +10,7 @@ from board.projects.models import ProjectCreate, ProjectPatch
 
 
 def _project(row: sqlite3.Row) -> dict:
-    return {**dict(row), "checks": json.loads(row["checks"])}
+    return {**dict(row), "checks": json.loads(row["checks"]), "qa": bool(row["qa"])}
 
 
 def get_project(conn: sqlite3.Connection, project_id: str) -> dict:
@@ -29,10 +29,10 @@ def create_project(conn: sqlite3.Connection, body: ProjectCreate) -> dict:
         raise ApiError(400, "SAME_BRANCH", "staging_branch and main_branch must differ")
     try:
         conn.execute(
-            "INSERT INTO projects (id, name, repo, routine_id, staging_branch, main_branch, checks, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO projects (id, name, repo, routine_id, staging_branch, main_branch, checks, qa, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (body.id, body.name, body.repo, body.routine_id, body.staging_branch, body.main_branch,
-             json.dumps(body.checks), now()),
+             json.dumps(body.checks), body.qa, now()),
         )
     except sqlite3.IntegrityError:
         raise ApiError(409, "PROJECT_EXISTS", "a project with this id or repo already exists") from None

@@ -11,22 +11,24 @@ USAGE = {"input_tokens": 10, "output_tokens": 2000, "cache_write_tokens": 300, "
 
 @pytest.fixture
 def broken_then_fixed(add, engine, github, routines, clock):
-    """A job that a QA session checked at A, found BROKEN with tests B, fixed at C and merged. Returns its id."""
+    """A job whose QA tests failed on A, fixed at C and merged. Returns its id."""
     job_id = add(light=False)
     clock.advance(minutes=4)
     engine.tick()
     clock.advance(minutes=10)
     pr = github.open("claude/job-1-1", sha=A)
-    github.checks.update({A: "success", B: "failure", C: "success"})
-    github.diffs = {(A, B): ("ahead", [("added", "test_zero.py")]), (B, C): ("ahead", [("modified", "calc.py")])}
+    github.checks.update({A: "success", C: "success"})
     engine.tick()
-    key = re.findall(r"MAO-QA (\w+) HELD", routines.fired[-1][2])[0]
+    key = re.findall(r"MAO-QA (\w+) DONE", routines.fired[-1][2])[0]
     clock.advance(minutes=20)
-    pr["head"]["sha"] = B
-    github.said.append(f"MAO-QA {key} BROKEN {B}\n\nDividing by zero returns 0")
+    github.said.append(f"MAO-QA {key} DONE {A}\n\nDividing by zero returns 0")
+    engine.tick()
+    github.finish(A, passed=False)
     engine.tick()
     clock.advance(minutes=6)
     pr["head"]["sha"] = C
+    engine.tick()
+    github.finish(C)
     engine.tick()
     return job_id
 
@@ -51,7 +53,7 @@ def test_a_measured_job(client, broken_then_fixed, job):
     assert row["state"] == "staged" and row["alone"] is True
     assert row["minutes"] == {"waiting": 4.0, "working": 36.0, "attacking": 26.0, "total": 40.0}
     assert row["commits"] == {"before": A, "final": C}
-    assert row["attacks"] == [{"run_id": qa, "verdict": "BROKEN", "class": "real"}]
+    assert row["attacks"] == [{"run_id": qa, "verdict": None, "class": "real"}]
     assert row["usage"]["implement"] == {**USAGE, "sessions": 1, "unmeasured": 0}
     assert row["usage"]["qa"]["cost_usd"] == 0.05 and row["usage"]["break"]["sessions"] == 0
     assert {k: (g["passed"], g["rate"]) for k, g in row["grades"].items()} == {"before": (7, 0.7), "final": (9, 0.9)}
