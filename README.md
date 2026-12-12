@@ -60,6 +60,32 @@
 - **같은 작업을 두 번 시작하지 않습니다.** 시작 요청의 응답을 잃어버려도 다시 보내지 않습니다.
 - **GitHub의 상태가 기준입니다.** webhook은 확인을 앞당길 뿐이라 빠지거나 중복돼도 괜찮습니다.
 
+### QA가 찾은 문제 분류
+
+QA 세션의 첫 `qa.yml` 검사(QA 세션이 본 커밋)에서 실패한 테스트 하나가 문제 하나입니다. 결과 없이 오류로 끝난 검사는
+건너뛰므로, 결과가 있는 첫 검사가 기준입니다. 구현 세션이 고치는 동안의 재검사에서 실패한 테스트는 세지 않습니다. 실패한 테스트마다 판정 기록(`add_note`, `POST /jobs/{id}/notes`)을 남깁니다.
+
+```
+{"kind": "verdict", "label": "real", "text": "0으로 나누면 오류여야 함", "run_id": 31, "test": "tests/test_calc.py::test_divide"}
+```
+
+- `label`: `real`(실제 버그를 잡음), `minor`(버그지만 사소함), `wrong`(테스트가 틀림)
+- `test`: `qa-result.json`의 `failures[].test` 그대로. 그 QA 세션의 첫 검사에서 실패한 테스트여야 합니다.
+- 같은 테스트를 다시 기록하면 결과에는 마지막 기록이 쓰이고, 앞의 기록은 이력으로 남습니다.
+- 거부(400): QA 세션에 `test` 없이(`TEST_NEEDED`), 첫 검사에서 실패하지 않은 테스트(결과가 아직 없을 때도,
+  `TEST_NOT_FAILED`), `break` 세션에 `test`(`TEST_ON_BREAK`), 판정이 아닌 기록에 `test`(`NO_TEST`).
+
+결과표(`job_results`, `GET /projects/{id}/results`)의 `attacks`에서 QA 세션은 이렇게 보입니다. `verdict`는 첫 검사가
+통과하면 `HELD`, 실패하면 `BROKEN`, 결과가 있는 검사가 없으면 `null`입니다. 줄인 버그 수는 `counts.real`입니다.
+
+```
+{"run_id": 31, "verdict": "BROKEN", "found": [{"test": "...", "class": "real"}, {"test": "...", "class": null}],
+ "counts": {"real": 1, "minor": 0, "wrong": 0, "unclassified": 1}}
+```
+
+QA 세션이 이렇게 불리기 전의 `break` 세션은 그대로 `test` 없이 세션 전체를 분류하고, 결과도 `{"run_id", "verdict", "class"}`
+(요약의 판정과 첫 기록)입니다.
+
 ### 수정 요청
 
 `staging`에 있는 결과가 의도와 다르면 새 작업을 처음부터 쓰지 않고 수정을 요청합니다(`request_revision`,

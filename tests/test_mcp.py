@@ -40,6 +40,8 @@ def test_tools_are_described(rpc):
     assert set(tools["register_job"]["inputSchema"]["required"]) == {"project_id", "title", "request", "criteria"}
     assert set(tools["request_revision"]["inputSchema"]["required"]) == {"job_id", "change", "criteria"}
     assert "issue_id" in tools["register_job"]["inputSchema"]["properties"]
+    assert "failures[].test" in tools["add_note"]["inputSchema"]["properties"]["test"]["description"]
+    assert "first qa.yml check" in tools["add_note"]["description"]
     assert set(tools["amend_job"]["inputSchema"]["required"]) == {"job_id"}
     assert "keeps the old text" in tools["amend_job"]["description"] and "send_message" in tools["amend_job"]["description"]
     assert set(tools["set_job_issue"]["inputSchema"]["required"]) == {"job_id", "issue_id"}
@@ -85,6 +87,8 @@ def test_measure(tool, lab):
     row, = tool("job_results", project_id="lab")
     assert row["interventions"]["cancelled"] == 1 and row["notes"][0]["label"] == "reviewed"
     assert "is labelled one of" in tool("add_note", job_id=job_id, kind="verdict", label="nope", text="x")
+    assert "only a verdict note names a test" in tool("add_note", job_id=job_id, kind="bug", label="person", text="x",
+                                                      test="t")
 
 
 def test_mistakes_are_explained(tool, rpc, lab):

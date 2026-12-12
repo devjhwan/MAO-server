@@ -6,12 +6,13 @@ from board.core.models import Line, Strict, Text
 
 Sha = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
 Count = Annotated[int, Field(ge=0)]
+TestName = Annotated[str, StringConstraints(min_length=1)]  # exact, any length: it must be a failure already stored
 
 # kind -> the labels a note of that kind may have
 LABELS = {
     "intervention": ("direct_fix", "other"),  # cancel, retry and merges by a person are recorded by the server
     "bug": ("hidden_test", "person"),          # found after staging: by a hidden test, or by the user
-    "verdict": ("real", "minor", "wrong"),     # what a BROKEN verdict turned out to be
+    "verdict": ("real", "minor", "wrong"),     # what a failed QA test (or a BROKEN break verdict) turned out to be
     "hidden_tests": ("reviewed", "not_reviewed", "invalid"),
 }
 
@@ -19,11 +20,16 @@ LABELS = {
 class NoteCreate(Strict):
     kind: Literal["intervention", "bug", "verdict", "hidden_tests"]
     label: Annotated[str, Field(description=(
-        "intervention: direct_fix | other. bug: hidden_test | person. verdict: real | minor | wrong. "
+        "intervention: direct_fix | other. bug: hidden_test | person. "
+        "verdict: real (the test caught a real bug) | minor (a bug, but minor) | wrong (the test itself was wrong). "
         "hidden_tests: reviewed | not_reviewed (whether the user saw them before the job was registered) | invalid"))]
     text: Annotated[Text, Field(description=(
         "What happened and why. hidden_tests: the commit of mao-hidden-tests, and for invalid the tests and the reason"))]
     run_id: Annotated[int | None, Field(description="verdict: the QA (or older break) run whose verdict this classifies")] = None
+    test: Annotated[TestName | None, Field(description=(
+        "verdict on a QA run (required): the failed test this classifies, exactly as `failures[].test` of the "
+        "qa-result.json of the run's first qa.yml check with a result (checks that ended in an error are skipped). A later note on the same test replaces it in the results. "
+        "Not given for break runs"))] = None
 
 
 class UsageRecord(Strict):

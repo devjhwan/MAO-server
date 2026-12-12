@@ -121,7 +121,8 @@ CREATE TABLE IF NOT EXISTS notes (
     label  TEXT NOT NULL,
     text   TEXT NOT NULL,
     at     TEXT NOT NULL,
-    actor  TEXT
+    actor  TEXT,
+    test   TEXT                -- verdict on a qa run: the failed test of its first qa.yml check it classifies
 );
 CREATE INDEX IF NOT EXISTS idx_notes_job ON notes(job_id, id);
 
@@ -137,7 +138,7 @@ CREATE TABLE IF NOT EXISTS tokens (
 );
 """
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 MIGRATIONS = {  # from version -> statements to the next version
     3: """
 ALTER TABLE jobs ADD COLUMN light INTEGER NOT NULL DEFAULT 0;
@@ -159,6 +160,14 @@ ALTER TABLE jobs ADD COLUMN issue_id INTEGER REFERENCES issues(id);
 """,
     7: """
 ALTER TABLE projects ADD COLUMN qa INTEGER NOT NULL DEFAULT 1;
+""",
+    8: """
+CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES jobs(id),
+    run_id INTEGER REFERENCES runs(id), kind TEXT NOT NULL, label TEXT NOT NULL, text TEXT NOT NULL,
+    at TEXT NOT NULL, actor TEXT
+);
+ALTER TABLE notes ADD COLUMN test TEXT;
 """,
 }
 

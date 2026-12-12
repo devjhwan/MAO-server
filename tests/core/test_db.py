@@ -14,7 +14,7 @@ def test_tables(tmp_path):
     assert names == {"projects", "jobs", "runs", "events", "tokens", "grades", "notes", "issues", "qa_checks"}
 
 
-@pytest.mark.parametrize("version", [3, 4, 5, 6, 7])
+@pytest.mark.parametrize("version", [3, 4, 5, 6, 7, 8])
 def test_an_older_db_is_upgraded(tmp_path, version):
     path = tmp_path / "old.db"
     v4 = ", light INTEGER NOT NULL DEFAULT 0" if version >= 4 else ""
@@ -22,13 +22,18 @@ def test_an_older_db_is_upgraded(tmp_path, version):
     v4 += ", issue_id INTEGER" if version >= 7 else ""
     runs = ", kind TEXT NOT NULL DEFAULT 'implement', key TEXT" if version >= 4 else ""
     runs += ", input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_usd" if version >= 6 else ""
+    projects = ", qa INTEGER NOT NULL DEFAULT 1" if version >= 8 else ""
+    notes = ("CREATE TABLE notes (id INTEGER PRIMARY KEY, job_id, run_id, kind, label, text, at, actor);"
+             " INSERT INTO notes (job_id, kind, label, text, at) VALUES (1, 'bug', 'person', 'x', 'now');"
+             if version >= 8 else "")
     with closing(sqlite3.connect(path)) as conn:
         conn.executescript(f"""
-            CREATE TABLE projects (id TEXT PRIMARY KEY);
+            CREATE TABLE projects (id TEXT PRIMARY KEY{projects});
             CREATE TABLE jobs (id INTEGER PRIMARY KEY, project_id, state{v4});
             CREATE TABLE runs (id INTEGER PRIMARY KEY, job_id{runs});
             INSERT INTO projects (id) VALUES ('p');
             INSERT INTO jobs (id, project_id, state) VALUES (1, 'p', 'released'); INSERT INTO runs (id, job_id) VALUES (1, 1);
+            {notes}
             PRAGMA user_version = {version};""")
     Database(path)
     with Database(path).transaction() as conn:
@@ -37,7 +42,8 @@ def test_an_older_db_is_upgraded(tmp_path, version):
         assert tuple(conn.execute("SELECT kind, key FROM runs").fetchone()) == ("implement", None)
         assert conn.execute("SELECT input_tokens, cost_usd FROM runs").fetchone()[0] is None
         assert conn.execute("SELECT qa FROM projects").fetchone()[0] == 1
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert [r[0] for r in conn.execute("SELECT test FROM notes")] == ([None] if version >= 8 else [])
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
 
 
 @pytest.mark.parametrize("version", [0, 2])
