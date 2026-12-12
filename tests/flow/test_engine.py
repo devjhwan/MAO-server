@@ -85,6 +85,25 @@ def test_changes_to_the_checks_wait_for_a_person(started, engine, job, github, c
     assert job(job_id)["state"] == "staged"
 
 
+@pytest.mark.parametrize("path", [".gitleaksignore", ".gitleaks.toml"])
+def test_changes_to_the_secret_scan_config_wait_for_a_person(started, engine, job, github, path):
+    job_id, open_pr = started
+    open_pr()
+    github.checks["sha1"] = "success"
+    github.files[1] = ["calc.py", path]
+    engine.tick()
+    assert state(job, job_id) == ("checking", f"needs a person to merge: changes {path}") and not github.calls
+
+
+def test_files_only_named_like_protected_ones_merge(started, engine, job, github):
+    job_id, open_pr = started
+    open_pr()
+    github.checks["sha1"] = "success"
+    github.files[1] = ["docs/.gitleaksignore", ".gitleaks.toml.example", "github/ci.yml"]
+    engine.tick()
+    assert job(job_id)["state"] == "staged"
+
+
 def test_refused_merge_is_tried_again(started, engine, job, github):
     job_id, open_pr = started
     open_pr()
