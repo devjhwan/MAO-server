@@ -92,6 +92,23 @@ QA 세션의 첫 `qa.yml` 검사(QA 세션이 본 커밋)에서 실패한 테스
 QA 세션이 이렇게 불리기 전의 `break` 세션은 그대로 `test` 없이 세션 전체를 분류하고, 결과도 `{"run_id", "verdict", "class"}`
 (요약의 판정과 첫 기록)입니다.
 
+### 통계
+
+`get_stats`(`GET /stats?unit=day|week|month&project_id=...`, `read` 범위)는 최근 기간을 Europe/Madrid 시간으로 나눈 묶음별
+합계를 줍니다. `project_id`를 빼면 모든 프로젝트입니다. `unit`이 틀리면 400, 없는 프로젝트는 404입니다.
+
+- `day`: 최근 30일, `week`: 최근 12주(월요일 시작), `month`: 최근 12개월. 마지막 묶음은 지금 진행 중인 기간입니다.
+- `buckets`는 오래된 것부터, 빈 묶음도 0으로 모두 있습니다. `start`는 현지 날짜(그날, 그 주의 월요일, 그 달의 1일)입니다.
+- 묶음과 기간 전체(`totals`)마다 `jobs: {registered, released}`, `minutes: {waiting, working, attacking, total}`,
+  `usage: {implement, qa}`(각각 `input_tokens`, `output_tokens`, `cache_write_tokens`, `cache_read_tokens`, `cost_usd`)가 있습니다.
+- 넣는 묶음: `registered`는 작업의 `created_at`, `released`는 `released`가 된 때, `minutes`는 `staging`에 간 때(값은
+  결과표의 `minutes`), `usage`는 세션의 `started_at`과 종류(`break` 세션은 `qa`로). 사용량이 기록되지 않은 세션은 0입니다.
+
+```
+{"unit": "week", "project_id": null, "timezone": "Europe/Madrid", "totals": {...},
+ "buckets": [{"start": "2026-09-28", "jobs": {"registered": 3, "released": 1}, "minutes": {...}, "usage": {...}}, ...]}
+```
+
 ### 수정 요청
 
 `staging`에 있는 결과가 의도와 다르면 새 작업을 처음부터 쓰지 않고 수정을 요청합니다(`request_revision`,
@@ -218,6 +235,6 @@ pytest -q
 |---|---|
 | `board/flow` | 작업을 다음 단계로 넘기는 엔진, GitHub·루틴 호출, webhook |
 | `board/jobs`, `board/issues`, `board/projects` | 작업, 이슈, 프로젝트 |
-| `board/measures` | 측정 기록과 결과표 |
+| `board/measures` | 측정 기록, 결과표, 통계 |
 | `board/mcp.py` | 일반 Claude가 쓰는 도구 |
 | `board/auth`, `board/core` | 토큰, DB, 설정, 기록 |

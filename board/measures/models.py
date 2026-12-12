@@ -53,3 +53,10 @@ class GradeRecord(Strict):
 
 class Reason(Strict):
     reason: Annotated[Line | None, Field(description="Why, in the user's words; kept as a measure of intervention")] = None
+
+
+class StatsQuery(Strict):
+    unit: Annotated[Literal["day", "week", "month"], Field(description=(
+        "day: the last 30 days. week: the last 12 weeks, from Monday. month: the last 12 months. "
+        "In Europe/Madrid time; the last bucket is the current one"))]
+    project_id: Annotated[str | None, Field(description="Only this project; all projects when not given")] = None
