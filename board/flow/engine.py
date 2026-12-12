@@ -26,7 +26,9 @@ from board.jobs import service as jobs
 from board.projects.service import list_projects
 
 log = logging.getLogger("mao")
-PROTECTED = ".github/"  # the checks themselves: a person must look before these merge
+# The checks themselves and the secret scan's config: a person must look before these merge.
+PROTECTED_DIR = ".github/"
+PROTECTED_FILES = frozenset({".gitleaksignore", ".gitleaks.toml"})
 MAX_ATTACKS = 3  # QA sessions per implement session
 QA_WAITING = "a QA session is checking it"
 QA_RUNNING = "the QA tests are running"
@@ -149,7 +151,7 @@ class Engine:
         results = {name: self.github.check(project["repo"], pr["head"]["sha"], name) for name in project["checks"]}
         waiting = ", ".join(f"{name}: {result}" for name, result in results.items() if result != "success")
         if not waiting:
-            protected = [f for f in self.github.changed_files(project["repo"], pr["number"]) if f.startswith(PROTECTED)]
+            protected = [f for f in self.github.changed_files(project["repo"], pr["number"]) if _protected(f)]
             if protected:
                 raise NeedsPerson(f"changes {', '.join(protected)}")
         return waiting
@@ -363,3 +365,7 @@ def _timed_out(run: sqlite3.Row, hours: float) -> bool:
 
 def _release_body(staged: list[dict]) -> str:
     return "\n".join(["Jobs on staging, ready for you to release:", "", *(f"- Job {j['id']}: {j['title']}" for j in staged)])
+
+
+def _protected(path: str) -> bool:
+    return path.startswith(PROTECTED_DIR) or path in PROTECTED_FILES
