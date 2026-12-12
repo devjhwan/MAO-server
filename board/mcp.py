@@ -116,6 +116,10 @@ TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
                    _JobReason, True, lambda c, a: jobs.cancel_job(c, a.job_id, a.reason)),
     "retry_job": ("Put a failed or cancelled job back in the queue.", _JobReason, True,
                   lambda c, a: jobs.retry_job(c, a.job_id, a.reason)),
+    "retry_qa_check": (("Run qa.yml again on the head of a checking job's pull request whose QA check ended in an error "
+                        "(qa.yml could not be started, its run was not found or its result could not be read), after "
+                        "the cause was fixed. Not for QA tests that failed. No new QA session is started."),
+                       _JobReason, True, lambda c, a: jobs.retry_qa_check(c, a.job_id, a.reason)),
     "add_note": (f"Record what was found out about a job: an intervention, a bug found after staging, what a failed QA "
                  f"test turned out to be, or about its hidden tests. A verdict note on a QA run classifies one test "
                  f"(`test`) that failed in the run's first qa.yml check; note it again to change its class, and "

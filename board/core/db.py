@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS qa_checks (
     sha        TEXT NOT NULL,             -- the commit of the project tested
     ref        TEXT NOT NULL,             -- of the QA repository
     started_at TEXT NOT NULL,
+    dispatched_at TEXT,                   -- when qa.yml was started; NULL until the engine starts it
     url        TEXT,                      -- of the workflow run, once found
     passed     INTEGER,                   -- NULL until the result is read
     result     TEXT,                      -- qa-result.json
@@ -138,7 +139,7 @@ CREATE TABLE IF NOT EXISTS tokens (
 );
 """
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 MIGRATIONS = {  # from version -> statements to the next version
     3: """
 ALTER TABLE jobs ADD COLUMN light INTEGER NOT NULL DEFAULT 0;
@@ -168,6 +169,14 @@ CREATE TABLE IF NOT EXISTS notes (
     at TEXT NOT NULL, actor TEXT
 );
 ALTER TABLE notes ADD COLUMN test TEXT;
+""",
+    9: """
+CREATE TABLE IF NOT EXISTS qa_checks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL REFERENCES runs(id), sha TEXT NOT NULL,
+    ref TEXT NOT NULL, started_at TEXT NOT NULL, url TEXT, passed INTEGER, result TEXT, error TEXT
+);
+ALTER TABLE qa_checks ADD COLUMN dispatched_at TEXT;
+UPDATE qa_checks SET dispatched_at = started_at;
 """,
 }
 

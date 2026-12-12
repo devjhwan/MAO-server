@@ -13,6 +13,7 @@ PATH_ROUTES = [  # method, path with {id}, body
     ("patch", "/jobs/{id}", {"request": "Other"}),
     ("post", "/jobs/{id}/cancel", None),
     ("post", "/jobs/{id}/retry", None),
+    ("post", "/jobs/{id}/qa-check/retry", None),
     ("post", "/jobs/{id}/revise", {"change": "Change it", "criteria": ["it changed"]}),
     ("put", "/jobs/{id}/issue", {"issue_id": None}),
     ("post", "/jobs/{id}/notes", {"kind": "bug", "label": "person", "text": "broke"}),

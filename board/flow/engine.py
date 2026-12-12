@@ -32,6 +32,7 @@ QA_WAITING = "a QA session is checking it"
 QA_RUNNING = "the QA tests are running"
 QA_FAILED = "the QA tests failed: waiting for a fix"
 RUN_FOUND_MINUTES = 10  # after starting qa.yml, by when its run must show up
+RUN_CLOCK_SKEW = timedelta(minutes=1)  # a run created this much before qa.yml was started still counts as its run
 QA_LANDED = ("qa_merged", "qa_no_branch", "qa_needs_person")  # events that end the landing of a job's QA tests
 
 
@@ -124,7 +125,7 @@ class Engine:
         try:
             waiting = self._waiting_for(project, pr) or self._qa(project, job, run, pr)
         except NeedsPerson as exc:  # no timeout: a person merges or closes it
-            self._set_active(job, "checking", f"needs a person to merge: {exc}")
+            self._set_active(job, "checking", f"{jobs.NEEDS_PERSON}: {exc}")
             return
         if not waiting:
             with self.db.transaction() as conn:
@@ -191,21 +192,27 @@ class Engine:
             with self.db.transaction(write=True) as conn:
                 check_id = conn.execute("INSERT INTO qa_checks (run_id, sha, ref, started_at) VALUES (?, ?, ?, ?)",
                                         (session["id"], head, ref, clock.now())).lastrowid
+            check = {"id": check_id, "ref": ref, "dispatched_at": None}
+        if check["dispatched_at"] is None:  # new, or a re-run a person asked for
+            with self.db.transaction(write=True) as conn:
+                conn.execute("UPDATE qa_checks SET dispatched_at = ? WHERE id = ?", (clock.now(), check["id"]))
             # Recorded first: a crash here never starts it twice.
             try:
-                self.github.dispatch(qa_repo, qa.WORKFLOW, ref, {"project": project["id"], "sha": head})
+                self.github.dispatch(qa_repo, qa.WORKFLOW, check["ref"], {"project": project["id"], "sha": head})
             except httpx.HTTPError as exc:
-                self._qa_error(check_id, f"could not start {qa.WORKFLOW}: {exc}")
+                self._qa_error(check["id"], f"could not start {qa.WORKFLOW}: {exc}")
             return QA_RUNNING
         if check["error"]:
             raise NeedsPerson(check["error"])
         if check["passed"] is not None:
             return "" if check["passed"] else QA_FAILED
 
+        dispatched = _parse(check["dispatched_at"])
         found = self.github.find_run(qa_repo, qa.WORKFLOW, qa.run_name(project, head))
+        if found is not None and _parse(found["created_at"]) < dispatched - RUN_CLOCK_SKEW:
+            found = None  # the run of an earlier check of this commit, not of this one
         if found is None:
-            started = datetime.fromisoformat(check["started_at"].replace("Z", "+00:00"))
-            if clock.utcnow() - started > timedelta(minutes=RUN_FOUND_MINUTES):
+            if clock.utcnow() - dispatched > timedelta(minutes=RUN_FOUND_MINUTES):
                 self._qa_error(check["id"], f"no {qa.WORKFLOW} run named {qa.run_name(project, head)}")
             return QA_RUNNING
         if found["status"] != "completed":
@@ -346,9 +353,12 @@ def _runs(conn: sqlite3.Connection, job: dict, kind: str) -> list[sqlite3.Row]:
     return conn.execute("SELECT * FROM runs WHERE job_id = ? AND kind = ? ORDER BY id", (job["id"], kind)).fetchall()
 
 
+def _parse(ts: str) -> datetime:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
 def _timed_out(run: sqlite3.Row, hours: float) -> bool:
-    started = datetime.fromisoformat(run["started_at"].replace("Z", "+00:00"))
-    return clock.utcnow() - started > timedelta(hours=hours)
+    return clock.utcnow() - _parse(run["started_at"]) > timedelta(hours=hours)
 
 
 def _release_body(staged: list[dict]) -> str:

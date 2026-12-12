@@ -107,6 +107,7 @@ def _result(conn: sqlite3.Connection, job_id: int) -> dict:
     final = implement[-1]["head_sha"] if on_staging and implement else None
     interventions = {
         "retried": sum(e["type"] == "queued" for e in events[1:]),
+        "qa_retried": sum(e["type"] == "qa_retried" for e in events),
         "cancelled": sum(e["type"] == "cancelled" for e in events),
         "merged_by_person": sum(e["type"] == "staged" and e["detail"] == jobs.PERSON_MERGED for e in events),
         "noted": sum(n["kind"] == "intervention" for n in notes),
