@@ -120,6 +120,7 @@ def _result(conn: sqlite3.Connection, job_id: int) -> dict:
         "failed": sum(e["type"] == "failed" for e in events),
         "interventions": interventions,
         "alone": on_staging and not any(interventions.values()),
+        "automatic": {t: sum(e["type"] == t for e in events) for t in ("start_retried", "resumed")},
         "usage": {kind: _usage([r for r in runs if r["kind"] == kind]) for kind in ("implement", *CHECKING)},
         "grades": _grades(conn, job_id),
         "bugs_after_staging": [n["label"] for n in notes if n["kind"] == "bug"],

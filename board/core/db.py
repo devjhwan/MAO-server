@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     light      INTEGER NOT NULL DEFAULT 0,  -- 1: merged without a QA session first
     revises    INTEGER REFERENCES jobs(id),  -- the staged job this one changes
     issue_id   INTEGER REFERENCES issues(id),
+    start_refused_at TEXT,                -- queued after refused starts: the first refusal
+    start_retry_at   TEXT,                -- and when to try again
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -141,7 +143,7 @@ CREATE TABLE IF NOT EXISTS tokens (
 );
 """
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 MIGRATIONS = {  # from version -> statements to the next version
     3: """
 ALTER TABLE jobs ADD COLUMN light INTEGER NOT NULL DEFAULT 0;
@@ -187,6 +189,10 @@ CREATE TABLE IF NOT EXISTS issues (
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, closed_at TEXT
 );
 ALTER TABLE issues ADD COLUMN parent_id INTEGER REFERENCES issues(id);
+""",
+    11: """
+ALTER TABLE jobs ADD COLUMN start_refused_at TEXT;
+ALTER TABLE jobs ADD COLUMN start_retry_at TEXT;
 """,
 }
 

@@ -68,3 +68,9 @@ def retry_qa_check(job_id: int, request: Request, body: Reason | None = None):
         job = service.retry_qa_check(conn, job_id, body and body.reason)
     request.app.state.worker.wake()
     return job
+
+
+@router.post("/jobs/{job_id}/resumed")
+def record_resume(job_id: int, request: Request, body: Reason | None = None):
+    with write(request) as conn:
+        return service.record_resume(conn, job_id, body and body.reason)
