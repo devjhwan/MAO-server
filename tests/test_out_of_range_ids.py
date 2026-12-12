@@ -48,6 +48,7 @@ def test_a_non_integer_path_id_is_still_400(client):
     ("post", "/jobs", {"project_id": "lab", "title": "T", "request": "R", "criteria": ["c"], "issue_id": "{id}"}),
     ("post", "/jobs", {"project_id": "lab", "title": "T", "request": "R", "criteria": ["c"], "depends": ["{id}"]}),
     ("put", "/jobs/1/issue", {"issue_id": "{id}"}),
+    ("post", "/issues", {"project_ids": ["lab"], "title": "T", "body": "B", "parent_id": "{id}"}),
     ("post", "/jobs/1/notes", {"kind": "verdict", "label": "real", "text": "it was", "run_id": "{id}"}),
 ])
 def test_a_body_id_out_of_range_is_missing(client, add, method, path, body):
