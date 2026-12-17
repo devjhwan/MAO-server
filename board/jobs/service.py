@@ -16,7 +16,7 @@ import json
 import sqlite3
 
 from board.core.clock import now
-from board.core.db import row_by_id
+from board.core.db import row_by_id, storable
 from board.core.errors import ApiError
 from board.core.pages import page
 from board.core.events import record
@@ -71,6 +71,9 @@ def list_jobs(conn: sqlite3.Connection, query: JobQuery) -> dict:
         where += (" AND (instr(lower(title || char(10) || request || char(10) || criteria), lower(?))"
                   " OR EXISTS (SELECT 1 FROM runs WHERE job_id = jobs.id AND instr(lower(summary), lower(?))))")
         params += [query.q, query.q]
+    if query.issue_id is not None:
+        where += " AND issue_id = ?"
+        params.append(query.issue_id if storable(query.issue_id) else None)  # = NULL: an id no issue has
     return page(conn, "jobs", where, params, query, _job)
 
 

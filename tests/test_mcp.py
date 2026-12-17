@@ -54,6 +54,14 @@ def test_tools_are_described(rpc):
     assert "reason" in tools["retry_qa_check"]["inputSchema"]["properties"]
 
 
+def test_search_jobs_by_issue(tool, lab):
+    issue_id = tool("create_issue", project_ids=["lab"], title="T", body="B")["id"]
+    job_id = tool("register_job", **JOB, issue_id=issue_id)["id"]
+    tool("register_job", **JOB)
+    assert [j["id"] for j in tool("search_jobs", issue_id=issue_id)["contents"]] == [job_id]
+    assert tool("search_jobs", issue_id=issue_id + 1)["contents"] == [] and "issue_id" in tool("search_jobs", issue_id="x")
+
+
 def test_hand_over_work(tool, lab):
     project, = tool("list_projects")
     assert (project["id"], project["description"]) == ("lab", "")
