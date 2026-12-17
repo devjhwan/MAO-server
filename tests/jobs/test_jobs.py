@@ -29,6 +29,32 @@ def test_pages(client, add):
     assert (none["contents"], none["total_length"], none["total_pages"]) == ([], 0, 0)
 
 
+def test_filter_by_issue(client, add):
+    issue = lambda: client.post("/issues", json={"project_ids": ["lab"], "title": "T", "body": "B"}).json()["id"]  # noqa: E731
+    one, two = issue(), issue()
+    a, b, c = add("Booking page", issue_id=one), add("Login", issue_id=two), add("Booking list", issue_id=one)
+    add("Booking alone")
+    page = lambda **q: client.get("/jobs", params=q).json()  # noqa: E731
+    ids = lambda **q: [j["id"] for j in page(**q)["contents"]]  # noqa: E731
+    assert ids(issue_id=one) == [c, a] and ids(issue_id=str(two)) == [b]
+    assert ids(issue_id=one, q="page") == [a] and ids(issue_id=two, q="booking") == []
+    assert ids(issue_id=one, project_id="lab") == [c, a] and ids(issue_id=one, project_id="other") == []
+    client.post(f"/jobs/{a}/cancel")
+    assert ids(issue_id=one, state="cancelled") == [a] and ids(issue_id=two, state="cancelled") == []
+    second = page(issue_id=one, size=1, page=2)
+    assert [j["id"] for j in second["contents"]] == [a] and (second["total_length"], second["total_pages"]) == (2, 2)
+    for unknown in (999, 0, -1, 2**63 - 1, 2**63, 10**30):
+        r = client.get("/jobs", params={"issue_id": unknown})
+        assert r.status_code == 200 and (r.json()["contents"], r.json()["total_length"]) == ([], 0), unknown
+
+
+@pytest.mark.parametrize("value", ["x", "1.0", "1.5", "", "true", "2**63"])
+def test_a_non_integer_issue_is_refused_like_a_bad_page(client, add, value):
+    add()
+    jobs, bad_page = client.get("/jobs", params={"issue_id": value}), client.get("/jobs", params={"page": value})
+    assert jobs.status_code == 400 and jobs.json()["error"]["code"] == bad_page.json()["error"]["code"]
+
+
 @pytest.mark.parametrize("query", [
     {"page": 0}, {"page": -1}, {"page": "x"}, {"page": "1.5"}, {"page": "1.0"}, {"page": ""}, {"size": 0},
     {"size": 101}, {"size": "ten"}, {"limit": 5},
@@ -102,6 +128,7 @@ def test_cancel_refuses_other_states(client, add, job, app, state):
 @pytest.mark.parametrize("change, status", [
     ({}, 409), ({"id": "other", "repo": "ME/lab"}, 409), ({"id": "o", "repo": "a/b", "checks": []}, 400),
     ({"id": "o", "repo": "a/b", "main_branch": "staging"}, 400), ({"id": "o", "repo": "a/b/../c"}, 400),
+    ({"id": "o", "repo": "a/b", "description": None}, 400), ({"id": "o", "repo": "a/b", "description": "x" * 501}, 400),
 ])
 def test_bad_projects_are_refused(client, lab, change, status):
     body = {"id": "lab", "name": "Lab", "repo": "me/lab", "routine_id": "trig_1", **change}
@@ -113,3 +140,22 @@ def test_update_project(client, lab):
     assert r.json() == {**lab, "routine_id": "trig_2", "checks": ["a", "b"]}
     assert client.patch("/projects/lab", json={"name": None}).status_code == 400
     assert client.patch("/projects/nope", json={}).status_code == 404
+
+
+def test_project_description(client, lab):
+    assert lab["description"] == ""
+    text = "Line one\n\n  Line two  \n"
+    body = {"id": "o", "name": "O", "repo": "a/b", "routine_id": "trig_1", "description": text}
+    assert client.post("/projects", json=body).json()["description"] == text
+    assert [p["description"] for p in client.get("/projects").json()] == ["", text]
+    for value in ["Set", "x" * 500, ""]:
+        r = client.patch("/projects/lab", json={"description": value})
+        assert r.status_code == 200 and r.json() == {**lab, "description": value}
+    assert client.patch("/projects/lab", json={"name": "Lab 2"}).json()["description"] == ""
+
+
+@pytest.mark.parametrize("value", [None, "x" * 501])
+def test_a_bad_project_description_is_refused(client, lab, value):
+    r = client.patch("/projects/lab", json={"description": value})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "INVALID_REQUEST"
+    assert client.get("/projects").json() == [lab]

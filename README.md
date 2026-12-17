@@ -173,7 +173,9 @@ QA 세션이 이렇게 불리기 전의 `break` 세션은 그대로 `test` 없�
 - 없는 부모는 404 `ISSUE_NOT_FOUND`입니다.
 
 작업은 등록할 때 `issue_id`를 줄 수 있고, 수정 작업은 원래 작업의 이슈를 물려받습니다. 작업의 프로젝트가 이슈의
-`project_ids`에 있어야 이을 수 있습니다. 모든 경로는 입력이 잘못된 요청에 400, 대상이 없으면 404, 상태가 허락하지 않으면 409로 답합니다.
+`project_ids`에 있어야 이을 수 있습니다. 작업 목록(`search_jobs`, `GET /jobs`)은 최신순이고 `project_id`, `state`, `q`,
+`issue_id`(그 이슈에 이어진 작업만)로 거르며(모두 맞아야 함) `page`, `size`로 나눕니다. 없는 이슈나 작업이 없는 이슈는 빈 페이지(200)이고,
+정수가 아닌 `issue_id`는 400입니다. 모든 경로는 입력이 잘못된 요청에 400, 대상이 없으면 404, 상태가 허락하지 않으면 409로 답합니다.
 
 ### ETag와 동시 수정
 
@@ -235,8 +237,10 @@ POST /projects
 {"id": "mao-lab", "name": "MAO lab", "repo": "devjhwan/mao-lab", "routine_id": "trig_...", "checks": ["test"]}
 ```
 
-`qa`(기본 `true`)를 `false`로 주면 그 프로젝트의 작업은 QA 없이 병합합니다. `PATCH /projects/{id}`로 `name`,
-`routine_id`, `checks`, `qa`를 바꿀 수 있습니다.
+`qa`(기본 `true`)를 `false`로 주면 그 프로젝트의 작업은 QA 없이 병합합니다. `description`(기본 `""`)은 프로젝트의
+짧은 설명입니다. 일반 텍스트로 줄바꿈을 그대로 두며 최대 500자이고, `null`이나 500자를 넘는 값은 `400`으로 거절합니다.
+`GET /projects`와 MCP `list_projects`가 돌려주고, 설명이 없던 프로젝트는 `""`입니다. `PATCH /projects/{id}`로 `name`,
+`routine_id`, `checks`, `qa`, `description`을 바꿀 수 있습니다(`""`로 지우기).
 
 일반 Claude에 줄 토큰을 만들고(`POST /auth/tokens`, `{"name": "claude", "scope": "write"}`) 연결합니다.
 

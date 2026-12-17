@@ -32,6 +32,11 @@ def test_initialize(rpc, client, asked, got):
     assert client.get("/mcp").status_code == 405  # no server-sent stream
 
 
+def test_list_projects_gives_the_description(client, tool, lab):
+    client.patch("/projects/lab", json={"description": "Line one\nLine two"})
+    assert tool("list_projects")[0]["description"] == "Line one\nLine two"
+
+
 def test_tools_are_described(rpc):
     tools = {t["name"]: t for t in rpc("tools/list")["result"]["tools"]}
     assert set(tools) == {"list_projects", "register_job", "request_revision", "amend_job", "search_jobs", "get_job", "cancel_job",
@@ -49,8 +54,17 @@ def test_tools_are_described(rpc):
     assert "reason" in tools["retry_qa_check"]["inputSchema"]["properties"]
 
 
+def test_search_jobs_by_issue(tool, lab):
+    issue_id = tool("create_issue", project_ids=["lab"], title="T", body="B")["id"]
+    job_id = tool("register_job", **JOB, issue_id=issue_id)["id"]
+    tool("register_job", **JOB)
+    assert [j["id"] for j in tool("search_jobs", issue_id=issue_id)["contents"]] == [job_id]
+    assert tool("search_jobs", issue_id=issue_id + 1)["contents"] == [] and "issue_id" in tool("search_jobs", issue_id="x")
+
+
 def test_hand_over_work(tool, lab):
-    assert tool("list_projects")[0]["id"] == "lab"
+    project, = tool("list_projects")
+    assert (project["id"], project["description"]) == ("lab", "")
     job_id = tool("register_job", **JOB)["id"]
     page = tool("search_jobs", q="divide", page=1, size=1)
     assert [j["id"] for j in page["contents"]] == [job_id] and (page["total_length"], page["total_pages"]) == (1, 1)

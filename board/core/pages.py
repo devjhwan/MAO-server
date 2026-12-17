@@ -11,16 +11,16 @@ from pydantic import BeforeValidator, Field
 from board.core.models import Strict
 
 
-def _integer(value: object) -> object:
-    # Query strings arrive as text; "1.0", "abc" and true are not counts.
+def integer(value: object) -> object:
+    # Query strings arrive as text; "1.0", "abc" and true are not integers.
     if isinstance(value, bool) or not (isinstance(value, int) or (isinstance(value, str) and re.fullmatch(r"-?\d+", value))):
         raise ValueError("must be an integer")
     return value
 
 
 class PageQuery(Strict):
-    page: Annotated[int, BeforeValidator(_integer), Field(ge=1)] = 1
-    size: Annotated[int, BeforeValidator(_integer), Field(ge=1, le=100)] = 20
+    page: Annotated[int, BeforeValidator(integer), Field(ge=1)] = 1
+    size: Annotated[int, BeforeValidator(integer), Field(ge=1, le=100)] = 20
 
 
 def page(conn: sqlite3.Connection, table: str, where: str, params: list, query: PageQuery,
