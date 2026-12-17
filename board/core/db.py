@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS projects (
     main_branch    TEXT NOT NULL,
     checks         TEXT NOT NULL,         -- JSON array of required GitHub Actions job names
     created_at     TEXT NOT NULL,
-    qa             INTEGER NOT NULL DEFAULT 1  -- 0: jobs merge once the checks pass, without QA
+    qa             INTEGER NOT NULL DEFAULT 1,  -- 0: jobs merge once the checks pass, without QA
+    description    TEXT NOT NULL DEFAULT ''     -- plain text, line breaks allowed
 );
 
 -- A piece of work still to do; jobs hand it to sessions.
@@ -143,7 +144,7 @@ CREATE TABLE IF NOT EXISTS tokens (
 );
 """
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 MIGRATIONS = {  # from version -> statements to the next version
     3: """
 ALTER TABLE jobs ADD COLUMN light INTEGER NOT NULL DEFAULT 0;
@@ -193,6 +194,9 @@ ALTER TABLE issues ADD COLUMN parent_id INTEGER REFERENCES issues(id);
     11: """
 ALTER TABLE jobs ADD COLUMN start_refused_at TEXT;
 ALTER TABLE jobs ADD COLUMN start_retry_at TEXT;
+""",
+    12: """
+ALTER TABLE projects ADD COLUMN description TEXT NOT NULL DEFAULT '';
 """,
 }
 

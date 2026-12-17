@@ -14,12 +14,13 @@ def test_tables(tmp_path):
     assert names == {"projects", "jobs", "runs", "events", "tokens", "grades", "notes", "issues", "qa_checks"}
 
 
-@pytest.mark.parametrize("version", [3, 4, 5, 6, 7, 8, 9, 10, 11])
+@pytest.mark.parametrize("version", [3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
 def test_an_older_db_is_upgraded(tmp_path, version):
     path = tmp_path / "old.db"
     v4 = ", light INTEGER NOT NULL DEFAULT 0" if version >= 4 else ""
     v4 += ", revises INTEGER" if version >= 5 else ""
     v4 += ", issue_id INTEGER" if version >= 7 else ""
+    v4 += ", start_refused_at, start_retry_at" if version >= 12 else ""
     runs = ", kind TEXT NOT NULL DEFAULT 'implement', key TEXT" if version >= 4 else ""
     runs += ", input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_usd" if version >= 6 else ""
     projects = ", qa INTEGER NOT NULL DEFAULT 1" if version >= 8 else ""
@@ -54,11 +55,11 @@ def test_an_older_db_is_upgraded(tmp_path, version):
         assert [r[0] for r in conn.execute("SELECT parent_id FROM issues")] == ([None] if version >= 7 else [])
         assert tuple(conn.execute("SELECT kind, key FROM runs").fetchone()) == ("implement", None)
         assert conn.execute("SELECT input_tokens, cost_usd FROM runs").fetchone()[0] is None
-        assert conn.execute("SELECT qa FROM projects").fetchone()[0] == 1
+        assert tuple(conn.execute("SELECT qa, description FROM projects").fetchone()) == (1, "")
         assert [r[0] for r in conn.execute("SELECT test FROM notes")] == ([None] if version >= 8 else [])
         assert [r[0] for r in conn.execute("SELECT dispatched_at FROM qa_checks")] == (
             ["2026-01-01T00:00:00Z"] if version >= 9 else []), "a check started before is not started again"
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
 
 
 @pytest.mark.parametrize("version", [0, 2])

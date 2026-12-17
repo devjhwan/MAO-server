@@ -102,6 +102,7 @@ def test_cancel_refuses_other_states(client, add, job, app, state):
 @pytest.mark.parametrize("change, status", [
     ({}, 409), ({"id": "other", "repo": "ME/lab"}, 409), ({"id": "o", "repo": "a/b", "checks": []}, 400),
     ({"id": "o", "repo": "a/b", "main_branch": "staging"}, 400), ({"id": "o", "repo": "a/b/../c"}, 400),
+    ({"id": "o", "repo": "a/b", "description": None}, 400), ({"id": "o", "repo": "a/b", "description": "x" * 501}, 400),
 ])
 def test_bad_projects_are_refused(client, lab, change, status):
     body = {"id": "lab", "name": "Lab", "repo": "me/lab", "routine_id": "trig_1", **change}
@@ -113,3 +114,22 @@ def test_update_project(client, lab):
     assert r.json() == {**lab, "routine_id": "trig_2", "checks": ["a", "b"]}
     assert client.patch("/projects/lab", json={"name": None}).status_code == 400
     assert client.patch("/projects/nope", json={}).status_code == 404
+
+
+def test_project_description(client, lab):
+    assert lab["description"] == ""
+    text = "Line one\n\n  Line two  \n"
+    body = {"id": "o", "name": "O", "repo": "a/b", "routine_id": "trig_1", "description": text}
+    assert client.post("/projects", json=body).json()["description"] == text
+    assert [p["description"] for p in client.get("/projects").json()] == ["", text]
+    for value in ["Set", "x" * 500, ""]:
+        r = client.patch("/projects/lab", json={"description": value})
+        assert r.status_code == 200 and r.json() == {**lab, "description": value}
+    assert client.patch("/projects/lab", json={"name": "Lab 2"}).json()["description"] == ""
+
+
+@pytest.mark.parametrize("value", [None, "x" * 501])
+def test_a_bad_project_description_is_refused(client, lab, value):
+    r = client.patch("/projects/lab", json={"description": value})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "INVALID_REQUEST"
+    assert client.get("/projects").json() == [lab]

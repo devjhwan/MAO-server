@@ -235,8 +235,10 @@ POST /projects
 {"id": "mao-lab", "name": "MAO lab", "repo": "devjhwan/mao-lab", "routine_id": "trig_...", "checks": ["test"]}
 ```
 
-`qa`(기본 `true`)를 `false`로 주면 그 프로젝트의 작업은 QA 없이 병합합니다. `PATCH /projects/{id}`로 `name`,
-`routine_id`, `checks`, `qa`를 바꿀 수 있습니다.
+`qa`(기본 `true`)를 `false`로 주면 그 프로젝트의 작업은 QA 없이 병합합니다. `description`(기본 `""`)은 프로젝트의
+짧은 설명입니다. 일반 텍스트로 줄바꿈을 그대로 두며 최대 500자이고, `null`이나 500자를 넘는 값은 `400`으로 거절합니다.
+`GET /projects`와 MCP `list_projects`가 돌려주고, 설명이 없던 프로젝트는 `""`입니다. `PATCH /projects/{id}`로 `name`,
+`routine_id`, `checks`, `qa`, `description`을 바꿀 수 있습니다(`""`로 지우기).
 
 일반 Claude에 줄 토큰을 만들고(`POST /auth/tokens`, `{"name": "claude", "scope": "write"}`) 연결합니다.
 

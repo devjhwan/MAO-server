@@ -9,6 +9,8 @@ RoutineId = Annotated[str, Field(pattern=r"^trig_[A-Za-z0-9]+$")]
 Branch = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")]
 # Never empty: with no required check everything would merge to staging.
 Checks = Annotated[list[Line], Field(min_length=1, max_length=20)]
+# Plain text kept as given, line breaks included; "" for none.
+Description = Annotated[str, Field(max_length=500)]
 
 
 class ProjectCreate(Strict):
@@ -20,6 +22,7 @@ class ProjectCreate(Strict):
     main_branch: Branch = "main"
     checks: Checks = ["test"]
     qa: bool = True
+    description: Description = ""
 
 
 class ProjectPatch(Strict):
@@ -28,6 +31,7 @@ class ProjectPatch(Strict):
     routine_id: RoutineId = None  # type: ignore[assignment]
     checks: Checks = None  # type: ignore[assignment]
     qa: bool = None  # type: ignore[assignment]
+    description: Description = None  # type: ignore[assignment]
 
 
 class Project(BaseModel):
@@ -39,4 +43,5 @@ class Project(BaseModel):
     main_branch: str
     checks: list[str]
     qa: bool
+    description: str
     created_at: str
