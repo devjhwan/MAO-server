@@ -7,6 +7,9 @@
     failed / cancelled -> queued again with retry
     checking, stopped by a qa.yml check that ended in an error -> qa.yml again with retry_qa_check
 
+Its stage is the step it is at: implement, then ci, qa (only with a QA session), merge, release (staged), done
+(released). The engine sets it while checking or when failing; failed and cancelled jobs keep the step where they stopped.
+
 Until a job is on staging its request and criteria can be amended; sessions started afterwards get the new text.
 
 A revision is a new job that changes a staged one; it carries what the session needs to know of the original.
@@ -29,6 +32,7 @@ ON_STAGING = ("staged", "released")
 AMENDABLE = ("queued", *ACTIVE, "failed")
 CANCELLABLE = ("queued", *ACTIVE, "failed")
 PERSON_MERGED = "merged by someone other than the server"
+STAGE_OF_STATE = {"queued": "implement", "running": "implement", "staged": "release", "released": "done"}
 NEEDS_PERSON = "needs a person to merge"  # the detail of a checking job the server leaves to a person
 MAX_SUMMARY = 4000  # of the original pull request body, in a revision's request
 
@@ -150,14 +154,16 @@ def amend_job(conn: sqlite3.Connection, job_id: int, body: JobAmend) -> dict:
     return get_job(conn, job_id)
 
 
-def set_state(conn: sqlite3.Connection, job_id: int, state: str, detail: str = "") -> None:
-    """Move a job and record it; nothing happens if state and detail are already so.
+def set_state(conn: sqlite3.Connection, job_id: int, state: str, detail: str = "", stage: str | None = None) -> None:
+    """Move a job and record it; nothing happens if state, detail and stage are already so.
+    The stage follows from the state where it can; otherwise it is `stage`, or else stays.
     A move ends any wait to try a refused start again."""
     job = get_job(conn, job_id)
-    if (job["state"], job["detail"]) == (state, detail):
+    stage = STAGE_OF_STATE.get(state) or stage or job["stage"]
+    if (job["state"], job["detail"], job["stage"]) == (state, detail, stage):
         return
-    conn.execute("UPDATE jobs SET state = ?, detail = ?, start_refused_at = NULL, start_retry_at = NULL, updated_at = ?"
-                 " WHERE id = ?", (state, detail, now(), job_id))
+    conn.execute("UPDATE jobs SET state = ?, detail = ?, stage = ?, start_refused_at = NULL, start_retry_at = NULL,"
+                 " updated_at = ? WHERE id = ?", (state, detail, stage, now(), job_id))
     record(conn, state, job["project_id"], job_id, detail)
 
 
