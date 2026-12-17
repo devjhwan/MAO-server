@@ -197,6 +197,21 @@ def test_interventions_are_counted(client, add, engine, github, job):
     assert row["usage"]["implement"] == {k: 0 for k in USAGE} | {"sessions": 1, "unmeasured": 1}
 
 
+def test_cancelling_a_failed_job_is_not_counted_as_stopping_work(client, add, engine, routines):
+    routines.error = StartRefused("routine API answered 401: bad token")
+    failed = add()
+    engine.tick()
+    routines.error = None
+    assert client.post(f"/jobs/{failed}/cancel", json={"reason": "nobody will retry it"}).status_code == 200
+    stopped = add("Add multiply")
+    engine.tick()
+    assert client.post(f"/jobs/{stopped}/cancel").status_code == 200
+
+    rows = {r["id"]: r for r in results(client)}
+    assert (rows[failed]["interventions"]["cancelled"], rows[failed]["failed"]) == (0, 1)
+    assert (rows[stopped]["interventions"]["cancelled"], rows[stopped]["failed"]) == (1, 0)
+
+
 def test_automatic_retries_and_resumes_are_counted_apart(client, add, engine, github, routines, clock, job):
     routines.error = StartRefused("routine API answered 429", retry=True)
     job_id = add()
