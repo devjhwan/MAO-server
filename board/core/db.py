@@ -13,8 +13,8 @@ CREATE TABLE IF NOT EXISTS projects (
     main_branch    TEXT NOT NULL,
     checks         TEXT NOT NULL,         -- JSON array of required GitHub Actions job names
     created_at     TEXT NOT NULL,
-    qa             INTEGER NOT NULL DEFAULT 1,  -- 0: jobs merge once the checks pass, without QA
-    description    TEXT NOT NULL DEFAULT ''     -- plain text, line breaks allowed
+    qa             INTEGER NOT NULL DEFAULT 1,  -- 0: jobs merge without QA once the checks pass
+    description    TEXT NOT NULL DEFAULT ''     -- plain text; line breaks allowed
 );
 
 -- A piece of work still to do; jobs hand it to sessions.
