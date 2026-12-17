@@ -1,9 +1,9 @@
 from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import BeforeValidator, Field, model_validator
 
 from board.core.models import Line, Strict, Text
-from board.core.pages import PageQuery
+from board.core.pages import PageQuery, integer
 
 State = Literal["queued", "running", "checking", "staged", "released", "failed", "cancelled"]
 
@@ -52,3 +52,5 @@ class JobQuery(PageQuery):
     project_id: str | None = None
     state: State | None = None
     q: Annotated[str | None, Field(description="Text to look for in past work")] = None
+    issue_id: Annotated[Annotated[int, BeforeValidator(integer)] | None,
+                        Field(description="Only the jobs linked to this issue")] = None
