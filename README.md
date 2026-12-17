@@ -50,7 +50,8 @@ REST API와 MCP가 돌려주는 모든 작업(`GET /jobs`의 각 항목, `GET /j
 
 `retry`로 다시 대기열에 든 작업과 수정 작업은 `implement`부터 시작하고, 검사 중에 새 커밋이 오면 `ci`로 돌아갑니다.
 `stage`가 생기기 전에 저장된 작업은 DB를 올릴 때 이렇게 정합니다. `queued`/`running`은 `implement`, `staged`는 `release`,
-`released`는 `done`입니다. `checking`, `failed`, `cancelled`는 마지막 구현 세션(`runs`)을 봅니다. PR이 없으면 `implement`,
+`released`는 `done`입니다. `checking`, `failed`, `cancelled`는 기록(`events`)과 마지막 구현 세션(`runs`)을 봅니다. 마지막으로
+시작한(`running`) 뒤 다시 대기열에 들었거나(`queued`, 예: `retry` 뒤 시작 전에 취소) 그 세션에 PR이 없으면 `implement`,
 `checking`이면서 `detail`이 `needs a person to merge`로 시작하면 `merge`, 그 세션 뒤의 QA 세션이 있으면(QA를 받는 작업만)
 그 PR 머리 커밋에서 통과한 `qa.yml` 검사(`qa_checks`)가 있을 때 `merge`, 없을 때 `qa`, 그 밖에는 `ci`입니다.
 

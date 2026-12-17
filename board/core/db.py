@@ -146,16 +146,19 @@ CREATE TABLE IF NOT EXISTS tokens (
 );
 """
 
-# The stage of a job stored before stages were, from its state and, for checking, failed and cancelled jobs, from its
-# latest implement run (no pull request: implement), a person needed to merge (merge), the QA session after that run
-# (a qa.yml check that passed on the run's head: merge; else qa; never for jobs without QA), and otherwise ci.
+# The stage of a job stored before stages were, from its state and, for checking, failed and cancelled jobs: queued
+# again after it last started (its events), or no pull request in its latest implement run: implement; a person needed
+# to merge: merge; a QA session after that run (a qa.yml check that passed on the run's head: merge; else qa; never for
+# jobs without QA); otherwise ci.
+_LAST_EVENT = "(SELECT MAX(id) FROM events WHERE job_id = jobs.id AND type = '{}')"
 _LAST_RUN = "(SELECT MAX(id) FROM runs WHERE job_id = jobs.id AND kind = 'implement')"
 STAGE_OF_STORED_JOBS = f"""
 UPDATE jobs SET stage = CASE
     WHEN state IN ('queued', 'running') THEN 'implement'
     WHEN state = 'staged' THEN 'release'
     WHEN state = 'released' THEN 'done'
-    WHEN (SELECT pr FROM runs WHERE id = {_LAST_RUN}) IS NULL THEN 'implement'
+    WHEN {_LAST_EVENT.format('queued')} > COALESCE({_LAST_EVENT.format('running')}, 0)
+        OR (SELECT pr FROM runs WHERE id = {_LAST_RUN}) IS NULL THEN 'implement'
     WHEN state = 'checking' AND detail LIKE 'needs a person to merge%' THEN 'merge'
     WHEN light OR NOT (SELECT qa FROM projects WHERE id = jobs.project_id)
         OR NOT EXISTS (SELECT 1 FROM runs WHERE job_id = jobs.id AND kind IN ('qa', 'break') AND id > {_LAST_RUN})

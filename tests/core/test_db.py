@@ -43,6 +43,7 @@ def test_an_older_db_is_upgraded(tmp_path, version):
             CREATE TABLE projects (id TEXT PRIMARY KEY{projects});
             CREATE TABLE jobs (id INTEGER PRIMARY KEY, project_id, state, detail TEXT NOT NULL DEFAULT ''{v4});
             CREATE TABLE runs (id INTEGER PRIMARY KEY, job_id, pr, head_sha{runs});
+            CREATE TABLE events (id INTEGER PRIMARY KEY, project_id, job_id, type, detail, actor, at);
             INSERT INTO projects (id) VALUES ('p');
             INSERT INTO jobs (id, project_id, state) VALUES (1, 'p', 'released'); INSERT INTO runs (id, job_id) VALUES (1, 1);
             {notes}
@@ -87,34 +88,41 @@ def test_stored_jobs_get_a_stage(tmp_path):
     """A version 13 DB: the stage of each job from its state, its latest implement run and its QA session's checks."""
     path = tmp_path / "v13.db"
     stage_column = SCHEMA[SCHEMA.index("    stage "):SCHEMA.index("    release_pr")]
-    jobs = [  # state, detail, light, project qa, runs as (kind, pr, head_sha, qa.yml checks as (sha, passed)), stage
-        ("queued", "", 0, 1, [], "implement"),
-        ("running", "", 0, 1, [("implement", None, None, [])], "implement"),
-        ("staged", "", 0, 1, [("implement", 1, "a", [])], "release"),
-        ("released", "", 0, 1, [("implement", 1, "a", [])], "done"),
-        ("failed", "no pull request in time", 0, 1, [("implement", None, None, [])], "implement"),
-        ("cancelled", "", 0, 1, [], "implement"),
-        ("checking", "test: pending", 0, 1, [("implement", 1, "a", [])], "ci"),
-        ("failed", "not ready in time: test: failure", 0, 1, [("implement", 1, "a", [])], "ci"),
-        ("cancelled", "", 0, 1, [("qa", 1, "a", []), ("implement", 2, "b", [])], "ci"),  # QA of an earlier run
-        ("checking", "a QA session is checking it", 0, 1, [("implement", 1, "a", []), ("qa", 1, "a", [])], "qa"),
-        ("failed", "not ready in time", 0, 1, [("implement", 1, "a", []), ("break", 1, "a", [("a", 0)])], "qa"),
-        ("cancelled", "", 0, 1, [("implement", 1, "b", []), ("qa", 1, "a", [("a", 1)])], "qa"),  # passed on an older head
-        ("checking", "GitHub refused the merge (409)", 0, 1, [("implement", 1, "a", []), ("qa", 1, "a", [("a", 1)])],
+    jobs = [  # state, detail, light, project qa, runs as (kind, pr, head_sha, qa.yml checks as (sha, passed)), events,
+        # stage
+        ("queued", "", 0, 1, [], [], "implement"),
+        ("running", "", 0, 1, [("implement", None, None, [])], [], "implement"),
+        ("staged", "", 0, 1, [("implement", 1, "a", [])], [], "release"),
+        ("released", "", 0, 1, [("implement", 1, "a", [])], [], "done"),
+        ("failed", "no pull request in time", 0, 1, [("implement", None, None, [])], [], "implement"),
+        ("cancelled", "", 0, 1, [], [], "implement"),
+        ("checking", "test: pending", 0, 1, [("implement", 1, "a", [])], [], "ci"),
+        ("failed", "not ready in time: test: failure", 0, 1, [("implement", 1, "a", [])], [], "ci"),
+        ("cancelled", "", 0, 1, [("qa", 1, "a", []), ("implement", 2, "b", [])], [], "ci"),  # QA of an earlier run
+        ("checking", "a QA session is checking it", 0, 1, [("implement", 1, "a", []), ("qa", 1, "a", [])], [], "qa"),
+        ("failed", "not ready in time", 0, 1, [("implement", 1, "a", []), ("break", 1, "a", [("a", 0)])], [], "qa"),
+        ("cancelled", "", 0, 1, [("implement", 1, "b", []), ("qa", 1, "a", [("a", 1)])], [], "qa"),  # passed on older head
+        ("checking", "GitHub refused the merge (409)", 0, 1, [("implement", 1, "a", []), ("qa", 1, "a", [("a", 1)])], [],
          "merge"),
-        ("checking", "needs a person to merge: changes .github/x", 0, 1, [("implement", 1, "a", [])], "merge"),
-        ("failed", "not ready in time", 1, 1, [("implement", 1, "a", []), ("qa", 1, "a", [])], "ci"),  # light
-        ("cancelled", "", 0, 0, [("implement", 1, "a", []), ("qa", 1, "a", [])], "ci"),  # project without QA
+        ("checking", "needs a person to merge: changes .github/x", 0, 1, [("implement", 1, "a", [])], [], "merge"),
+        ("failed", "not ready in time", 1, 1, [("implement", 1, "a", []), ("qa", 1, "a", [])], [], "ci"),  # light
+        ("cancelled", "", 0, 0, [("implement", 1, "a", []), ("qa", 1, "a", [])], [], "ci"),  # project without QA
+        ("cancelled", "", 0, 1, [("implement", 1, "a", [])], ["queued", "running", "checking", "failed", "queued",
+                                                               "cancelled"], "implement"),  # retried, then cancelled
+        ("cancelled", "", 0, 1, [("implement", 1, "a", [])], ["queued", "running", "checking", "cancelled"], "ci"),
     ]
     with closing(sqlite3.connect(path)) as conn:
         conn.executescript(f"{SCHEMA.replace(stage_column, '')} PRAGMA user_version = 13;")
-        for n, (state, detail, light, qa, runs, _) in enumerate(jobs):
+        for n, (state, detail, light, qa, runs, events, _) in enumerate(jobs):
             project = f"p{n}"  # one active job per project
             conn.execute("INSERT INTO projects (id, name, repo, routine_id, staging_branch, main_branch, checks, created_at,"
                          " qa) VALUES (?, 'P', ?, 't', 'staging', 'main', '[]', 'now', ?)", (project, f"me/{project}", qa))
             job_id = conn.execute("INSERT INTO jobs (project_id, title, request, criteria, depends, state, detail, light,"
                                   " created_at, updated_at) VALUES (?, 't', 'r', '[]', '[]', ?, ?, ?, 'now', 'now')",
                                   (project, state, detail, light)).lastrowid
+            for type_ in events:
+                conn.execute("INSERT INTO events (project_id, job_id, type, at) VALUES (?, ?, ?, 'now')",
+                             (project, job_id, type_))
             for kind, pr, sha, checks in runs:
                 run_id = conn.execute("INSERT INTO runs (job_id, kind, pr, head_sha, started_at) VALUES (?, ?, ?, ?, 'now')",
                                       (job_id, kind, pr, sha)).lastrowid
