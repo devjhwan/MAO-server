@@ -136,7 +136,8 @@ TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
     "search_jobs": ("List or search current and past jobs, newest first, a page at a time.", JobQuery, False, jobs.list_jobs),
     "get_job": ("One job with its sessions, pull requests, results and history, and its etag for amend_job's if_match.",
                 _JobId, False, lambda c, a: _with_etag(jobs.get_details(c, a.job_id))),
-    "cancel_job": ("Cancel a job that is not on staging yet. Its cloud session is not stopped, but its work is not used.",
+    "cancel_job": (("Cancel a job that is not on staging yet: queued, running, checking or failed. Its cloud session "
+                    "is not stopped, but its work is not used."),
                    _JobReason, True, lambda c, a: jobs.cancel_job(c, a.job_id, a.reason)),
     "retry_job": ("Put a failed or cancelled job back in the queue.", _JobReason, True,
                   lambda c, a: jobs.retry_job(c, a.job_id, a.reason)),

@@ -66,6 +66,39 @@ def test_cancel_and_retry_only_where_they_make_sense(client, add):
     assert client.post("/jobs/99/cancel").status_code == 404
 
 
+def _set_state(app, job_id, state):
+    with app.state.db.transaction(write=True) as conn:
+        conn.execute("UPDATE jobs SET state = ? WHERE id = ?", (state, job_id))
+
+
+@pytest.mark.parametrize("body, reason", [(None, ""), ({"reason": "nobody will retry it"}, "nobody will retry it")])
+def test_a_failed_job_is_cancelled_and_can_be_retried(client, add, job, app, body, reason):
+    job_id = add()
+    _set_state(app, job_id, "failed")
+    r = client.post(f"/jobs/{job_id}/cancel", json=body)
+    assert r.status_code == 200, r.text
+    assert (r.json()["state"], r.json()["detail"]) == ("cancelled", reason)
+    assert (job(job_id)["events"][-1]["type"], job(job_id)["events"][-1]["detail"]) == ("cancelled", reason)
+    assert client.post(f"/jobs/{job_id}/retry").json()["state"] == "queued"
+
+
+@pytest.mark.parametrize("state", ["running", "checking"])
+def test_an_active_job_is_cancelled(client, add, app, state):
+    job_id = add()
+    _set_state(app, job_id, state)
+    assert client.post(f"/jobs/{job_id}/cancel").json()["state"] == "cancelled"
+
+
+@pytest.mark.parametrize("state", ["staged", "released", "cancelled"])
+def test_cancel_refuses_other_states(client, add, job, app, state):
+    job_id = add()
+    _set_state(app, job_id, state)
+    events = job(job_id)["events"]
+    r = client.post(f"/jobs/{job_id}/cancel")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "WRONG_STATE"
+    assert job(job_id)["state"] == state and job(job_id)["events"] == events
+
+
 @pytest.mark.parametrize("change, status", [
     ({}, 409), ({"id": "other", "repo": "ME/lab"}, 409), ({"id": "o", "repo": "a/b", "checks": []}, 400),
     ({"id": "o", "repo": "a/b", "main_branch": "staging"}, 400), ({"id": "o", "repo": "a/b/../c"}, 400),
