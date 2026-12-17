@@ -3,6 +3,7 @@
     queued -> running (a cloud session works) -> checking (its PR is open:
            CI, then a QA session checks it)
            -> staged (merged to staging) -> released (merged to main)
+    queued / running / checking / failed -> cancelled with cancel
     failed / cancelled -> queued again with retry
     checking, stopped by a qa.yml check that ended in an error -> qa.yml again with retry_qa_check
 
@@ -26,6 +27,7 @@ from board.projects.service import get_project
 ACTIVE = ("running", "checking")
 ON_STAGING = ("staged", "released")
 AMENDABLE = ("queued", *ACTIVE, "failed")
+CANCELLABLE = ("queued", *ACTIVE, "failed")
 PERSON_MERGED = "merged by someone other than the server"
 NEEDS_PERSON = "needs a person to merge"  # the detail of a checking job the server leaves to a person
 MAX_SUMMARY = 4000  # of the original pull request body, in a revision's request
@@ -165,7 +167,7 @@ def _move(conn: sqlite3.Connection, job_id: int, allowed: tuple[str, ...], to: s
 
 
 def cancel_job(conn: sqlite3.Connection, job_id: int, reason: str | None = None) -> dict:
-    return _move(conn, job_id, ("queued", *ACTIVE), "cancelled", reason)
+    return _move(conn, job_id, CANCELLABLE, "cancelled", reason)
 
 
 def retry_job(conn: sqlite3.Connection, job_id: int, reason: str | None = None) -> dict:

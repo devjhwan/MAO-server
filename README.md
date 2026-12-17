@@ -28,6 +28,11 @@
 | `released` | `main`에 있음 | 끝 |
 | `failed` / `cancelled` | 실패 / 취소 | `retry` |
 
+`queued`, `running`, `checking`, `failed` 작업은 `cancel`로 `cancelled`가 됩니다(이유는 선택). 실패한 채 다시 시도하지 않을
+작업도 취소해 정리할 수 있고, 취소한 작업은 언제든 `retry`로 다시 대기열에 넣을 수 있습니다. `staged`, `released`,
+`cancelled` 작업의 취소는 409 `WRONG_STATE`로 거부됩니다. 결과표의 `interventions.cancelled`는 사람이 멈춘 작업만 세므로
+`failed` 작업의 취소는 세지 않습니다(그 작업의 `failed`는 그대로 1번 셉니다).
+
 ### 거부된 시작 다시 시도
 
 루틴 API에 닿지 못했거나 429로 답하면 세션이 시작되지 않은 것이므로 서버가 스스로 다시 시도합니다. 그동안 작업은

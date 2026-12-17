@@ -4,6 +4,7 @@ import json
 import re
 import sqlite3
 from datetime import date, datetime, timedelta
+from typing import get_args
 from zoneinfo import ZoneInfo
 
 from board.auth import context
@@ -13,6 +14,7 @@ from board.core.db import row_by_id
 from board.core.errors import ApiError
 from board.core.events import record
 from board.jobs import service as jobs
+from board.jobs.models import State
 from board.measures.models import LABELS, GradeRecord, NoteCreate, UsageRecord
 from board.projects.service import get_project
 
@@ -106,7 +108,7 @@ def _result(conn: sqlite3.Connection, job_id: int) -> dict:
     interventions = {
         "retried": sum(e["type"] == "queued" for e in events[1:]),
         "qa_retried": sum(e["type"] == "qa_retried" for e in events),
-        "cancelled": sum(e["type"] == "cancelled" for e in events),
+        "cancelled": _stops(events),
         "merged_by_person": sum(e["type"] == "staged" and e["detail"] == jobs.PERSON_MERGED for e in events),
         "noted": sum(n["kind"] == "intervention" for n in notes),
     }
@@ -126,6 +128,17 @@ def _result(conn: sqlite3.Connection, job_id: int) -> dict:
         "bugs_after_staging": [n["label"] for n in notes if n["kind"] == "bug"],
         "notes": [{k: n[k] for k in ("kind", "label", "text", "run_id", "test", "at")} for n in notes],
     }
+
+
+def _stops(events: list[dict]) -> int:
+    """Cancellations of a queued, running or checking job: work a person stopped. Clearing away a failed job is not."""
+    count, state = 0, None
+    for e in events:
+        if e["type"] == "cancelled" and state != "failed":
+            count += 1
+        if e["type"] in get_args(State):
+            state = e["type"]
+    return count
 
 
 def _first(events: list[dict], type_: str) -> str | None:
