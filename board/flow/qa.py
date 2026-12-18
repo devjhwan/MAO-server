@@ -14,7 +14,11 @@ MAX_COMMENT = 60000  # GitHub takes at most 65536 characters
 
 
 class NeedsPerson(Exception):
-    """The server must not decide this alone."""
+    """The server must not decide this alone. `stage`: where the job stops."""
+
+    def __init__(self, reason: str, stage: str = "merge") -> None:
+        super().__init__(reason)
+        self.stage = stage
 
 
 class Done(NamedTuple):
@@ -33,6 +37,16 @@ def find_done(comments: list[str], key: str) -> Done | None:
         if m:
             return Done(m[1], text)
     return None
+
+
+def dispute_line(sha: str) -> str:
+    return f"MAO-QA-DISPUTE {sha}"
+
+
+def find_dispute(comments: list[str], sha: str) -> bool:
+    """Whether a comment says that a QA test failing on `sha` is wrong. No key: it only stops the job for a person."""
+    return re.fullmatch("[0-9a-f]{40}", sha) is not None and any(
+        text.strip().partition("\n")[0].strip() == dispute_line(sha) for text in comments)
 
 
 def branch(job: dict) -> str:

@@ -43,8 +43,8 @@ REST API와 MCP가 돌려주는 모든 작업(`GET /jobs`의 각 항목, `GET /j
 |---|---|
 | `implement` | `queued`나 `running`: 구현 세션이 아직 서버가 검사할 PR을 내지 않음 |
 | `ci` | PR의 필수 검사(`test`, `gitleaks` 등)를 기다리거나 검사가 실패함(초안 PR 포함) |
-| `qa` | 필수 검사를 통과했고 QA 세션이나 QA 검사(`qa.yml`)가 진행 중이거나 실패함. QA가 없는 프로젝트(`qa = false`)와 `light` 작업에는 없음 |
-| `merge` | 검사(와 QA)를 통과해 `staging`에 병합하는 중. GitHub가 병합을 거부했거나 사람이 병합해야 하는 경우(`detail`이 `needs a person to merge`로 시작) 포함 |
+| `qa` | 필수 검사를 통과했고 QA 세션이나 QA 검사(`qa.yml`)가 진행 중이거나 실패함. 구현 세션이 실패한 QA 테스트가 틀렸다고 해서 사람에게 남긴 경우(`needs a person to merge: the implement session says a QA test is wrong`) 포함. QA가 없는 프로젝트(`qa = false`)와 `light` 작업에는 없음 |
+| `merge` | 검사(와 QA)를 통과해 `staging`에 병합하는 중. GitHub가 병합을 거부했거나 사람이 병합해야 하는 경우(`detail`이 `needs a person to merge`로 시작, 위의 QA 테스트 이의는 빼고) 포함 |
 | `release` | `staged`: `staging`에 있고 `main` PR을 기다림 |
 | `done` | `released` |
 
@@ -102,6 +102,12 @@ REST API와 MCP가 돌려주는 모든 작업(`GET /jobs`의 각 항목, `GET /j
    댓글로 남깁니다(통과/실패, 실행 링크, 실패한 테스트와 메시지).
 3. **통과하면 병합합니다.** 실패하면 구현 세션이 고쳐 올리기를 기다리고, 새 head마다 필수 검사와 `qa.yml`을 같은 ref로
    다시 돌려 둘 다 통과하면 병합합니다. 고친 커밋에는 QA 세션을 새로 시작하지 않습니다.
+   구현 세션이 실패한 QA 테스트가 틀렸고(요청과 어긋나거나 코드 밖의 이유로 실패) 코드가 맞다고 판단하면, 고치지 않고
+   첫 줄이 정확히 `MAO-QA-DISPUTE <실패한 head 커밋 40자>`인 댓글에 어느 테스트가 왜 틀렸는지 남깁니다. 서버는 그
+   head의 검사가 실패했을 때 그 커밋의 이의 댓글이 있으면 기다리지 않고 사람에게 남깁니다(`detail`
+   `needs a person to merge: the implement session says a QA test is wrong`, `stage` `qa`). 키가 없는 대신 이의는
+   작업을 사람에게 넘길 뿐입니다. 다른 커밋의 이의나 통과한 검사에 대한 이의는 무시하고, 새 커밋이 오면 그 head에서
+   같은 ref로 `qa.yml`을 다시 돌리며 이전 커밋의 이의는 적용하지 않습니다.
 4. 실패 전에 PR에 새 커밋이 오면 QA 세션을 다시 시작합니다(QA 세션은 모두 3번까지).
 5. `qa.yml`을 시작하지 못하거나, 실행을 찾지 못하거나, 결과를 읽지 못하거나, QA 세션이 `MAO_QA_TIMEOUT_HOURS` 안에
    DONE 댓글을 남기지 않으면 서버가 결정하지 않고 사람에게 남깁니다.

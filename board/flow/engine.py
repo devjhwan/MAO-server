@@ -33,6 +33,7 @@ MAX_ATTACKS = 3  # QA sessions per implement session
 QA_WAITING = "a QA session is checking it"
 QA_RUNNING = "the QA tests are running"
 QA_FAILED = "the QA tests failed: waiting for a fix"
+QA_DISPUTED = "the implement session says a QA test is wrong"
 RUN_FOUND_MINUTES = 10  # after starting qa.yml, by when its run must show up
 RUN_CLOCK_SKEW = timedelta(minutes=1)  # a run created this much before qa.yml was started still counts as its run
 START_RETRY = timedelta(minutes=10)  # after a start refused for a passing reason, unless it said when
@@ -153,7 +154,7 @@ class Engine:
             if not waiting and gets_qa(job, project):
                 stage, waiting = "qa", self._qa(project, job, run, pr)
         except NeedsPerson as exc:  # no timeout: a person merges or closes it
-            self._set_active(job, "checking", f"{jobs.NEEDS_PERSON}: {exc}", "merge")
+            self._set_active(job, "checking", f"{jobs.NEEDS_PERSON}: {exc}", exc.stage)
             return
         if not waiting:
             stage = "merge"
@@ -232,7 +233,7 @@ class Engine:
         if check["error"]:
             raise NeedsPerson(check["error"])
         if check["passed"] is not None:
-            return "" if check["passed"] else QA_FAILED
+            return "" if check["passed"] else self._qa_failed(project, pr)
 
         dispatched = _parse(check["dispatched_at"])
         found = self.github.find_run(qa_repo, qa.WORKFLOW, qa.run_name(project, head))
@@ -255,7 +256,13 @@ class Engine:
         with self.db.transaction(write=True) as conn:
             conn.execute("UPDATE qa_checks SET url = ?, passed = ?, result = ? WHERE id = ?",
                          (found["html_url"], passed, json.dumps(result, ensure_ascii=False), check["id"]))
-        return "" if passed else QA_FAILED
+        return "" if passed else self._qa_failed(project, pr)
+
+    def _qa_failed(self, project: dict, pr: dict) -> str:
+        """The QA tests failed on the head: wait for a fix, unless the implement session says a test is wrong."""
+        if qa.find_dispute(self.github.comments(project["repo"], pr["number"]), pr["head"]["sha"]):
+            raise NeedsPerson(QA_DISPUTED, "qa")
+        return QA_FAILED
 
     def _qa_error(self, check_id: int, error: str) -> NoReturn:
         with self.db.transaction(write=True) as conn:
