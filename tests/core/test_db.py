@@ -3,7 +3,7 @@ from contextlib import closing
 
 import pytest
 
-from board.core.db import Database
+from board.core.db import SCHEMA, Database
 
 
 def test_tables(tmp_path):
@@ -14,7 +14,7 @@ def test_tables(tmp_path):
     assert names == {"projects", "jobs", "runs", "events", "tokens", "grades", "notes", "issues", "qa_checks"}
 
 
-@pytest.mark.parametrize("version", [3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+@pytest.mark.parametrize("version", [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
 def test_an_older_db_is_upgraded(tmp_path, version):
     path = tmp_path / "old.db"
     v4 = ", light INTEGER NOT NULL DEFAULT 0" if version >= 4 else ""
@@ -24,6 +24,7 @@ def test_an_older_db_is_upgraded(tmp_path, version):
     runs = ", kind TEXT NOT NULL DEFAULT 'implement', key TEXT" if version >= 4 else ""
     runs += ", input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_usd" if version >= 6 else ""
     projects = ", qa INTEGER NOT NULL DEFAULT 1" if version >= 8 else ""
+    projects += ", description TEXT NOT NULL DEFAULT ''" if version >= 13 else ""
     notes = (f"CREATE TABLE notes (id INTEGER PRIMARY KEY, job_id, run_id, kind, label, text, at, actor"
              f"{', test' if version >= 9 else ''});"
              " INSERT INTO notes (job_id, kind, label, text, at) VALUES (1, 'bug', 'person', 'x', 'now');"
@@ -40,8 +41,9 @@ def test_an_older_db_is_upgraded(tmp_path, version):
     with closing(sqlite3.connect(path)) as conn:
         conn.executescript(f"""
             CREATE TABLE projects (id TEXT PRIMARY KEY{projects});
-            CREATE TABLE jobs (id INTEGER PRIMARY KEY, project_id, state{v4});
-            CREATE TABLE runs (id INTEGER PRIMARY KEY, job_id{runs});
+            CREATE TABLE jobs (id INTEGER PRIMARY KEY, project_id, state, detail TEXT NOT NULL DEFAULT ''{v4});
+            CREATE TABLE runs (id INTEGER PRIMARY KEY, job_id, pr, head_sha{runs});
+            CREATE TABLE events (id INTEGER PRIMARY KEY, project_id, job_id, type, detail, actor, at);
             INSERT INTO projects (id) VALUES ('p');
             INSERT INTO jobs (id, project_id, state) VALUES (1, 'p', 'released'); INSERT INTO runs (id, job_id) VALUES (1, 1);
             {notes}
@@ -50,8 +52,8 @@ def test_an_older_db_is_upgraded(tmp_path, version):
             PRAGMA user_version = {version};""")
     Database(path)
     with Database(path).transaction() as conn:
-        assert tuple(conn.execute("SELECT light, revises, issue_id, start_refused_at, start_retry_at FROM jobs")
-                     .fetchone()) == (0, None, None, None, None)
+        assert tuple(conn.execute("SELECT light, revises, issue_id, start_refused_at, start_retry_at, stage FROM jobs")
+                     .fetchone()) == (0, None, None, None, None, "done")
         assert [r[0] for r in conn.execute("SELECT parent_id FROM issues")] == ([None] if version >= 7 else [])
         assert tuple(conn.execute("SELECT kind, key FROM runs").fetchone()) == ("implement", None)
         assert conn.execute("SELECT input_tokens, cost_usd FROM runs").fetchone()[0] is None
@@ -59,7 +61,7 @@ def test_an_older_db_is_upgraded(tmp_path, version):
         assert [r[0] for r in conn.execute("SELECT test FROM notes")] == ([None] if version >= 8 else [])
         assert [r[0] for r in conn.execute("SELECT dispatched_at FROM qa_checks")] == (
             ["2026-01-01T00:00:00Z"] if version >= 9 else []), "a check started before is not started again"
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
 
 
 @pytest.mark.parametrize("version", [0, 2])
@@ -80,3 +82,53 @@ def test_a_failed_transaction_leaves_nothing(tmp_path):
         1 / 0
     with db.transaction() as conn:
         assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
+
+
+def test_stored_jobs_get_a_stage(tmp_path):
+    """A version 13 DB: the stage of each job from its state, its latest implement run and its QA session's checks."""
+    path = tmp_path / "v13.db"
+    stage_column = SCHEMA[SCHEMA.index("    stage "):SCHEMA.index("    release_pr")]
+    jobs = [  # state, detail, light, project qa, runs as (kind, pr, head_sha, qa.yml checks as (sha, passed)), events,
+        # stage
+        ("queued", "", 0, 1, [], [], "implement"),
+        ("running", "", 0, 1, [("implement", None, None, [])], [], "implement"),
+        ("staged", "", 0, 1, [("implement", 1, "a", [])], [], "release"),
+        ("released", "", 0, 1, [("implement", 1, "a", [])], [], "done"),
+        ("failed", "no pull request in time", 0, 1, [("implement", None, None, [])], [], "implement"),
+        ("cancelled", "", 0, 1, [], [], "implement"),
+        ("checking", "test: pending", 0, 1, [("implement", 1, "a", [])], [], "ci"),
+        ("failed", "not ready in time: test: failure", 0, 1, [("implement", 1, "a", [])], [], "ci"),
+        ("cancelled", "", 0, 1, [("qa", 1, "a", []), ("implement", 2, "b", [])], [], "ci"),  # QA of an earlier run
+        ("checking", "a QA session is checking it", 0, 1, [("implement", 1, "a", []), ("qa", 1, "a", [])], [], "qa"),
+        ("failed", "not ready in time", 0, 1, [("implement", 1, "a", []), ("break", 1, "a", [("a", 0)])], [], "qa"),
+        ("cancelled", "", 0, 1, [("implement", 1, "b", []), ("qa", 1, "a", [("a", 1)])], [], "qa"),  # passed on older head
+        ("checking", "GitHub refused the merge (409)", 0, 1, [("implement", 1, "a", []), ("qa", 1, "a", [("a", 1)])], [],
+         "merge"),
+        ("checking", "needs a person to merge: changes .github/x", 0, 1, [("implement", 1, "a", [])], [], "merge"),
+        ("failed", "not ready in time", 1, 1, [("implement", 1, "a", []), ("qa", 1, "a", [])], [], "ci"),  # light
+        ("cancelled", "", 0, 0, [("implement", 1, "a", []), ("qa", 1, "a", [])], [], "ci"),  # project without QA
+        ("cancelled", "", 0, 1, [("implement", 1, "a", [])], ["queued", "running", "checking", "failed", "queued",
+                                                               "cancelled"], "implement"),  # retried, then cancelled
+        ("cancelled", "", 0, 1, [("implement", 1, "a", [])], ["queued", "running", "checking", "cancelled"], "ci"),
+    ]
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executescript(f"{SCHEMA.replace(stage_column, '')} PRAGMA user_version = 13;")
+        for n, (state, detail, light, qa, runs, events, _) in enumerate(jobs):
+            project = f"p{n}"  # one active job per project
+            conn.execute("INSERT INTO projects (id, name, repo, routine_id, staging_branch, main_branch, checks, created_at,"
+                         " qa) VALUES (?, 'P', ?, 't', 'staging', 'main', '[]', 'now', ?)", (project, f"me/{project}", qa))
+            job_id = conn.execute("INSERT INTO jobs (project_id, title, request, criteria, depends, state, detail, light,"
+                                  " created_at, updated_at) VALUES (?, 't', 'r', '[]', '[]', ?, ?, ?, 'now', 'now')",
+                                  (project, state, detail, light)).lastrowid
+            for type_ in events:
+                conn.execute("INSERT INTO events (project_id, job_id, type, at) VALUES (?, ?, ?, 'now')",
+                             (project, job_id, type_))
+            for kind, pr, sha, checks in runs:
+                run_id = conn.execute("INSERT INTO runs (job_id, kind, pr, head_sha, started_at) VALUES (?, ?, ?, ?, 'now')",
+                                      (job_id, kind, pr, sha)).lastrowid
+                for check_sha, passed in checks:
+                    conn.execute("INSERT INTO qa_checks (run_id, sha, ref, started_at, passed) VALUES (?, ?, 'main', 'now', ?)",
+                                 (run_id, check_sha, passed))
+        conn.commit()
+    with Database(path).transaction() as conn:
+        assert [r[0] for r in conn.execute("SELECT stage FROM jobs ORDER BY id")] == [j[-1] for j in jobs]

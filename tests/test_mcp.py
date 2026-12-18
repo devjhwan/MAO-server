@@ -54,6 +54,13 @@ def test_tools_are_described(rpc):
     assert "reason" in tools["retry_qa_check"]["inputSchema"]["properties"]
 
 
+def test_jobs_have_a_stage(tool, lab):
+    job_id = tool("register_job", **JOB)["id"]
+    assert tool("get_job", job_id=job_id)["stage"] == "implement"
+    assert [j["stage"] for j in tool("search_jobs")["contents"]] == ["implement"]
+    assert tool("cancel_job", job_id=job_id)["stage"] == "implement"
+
+
 def test_search_jobs_by_issue(tool, lab):
     issue_id = tool("create_issue", project_ids=["lab"], title="T", body="B")["id"]
     job_id = tool("register_job", **JOB, issue_id=issue_id)["id"]
