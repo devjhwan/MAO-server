@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     project_id TEXT NOT NULL REFERENCES projects(id),
     title      TEXT NOT NULL,
     request    TEXT NOT NULL,
+    summary    TEXT NOT NULL DEFAULT '',  -- plain text for people; never sent to sessions
     criteria   TEXT NOT NULL,             -- JSON array
     depends    TEXT NOT NULL,             -- JSON array of job ids
     state      TEXT NOT NULL CHECK (state IN
@@ -169,7 +170,7 @@ UPDATE jobs SET stage = CASE
 END;
 """
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 MIGRATIONS = {  # from version -> statements to the next version
     3: """
 ALTER TABLE jobs ADD COLUMN light INTEGER NOT NULL DEFAULT 0;
@@ -227,6 +228,9 @@ ALTER TABLE projects ADD COLUMN description TEXT NOT NULL DEFAULT '';
 ALTER TABLE jobs ADD COLUMN stage TEXT NOT NULL DEFAULT 'implement' CHECK (stage IN
     ('implement', 'ci', 'qa', 'merge', 'release', 'done'));
 {STAGE_OF_STORED_JOBS}
+""",
+    14: """
+ALTER TABLE jobs ADD COLUMN summary TEXT NOT NULL DEFAULT '';
 """,
 }
 
