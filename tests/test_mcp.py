@@ -54,6 +54,19 @@ def test_tools_are_described(rpc):
     assert "reason" in tools["retry_qa_check"]["inputSchema"]["properties"]
 
 
+def test_jobs_have_a_summary(rpc, tool, lab):
+    schemas = {t["name"]: t["inputSchema"] for t in rpc("tools/list")["result"]["tools"]}
+    for name in ("register_job", "amend_job"):
+        assert "not sent to sessions" in schemas[name]["properties"]["summary"]["description"]
+    assert "summary" not in schemas["register_job"]["required"]
+    job_id = tool("register_job", **JOB, summary="요약\n둘째 줄")["id"]
+    assert tool("get_job", job_id=job_id)["summary"] == "요약\n둘째 줄"
+    assert [j["summary"] for j in tool("search_jobs")["contents"]] == ["요약\n둘째 줄"]
+    assert tool("amend_job", job_id=job_id, summary="")["summary"] == ""
+    assert tool("register_job", **JOB)["summary"] == ""
+    assert "summary" in tool("register_job", **JOB, summary="x" * 1001)
+
+
 def test_jobs_have_a_stage(tool, lab):
     job_id = tool("register_job", **JOB)["id"]
     assert tool("get_job", job_id=job_id)["stage"] == "implement"
@@ -96,7 +109,7 @@ def test_amend_a_job(tool, lab):
     job_id = tool("register_job", **JOB)["id"]
     amended = tool("amend_job", job_id=job_id, criteria=["divide(1, 2) == 0.5"])
     assert (amended["request"], amended["criteria"], amended["state"]) == ("r", ["divide(1, 2) == 0.5"], "queued")
-    assert "give request, criteria or both" in tool("amend_job", job_id=job_id)
+    assert "give request, criteria, summary or several of them" in tool("amend_job", job_id=job_id)
     assert "criteria" in tool("amend_job", job_id=job_id, criteria=[])
     assert "job 9 not found" in tool("amend_job", job_id=9, request="x")
     tool("cancel_job", job_id=job_id)

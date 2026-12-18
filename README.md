@@ -55,6 +55,18 @@ REST API와 MCP가 돌려주는 모든 작업(`GET /jobs`의 각 항목, `GET /j
 `checking`이면서 `detail`이 `needs a person to merge`로 시작하면 `merge`, 그 세션 뒤의 QA 세션이 있으면(QA를 받는 작업만)
 그 PR 머리 커밋에서 통과한 `qa.yml` 검사(`qa_checks`)가 있을 때 `merge`, 없을 때 `qa`, 그 밖에는 `ci`입니다.
 
+### 요약(`summary`)
+
+`request`는 구현 세션이 읽는 영어 명세이고, `summary`는 `/work` 사이트 등에서 사람이 읽는 짧은 한국어 요약입니다. 작업이 무엇을
+왜 바꾸는지 적습니다. 줄바꿈을 포함한 일반 텍스트로 준 그대로 저장하며 최대 1000자, 기본값은 `""`입니다.
+
+- 등록(`register_job`, `POST /jobs`)할 때 선택으로 줍니다. `null`, 문자열이 아닌 값, 1000자를 넘는 값은 400 `INVALID_REQUEST`입니다.
+- `stage`처럼 REST API와 MCP가 돌려주는 모든 작업에 있습니다.
+- 구현·QA 세션에 보내는 글에는 절대 들어가지 않고, 작업의 흐름에도 영향을 주지 않습니다.
+- `amend_job`(`PATCH /jobs/{id}`)으로 바꿉니다(빼면 그대로, `""`면 지움). 요약만 바꿀 때는 작업 내용이 바뀌지 않으므로
+  `staged`, `released` 작업도 됩니다(`cancelled`는 409).
+- 이 필드가 생기기 전에 저장된 작업은 DB를 올릴 때 `""`가 됩니다.
+
 ### 거부된 시작 다시 시도
 
 루틴 API에 닿지 못했거나 429로 답하면 세션이 시작되지 않은 것이므로 서버가 스스로 다시 시도합니다. 그동안 작업은
@@ -165,7 +177,8 @@ QA 세션이 이렇게 불리기 전의 `break` 세션은 그대로 `test` 없�
 ### 요청 고치기
 
 아직 `staging`에 가지 않은 작업(`queued`, `running`, `checking`, `failed`)은 요청과 완료 조건을 고칠 수 있습니다(`amend_job`,
-`PATCH /jobs/{id}`). `request`, `criteria` 중 보낸 것만 바뀌고 상태는 그대로입니다. 고친 뒤 시작하는 세션(QA, 재시도)은 새
+`PATCH /jobs/{id}`). `request`, `criteria`, `summary` 중 보낸 것만 바뀌고 상태는 그대로입니다. `summary`만 보내면
+`staged`, `released` 작업도 고칠 수 있습니다. 고친 뒤 시작하는 세션(QA, 재시도)은 새
 내용을 받지만, 이미 일하는 세션은 예전 내용 그대로이므로 `send_message`로 직접 알려야 합니다. 고칠 때마다 `amended` 기록에 바뀐
 항목의 이전 값이 남습니다.
 

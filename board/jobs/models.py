@@ -5,6 +5,10 @@ from pydantic import BeforeValidator, Field, model_validator
 from board.core.models import Line, Strict, Text
 from board.core.pages import PageQuery, integer
 
+# Plain text for people, kept as given, line breaks included; "" for none. Never sent to sessions.
+Summary = Annotated[str, Field(max_length=1000, description=(
+    "A short summary in Korean for people: what the job changes and why; not sent to sessions"))]
+
 State = Literal["queued", "running", "checking", "staged", "released", "failed", "cancelled"]
 
 
@@ -23,6 +27,7 @@ class JobCreate(Strict):
         "checks the result before it reaches staging."))] = False
     issue_id: Annotated[int | None, Field(description=(
         "The issue this job works on, from list_issues; it must concern the job's project"))] = None
+    summary: Summary = ""
 
 
 class JobRevise(Strict):
@@ -40,11 +45,12 @@ class JobAmend(Strict):
     request: Annotated[Text, Field(description=JobCreate.model_fields["request"].description)] = None  # type: ignore[assignment]
     criteria: Annotated[list[Line], Field(
         min_length=1, max_length=20, description=JobCreate.model_fields["criteria"].description)] = None  # type: ignore[assignment]
+    summary: Summary = None  # type: ignore[assignment]
 
     @model_validator(mode="after")
     def _not_empty(self) -> "JobAmend":
-        if not self.model_fields_set & {"request", "criteria"}:
-            raise ValueError("give request, criteria or both")
+        if not self.model_fields_set:
+            raise ValueError("give request, criteria, summary or several of them")
         return self
 
 

@@ -11,6 +11,7 @@ Its stage is the step it is at: implement, then ci, qa (only with a QA session),
 (released). The engine sets it while checking or when failing; failed and cancelled jobs keep the step where they stopped.
 
 Until a job is on staging its request and criteria can be amended; sessions started afterwards get the new text.
+Its summary is for people only: never sent to sessions, and amendable until the job is released.
 
 A revision is a new job that changes a staged one; it carries what the session needs to know of the original.
 """
@@ -30,6 +31,7 @@ from board.projects.service import get_project
 ACTIVE = ("running", "checking")
 ON_STAGING = ("staged", "released")
 AMENDABLE = ("queued", *ACTIVE, "failed")
+SUMMARY_AMENDABLE = (*AMENDABLE, *ON_STAGING)  # the summary does not change the work
 CANCELLABLE = ("queued", *ACTIVE, "failed")
 PERSON_MERGED = "merged by someone other than the server"
 STAGE_OF_STATE = {"queued": "implement", "running": "implement", "staged": "release", "released": "done"}
@@ -73,7 +75,7 @@ def list_jobs(conn: sqlite3.Connection, query: JobQuery) -> dict:
             params.append(value)
     if query.q:
         where += (" AND (instr(lower(title || char(10) || request || char(10) || criteria), lower(?))"
-                  " OR EXISTS (SELECT 1 FROM runs WHERE job_id = jobs.id AND instr(lower(summary), lower(?))))")
+                  " OR EXISTS (SELECT 1 FROM runs WHERE job_id = jobs.id AND instr(lower(runs.summary), lower(?))))")
         params += [query.q, query.q]
     if query.issue_id is not None:
         where += " AND issue_id = ?"
@@ -131,9 +133,9 @@ def _revision_request(change: str, original: dict, staging: str, run: sqlite3.Ro
 def _insert(conn: sqlite3.Connection, body: JobCreate, revises: int | None = None) -> dict:
     ts = now()
     job_id = conn.execute(
-        "INSERT INTO jobs (project_id, title, request, criteria, depends, light, revises, issue_id, state, created_at,"
-        " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
-        (body.project_id, body.title, body.request, json.dumps(body.criteria, ensure_ascii=False),
+        "INSERT INTO jobs (project_id, title, request, summary, criteria, depends, light, revises, issue_id, state,"
+        " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+        (body.project_id, body.title, body.request, body.summary, json.dumps(body.criteria, ensure_ascii=False),
          json.dumps(body.depends), body.light, revises, body.issue_id, ts, ts),
     ).lastrowid
     record(conn, "queued", body.project_id, job_id, f"revises job {revises}" if revises else "")
@@ -141,9 +143,10 @@ def _insert(conn: sqlite3.Connection, body: JobCreate, revises: int | None = Non
 
 
 def amend_job(conn: sqlite3.Connection, job_id: int, body: JobAmend) -> dict:
-    """Change the stored request and/or criteria of a job not yet on staging; its state stays."""
+    """Change the stored request, criteria and/or summary of a job; its state stays. The request and criteria only
+    of a job not yet on staging; the summary alone also of one on staging."""
     job = get_job(conn, job_id)
-    if job["state"] not in AMENDABLE:
+    if job["state"] not in (SUMMARY_AMENDABLE if body.model_fields_set == {"summary"} else AMENDABLE):
         raise ApiError(409, "WRONG_STATE", f"job {job_id} is {job['state']}: only a job not yet on staging can be amended")
     new = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v != job[k]}
     if new:
