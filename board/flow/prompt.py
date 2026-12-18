@@ -28,7 +28,10 @@ def _watch(job: dict, project: dict) -> str:
   request after the QA session is done and comments the result on the pull request. A failed QA result arrives as such
   a comment: fix the code and push again. To see why a test fails, you may check out the branch `{qa_branch(job)}` of
   `{config.QA_REPO}` and run this project's QA tests yourself, as its README says. Never change the QA repository.
-  If a QA test contradicts the request, say so in a comment on the pull request."""
+  If you conclude that a failing QA test is wrong (it contradicts the request, or fails for reasons outside the code)
+  and the code is right, comment on the pull request with the first line exactly `MAO-QA-DISPUTE <commit>`, where
+  <commit> is the 40-character head commit the failed QA result is about, then which test fails and why it is wrong.
+  Then push nothing for that failure and keep watching. Never post this line to avoid fixing your own code."""
 
 
 def job_text(job: dict, project: dict, branch: str) -> str:
