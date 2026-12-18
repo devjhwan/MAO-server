@@ -26,8 +26,8 @@ from board.jobs import service as jobs
 from board.projects.service import list_projects
 
 log = logging.getLogger("mao")
-# The checks themselves and the secret scan's config: a person must look before these merge.
-PROTECTED_DIR = ".github/"
+# The checks themselves, the secret scan's config and the main session's instructions: a person must look before these merge.
+PROTECTED_DIRS = (".github/", ".claude/")
 PROTECTED_FILES = frozenset({".gitleaksignore", ".gitleaks.toml"})
 MAX_ATTACKS = 3  # QA sessions per implement session
 QA_WAITING = "a QA session is checking it"
@@ -401,4 +401,4 @@ def _release_body(staged: list[dict]) -> str:
 
 
 def _protected(path: str) -> bool:
-    return path.startswith(PROTECTED_DIR) or path in PROTECTED_FILES
+    return path.startswith(PROTECTED_DIRS) or path in PROTECTED_FILES
