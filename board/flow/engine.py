@@ -80,12 +80,13 @@ class Engine:
             if job is None:
                 return
             if job["start_refused_at"] is not None:
-                record(conn, "start_retried", project["id"], job["id"], job["detail"])
+                record(conn, "job", job["id"], "start_retried", job["detail"])
             branch = new_branch(job)
             run_id = conn.execute("INSERT INTO runs (job_id, branch, started_at) VALUES (?, ?, ?)",
                                   (job["id"], branch, clock.now())).lastrowid
             jobs.set_state(conn, job["id"], "running")
-            event_id = conn.execute("SELECT MAX(id) FROM events WHERE job_id = ?", (job["id"],)).fetchone()[0]
+            event_id = conn.execute("SELECT MAX(id) FROM events WHERE item_type = 'job' AND item_id = ?",
+                                    (str(job["id"]),)).fetchone()[0]
         # Recorded as running first: a crash here can never start the job twice.
         try:
             url = self.routines.fire(project["routine_id"], token, job_text(job, project, branch))
@@ -295,8 +296,8 @@ class Engine:
         with self.db.transaction() as conn:
             waiting = [j for j in jobs.in_states(conn, project["id"], *jobs.ON_STAGING)
                        if _runs(conn, j, "qa") and not conn.execute(
-                           f"SELECT 1 FROM events WHERE job_id = ? AND type IN ({', '.join('?' * len(QA_LANDED))})",
-                           (j["id"], *QA_LANDED)).fetchone()]
+                           f"SELECT 1 FROM events WHERE item_type = 'job' AND item_id = ?"
+                           f" AND action IN ({', '.join('?' * len(QA_LANDED))})", (str(j["id"]), *QA_LANDED)).fetchone()]
         for job in waiting:
             branch = qa.branch(job)
             pr = self.github.find_pr(qa_repo, branch, "main")
@@ -326,9 +327,9 @@ class Engine:
                     self.github.delete_branch(qa_repo, branch)
                     self._event(job, "qa_merged", pr["html_url"])
 
-    def _event(self, job: dict, type_: str, detail: str) -> None:
+    def _event(self, job: dict, action: str, detail: str) -> None:
         with self.db.transaction(write=True) as conn:
-            record(conn, type_, job["project_id"], job["id"], detail)
+            record(conn, "job", job["id"], action, detail)
 
     # --- staged -> released
 

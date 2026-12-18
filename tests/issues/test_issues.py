@@ -24,7 +24,7 @@ def new_issue(client, lab):
 
 def snapshot(client):
     with client.app.state.db.transaction() as conn:
-        return [[tuple(r) for r in conn.execute(f"SELECT * FROM {t}")] for t in ("issues", "jobs", "events")]
+        return [[tuple(r) for r in conn.execute(f"SELECT * FROM {t}")] for t in ("issues", "jobs", "events", "issue_revisions")]
 
 
 def test_an_issue(client, lab, clock):
@@ -33,7 +33,9 @@ def test_an_issue(client, lab, clock):
     assert r.json() == {"id": 1, "project_ids": ["lab"], "title": "Slow search", "body": "It takes seconds",
                         "state": "open", "close_reason": None, "created_at": "2026-01-01T00:00:00Z",
                         "updated_at": "2026-01-01T00:00:00Z", "closed_at": None, "parent_id": None}
-    assert client.get("/issues/1").json() == {**r.json(), "jobs": [], "children": []}
+    assert client.get("/issues/1").json() == {**r.json(), "jobs": [], "children": [], "events": [
+        {"id": 2, "item_type": "issue", "item_id": "1", "action": "created", "detail": "", "actor": "admin-env",
+         "at": "2026-01-01T00:00:00Z"}]}
     assert client.get("/issues/2").status_code == 404
 
 

@@ -23,9 +23,9 @@ from board.core.clock import now
 from board.core.db import row_by_id, storable
 from board.core.errors import ApiError
 from board.core.pages import page
-from board.core.events import record
+from board.core.events import of_item, record
 from board.issues.service import check_link
-from board.jobs.models import JobAmend, JobCreate, JobQuery, JobRevise
+from board.jobs.models import NEEDS_PERSON, JobAmend, JobCreate, JobQuery, JobRevise
 from board.projects.service import get_project
 
 ACTIVE = ("running", "checking")
@@ -35,7 +35,6 @@ SUMMARY_AMENDABLE = (*AMENDABLE, *ON_STAGING)  # the summary does not change the
 CANCELLABLE = ("queued", *ACTIVE, "failed")
 PERSON_MERGED = "merged by someone other than the server"
 STAGE_OF_STATE = {"queued": "implement", "running": "implement", "staged": "release", "released": "done"}
-NEEDS_PERSON = "needs a person to merge"  # the detail of a checking job the server leaves to a person
 MAX_SUMMARY = 4000  # of the original pull request body, in a revision's request
 
 
@@ -53,8 +52,8 @@ def get_job(conn: sqlite3.Connection, job_id: int) -> dict:
 
 def get_details(conn: sqlite3.Connection, job_id: int) -> dict:
     job = get_job(conn, job_id)
-    for key in ("runs", "events"):
-        job[key] = [dict(r) for r in conn.execute(f"SELECT * FROM {key} WHERE job_id = ? ORDER BY id", (job_id,))]
+    job["runs"] = [dict(r) for r in conn.execute("SELECT * FROM runs WHERE job_id = ? ORDER BY id", (job_id,))]
+    job["events"] = of_item(conn, "job", job_id)
     for run in job["runs"]:
         del run["key"]  # secret while the session works
     job["revised_by"] = [r[0] for r in conn.execute("SELECT id FROM jobs WHERE revises = ? ORDER BY id", (job_id,))]
@@ -138,7 +137,7 @@ def _insert(conn: sqlite3.Connection, body: JobCreate, revises: int | None = Non
         (body.project_id, body.title, body.request, body.summary, json.dumps(body.criteria, ensure_ascii=False),
          json.dumps(body.depends), body.light, revises, body.issue_id, ts, ts),
     ).lastrowid
-    record(conn, "queued", body.project_id, job_id, f"revises job {revises}" if revises else "")
+    record(conn, "job", job_id, "queued", f"revises job {revises}" if revises else "")
     return get_job(conn, job_id)
 
 
@@ -153,7 +152,7 @@ def amend_job(conn: sqlite3.Connection, job_id: int, body: JobAmend) -> dict:
         stored = {k: json.dumps(v, ensure_ascii=False) if k == "criteria" else v for k, v in new.items()}
         sets = ", ".join(f"{column} = ?" for column in stored)  # column names are model field names
         conn.execute(f"UPDATE jobs SET {sets}, updated_at = ? WHERE id = ?", (*stored.values(), now(), job_id))
-        record(conn, "amended", job["project_id"], job_id, json.dumps({k: job[k] for k in new}, ensure_ascii=False))
+        record(conn, "job", job_id, "amended", json.dumps({k: job[k] for k in new}, ensure_ascii=False))
     return get_job(conn, job_id)
 
 
@@ -167,7 +166,7 @@ def set_state(conn: sqlite3.Connection, job_id: int, state: str, detail: str = "
         return
     conn.execute("UPDATE jobs SET state = ?, detail = ?, stage = ?, start_refused_at = NULL, start_retry_at = NULL,"
                  " updated_at = ? WHERE id = ?", (state, detail, stage, now(), job_id))
-    record(conn, state, job["project_id"], job_id, detail)
+    record(conn, "job", job_id, state, detail)
 
 
 def _move(conn: sqlite3.Connection, job_id: int, allowed: tuple[str, ...], to: str, reason: str | None) -> dict:
@@ -191,7 +190,7 @@ def record_resume(conn: sqlite3.Connection, job_id: int, reason: str | None = No
     job = get_job(conn, job_id)
     if job["state"] not in ACTIVE:
         raise ApiError(409, "WRONG_STATE", f"job {job_id} is {job['state']}: only a running or checking job is resumed")
-    record(conn, "resumed", job["project_id"], job_id, reason or "")
+    record(conn, "job", job_id, "resumed", reason or "")
     return get_job(conn, job_id)
 
 
@@ -206,7 +205,7 @@ def retry_qa_check(conn: sqlite3.Connection, job_id: int, reason: str | None = N
         raise ApiError(409, "WRONG_STATE", f"job {job_id} is {job['state']}: {job['detail']}")
     conn.execute("INSERT INTO qa_checks (run_id, sha, ref, started_at) VALUES (?, ?, ?, ?)",
                  (check["run_id"], check["sha"], check["ref"], now()))
-    record(conn, "qa_retried", job["project_id"], job_id, reason or "")
+    record(conn, "job", job_id, "qa_retried", reason or "")
     return get_job(conn, job_id)
 
 
@@ -228,5 +227,5 @@ def set_issue(conn: sqlite3.Connection, job_id: int, issue_id: int | None) -> di
         check_link(conn, issue_id, job["project_id"])
     if job["issue_id"] != issue_id:
         conn.execute("UPDATE jobs SET issue_id = ?, updated_at = ? WHERE id = ?", (issue_id, now(), job_id))
-        record(conn, "issue_set", job["project_id"], job_id, f"issue {issue_id}" if issue_id else "no issue")
+        record(conn, "job", job_id, "issue_set", f"issue {issue_id}" if issue_id else "no issue")
     return get_job(conn, job_id)

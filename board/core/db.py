@@ -95,16 +95,29 @@ CREATE TABLE IF NOT EXISTS qa_checks (
 );
 CREATE INDEX IF NOT EXISTS idx_qa_checks_run ON qa_checks(run_id);
 
+-- What happened to every project, job and issue. item_id is the item's id as text; the code that writes a row checks
+-- that the item exists. actor: the token name, or 'system' for the server itself.
 CREATE TABLE IF NOT EXISTS events (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_id TEXT NOT NULL,
-    job_id     INTEGER,
-    type       TEXT NOT NULL,
-    detail     TEXT NOT NULL DEFAULT '',
-    actor      TEXT,                       -- token name; NULL for the server itself
-    at         TEXT NOT NULL
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_type TEXT NOT NULL CHECK (item_type IN ('project', 'job', 'issue')),
+    item_id   TEXT NOT NULL,
+    action    TEXT NOT NULL,
+    detail    TEXT NOT NULL DEFAULT '',
+    actor     TEXT NOT NULL,
+    at        TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_events_job ON events(job_id, id);
+CREATE INDEX IF NOT EXISTS idx_events_item ON events(item_type, item_id, id);
+
+-- The whole title and body of an issue after each change, the first one included.
+CREATE TABLE IF NOT EXISTS issue_revisions (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    issue_id INTEGER NOT NULL REFERENCES issues(id),
+    title    TEXT NOT NULL,
+    body     TEXT NOT NULL,
+    actor    TEXT NOT NULL,
+    at       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_issue_revisions_issue ON issue_revisions(issue_id, id);
 
 -- Measurement. A grade: hidden tests run on one commit of a job.
 CREATE TABLE IF NOT EXISTS grades (
@@ -117,7 +130,7 @@ CREATE TABLE IF NOT EXISTS grades (
     failed       INTEGER NOT NULL,
     invalid      INTEGER NOT NULL,         -- hidden tests left out, with the reason in a note
     at           TEXT NOT NULL,
-    actor        TEXT
+    actor        TEXT NOT NULL             -- token name, or 'system'
 );
 CREATE INDEX IF NOT EXISTS idx_grades_job ON grades(job_id, id);
 
@@ -130,7 +143,7 @@ CREATE TABLE IF NOT EXISTS notes (
     label  TEXT NOT NULL,
     text   TEXT NOT NULL,
     at     TEXT NOT NULL,
-    actor  TEXT,
+    actor  TEXT NOT NULL,      -- token name, or 'system'
     test   TEXT                -- verdict on a qa run: the failed test of its first qa.yml check it classifies
 );
 CREATE INDEX IF NOT EXISTS idx_notes_job ON notes(job_id, id);
@@ -170,7 +183,7 @@ UPDATE jobs SET stage = CASE
 END;
 """
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 MIGRATIONS = {  # from version -> statements to the next version
     3: """
 ALTER TABLE jobs ADD COLUMN light INTEGER NOT NULL DEFAULT 0;
@@ -231,6 +244,59 @@ ALTER TABLE jobs ADD COLUMN stage TEXT NOT NULL DEFAULT 'implement' CHECK (stage
 """,
     14: """
 ALTER TABLE jobs ADD COLUMN summary TEXT NOT NULL DEFAULT '';
+""",
+    # One log for projects, jobs and issues, keeping ids, order, detail and at; 'system' instead of NULL actors; one revision of every issue.
+    15: """
+CREATE TABLE IF NOT EXISTS grades (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES jobs(id),
+    code TEXT NOT NULL CHECK (code IN ('before', 'final', 'single')), commit_sha TEXT NOT NULL,
+    tests_commit TEXT NOT NULL, passed INTEGER NOT NULL, failed INTEGER NOT NULL, invalid INTEGER NOT NULL,
+    at TEXT NOT NULL, actor TEXT
+);
+CREATE TABLE events_new (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_type TEXT NOT NULL CHECK (item_type IN ('project', 'job', 'issue')), item_id TEXT NOT NULL,
+    action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', actor TEXT NOT NULL, at TEXT NOT NULL
+);
+INSERT INTO events_new (id, item_type, item_id, action, detail, actor, at)
+    SELECT id, CASE WHEN job_id IS NULL THEN 'project' ELSE 'job' END, COALESCE(job_id, project_id),
+           CASE WHEN job_id IS NOT NULL THEN type WHEN type = 'project_created' THEN 'created'
+                WHEN type = 'project_updated' THEN 'updated' ELSE type END,
+           detail, COALESCE(actor, 'system'), at
+    FROM events ORDER BY id;
+DELETE FROM sqlite_sequence WHERE name = 'events_new';
+UPDATE sqlite_sequence SET name = 'events_new' WHERE name = 'events';  -- ids are never used again
+DROP TABLE events;
+ALTER TABLE events_new RENAME TO events;
+CREATE TABLE grades_new (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES jobs(id),
+    code TEXT NOT NULL CHECK (code IN ('before', 'final', 'single')), commit_sha TEXT NOT NULL,
+    tests_commit TEXT NOT NULL, passed INTEGER NOT NULL, failed INTEGER NOT NULL, invalid INTEGER NOT NULL,
+    at TEXT NOT NULL, actor TEXT NOT NULL
+);
+INSERT INTO grades_new SELECT id, job_id, code, commit_sha, tests_commit, passed, failed, invalid, at,
+                              COALESCE(actor, 'system') FROM grades ORDER BY id;
+DELETE FROM sqlite_sequence WHERE name = 'grades_new';
+UPDATE sqlite_sequence SET name = 'grades_new' WHERE name = 'grades';  -- ids are never used again
+DROP TABLE grades;
+ALTER TABLE grades_new RENAME TO grades;
+CREATE TABLE notes_new (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES jobs(id),
+    run_id INTEGER REFERENCES runs(id), kind TEXT NOT NULL, label TEXT NOT NULL, text TEXT NOT NULL,
+    at TEXT NOT NULL, actor TEXT NOT NULL, test TEXT
+);
+INSERT INTO notes_new SELECT id, job_id, run_id, kind, label, text, at, COALESCE(actor, 'system'), test
+                      FROM notes ORDER BY id;
+DELETE FROM sqlite_sequence WHERE name = 'notes_new';
+UPDATE sqlite_sequence SET name = 'notes_new' WHERE name = 'notes';  -- ids are never used again
+DROP TABLE notes;
+ALTER TABLE notes_new RENAME TO notes;
+CREATE TABLE issue_revisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, issue_id INTEGER NOT NULL REFERENCES issues(id),
+    title TEXT NOT NULL, body TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL
+);
+INSERT INTO issue_revisions (issue_id, title, body, actor, at)
+    SELECT id, title, body, 'system', updated_at FROM issues ORDER BY id;
 """,
 }
 

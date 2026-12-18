@@ -136,7 +136,9 @@ TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
          "refuse the change if the job changed since you read it."),
         _Amend, True, _amend),
     "search_jobs": ("List or search current and past jobs, newest first, a page at a time.", JobQuery, False, jobs.list_jobs),
-    "get_job": ("One job with its sessions, pull requests, results and history, and its etag for amend_job's if_match.",
+    "get_job": (("One job with its sessions, pull requests, results and history (events, oldest first: item_type, "
+                 "item_id, action, detail, actor (a token name, or system for the server), at), and its etag for "
+                 "amend_job's if_match."),
                 _JobId, False, lambda c, a: _with_etag(jobs.get_details(c, a.job_id))),
     "cancel_job": (("Cancel a job that is not on staging yet: queued, running, checking or failed. Its cloud session "
                     "is not stopped, but its work is not used."),
@@ -165,8 +167,11 @@ TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
                      IssueCreate, True, issues.create_issue),
     "list_issues": ("List or search issues, newest first, a page at a time; parent_id lists the children of an issue, "
                     "top_level only issues without a parent.", IssueQuery, False, issues.list_issues),
-    "get_issue": (("One issue with the jobs linked to it and its direct child issues, and its etag for update_issue's "
-                   "if_match."), _IssueId, False, lambda c, a: _with_etag(issues.get_details(c, a.issue_id))),
+    "get_issue": (("One issue with the jobs linked to it, its direct child issues, its history (events, oldest first: "
+                   "its own (created, edited, parent_changed, projects_changed, closed, reopened) and its jobs' "
+                   "queued, staged, released, failed, cancelled and stops for a person to merge; each with item_type, "
+                   "item_id, action, detail, actor (a token name, or system for the server), at), and its etag for "
+                   "update_issue's if_match."), _IssueId, False, lambda c, a: _with_etag(issues.get_details(c, a.issue_id))),
     "update_issue": (("Change the title, body, projects or parent of an issue; what is not given stays. A new parent "
                       "takes the issue's whole subtree along; parent_id null makes it a top-level issue. To append to "
                       "the body, read it with get_issue and give its etag as if_match, so that a change made meanwhile "

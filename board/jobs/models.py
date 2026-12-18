@@ -9,6 +9,8 @@ from board.core.pages import PageQuery, integer
 Summary = Annotated[str, Field(max_length=1000, description=(
     "A short summary in Korean for people: what the job changes and why; not sent to sessions"))]
 
+NEEDS_PERSON = "needs a person to merge"  # the detail of a checking job the server leaves to a person
+
 State = Literal["queued", "running", "checking", "staged", "released", "failed", "cancelled"]
 
 

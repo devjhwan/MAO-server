@@ -7,12 +7,11 @@ from datetime import date, datetime, timedelta
 from typing import get_args
 from zoneinfo import ZoneInfo
 
-from board.auth import context
 from board.core import clock
 from board.core.clock import now
 from board.core.db import row_by_id
 from board.core.errors import ApiError
-from board.core.events import record
+from board.core.events import actor, record
 from board.jobs import service as jobs
 from board.jobs.models import State
 from board.measures.models import LABELS, GradeRecord, NoteCreate, UsageRecord
@@ -21,11 +20,6 @@ from board.projects.service import get_project
 USAGE = ("input_tokens", "output_tokens", "cache_write_tokens", "cache_read_tokens", "cost_usd")
 CHECKING = ("break", "qa")  # break: the kind of the QA session before it was named so
 _VERDICT = re.compile(r"MAO-BREAK \S+ (HELD|BROKEN) ")  # the summary of a run of kind break
-
-
-def _actor() -> str | None:
-    principal = context.current()
-    return principal.name if principal else None
 
 
 def _run(conn: sqlite3.Connection, run_id: int) -> sqlite3.Row:
@@ -59,9 +53,9 @@ def add_note(conn: sqlite3.Connection, job_id: int, body: NoteCreate) -> dict:
         raise ApiError(400, "NO_TEST", "only a verdict note names a test")
     note_id = conn.execute(
         "INSERT INTO notes (job_id, run_id, kind, label, text, at, actor, test) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (job_id, body.run_id, body.kind, body.label, body.text, now(), _actor(), body.test),
+        (job_id, body.run_id, body.kind, body.label, body.text, now(), actor(), body.test),
     ).lastrowid
-    record(conn, "note", job["project_id"], job_id, f"{body.kind}: {body.label}")
+    record(conn, "job", job_id, "note", f"{body.kind}: {body.label}")
     return dict(conn.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone())
 
 
@@ -70,7 +64,7 @@ def record_usage(conn: sqlite3.Connection, run_id: int, body: UsageRecord) -> di
     values = body.model_dump()
     conn.execute(f"UPDATE runs SET {', '.join(f'{k} = ?' for k in USAGE)} WHERE id = ?",
                  (*(values[k] for k in USAGE), run_id))
-    record(conn, "usage", jobs.get_job(conn, run["job_id"])["project_id"], run["job_id"], f"run {run_id}")
+    record(conn, "job", run["job_id"], "usage", f"run {run_id}")
     row = dict(_run(conn, run_id))
     del row["key"]
     return row
@@ -81,9 +75,9 @@ def add_grade(conn: sqlite3.Connection, job_id: int, body: GradeRecord) -> dict:
     grade_id = conn.execute(
         "INSERT INTO grades (job_id, code, commit_sha, tests_commit, passed, failed, invalid, at, actor)"
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (job_id, body.code, body.commit_sha, body.tests_commit, body.passed, body.failed, body.invalid, now(), _actor()),
+        (job_id, body.code, body.commit_sha, body.tests_commit, body.passed, body.failed, body.invalid, now(), actor()),
     ).lastrowid
-    record(conn, "grade", job["project_id"], job_id, f"{body.code}: {body.passed}/{body.passed + body.failed}")
+    record(conn, "job", job_id, "grade", f"{body.code}: {body.passed}/{body.passed + body.failed}")
     return dict(conn.execute("SELECT * FROM grades WHERE id = ?", (grade_id,)).fetchone())
 
 
@@ -106,10 +100,10 @@ def _result(conn: sqlite3.Connection, job_id: int) -> dict:
 
     final = implement[-1]["head_sha"] if on_staging and implement else None
     interventions = {
-        "retried": sum(e["type"] == "queued" for e in events[1:]),
-        "qa_retried": sum(e["type"] == "qa_retried" for e in events),
+        "retried": sum(e["action"] == "queued" for e in events[1:]),
+        "qa_retried": sum(e["action"] == "qa_retried" for e in events),
         "cancelled": _stops(events),
-        "merged_by_person": sum(e["type"] == "staged" and e["detail"] == jobs.PERSON_MERGED for e in events),
+        "merged_by_person": sum(e["action"] == "staged" and e["detail"] == jobs.PERSON_MERGED for e in events),
         "noted": sum(n["kind"] == "intervention" for n in notes),
     }
     return {
@@ -119,10 +113,10 @@ def _result(conn: sqlite3.Connection, job_id: int) -> dict:
         "commits": {"before": attacks[0]["head_sha"] if attacks else final, "final": final},
         "attacks": [_attack(conn, r, [n for n in notes if n["run_id"] == r["id"]]) for r in attacks],
         "handed_to_person": sum(e["detail"].startswith("needs a person") for e in events),
-        "failed": sum(e["type"] == "failed" for e in events),
+        "failed": sum(e["action"] == "failed" for e in events),
         "interventions": interventions,
         "alone": on_staging and not any(interventions.values()),
-        "automatic": {t: sum(e["type"] == t for e in events) for t in ("start_retried", "resumed")},
+        "automatic": {t: sum(e["action"] == t for e in events) for t in ("start_retried", "resumed")},
         "usage": {kind: _usage([r for r in runs if r["kind"] == kind]) for kind in ("implement", *CHECKING)},
         "grades": _grades(conn, job_id),
         "bugs_after_staging": [n["label"] for n in notes if n["kind"] == "bug"],
@@ -134,15 +128,15 @@ def _stops(events: list[dict]) -> int:
     """Cancellations of a queued, running or checking job: work a person stopped. Clearing away a failed job is not."""
     count, state = 0, None
     for e in events:
-        if e["type"] == "cancelled" and state != "failed":
+        if e["action"] == "cancelled" and state != "failed":
             count += 1
-        if e["type"] in get_args(State):
-            state = e["type"]
+        if e["action"] in get_args(State):
+            state = e["action"]
     return count
 
 
-def _first(events: list[dict], type_: str) -> str | None:
-    return next((e["at"] for e in events if e["type"] == type_), None)
+def _first(events: list[dict], action: str) -> str | None:
+    return next((e["at"] for e in events if e["action"] == action), None)
 
 
 def _job_minutes(events: list[dict], runs: list[dict]) -> dict:
@@ -267,8 +261,9 @@ def stats(conn: sqlite3.Connection, unit: str, project_id: str | None = None) ->
     scope = "WHERE project_id = ?" if project_id is not None else ""
     params = [project_id] if project_id is not None else []
     events, runs = {}, {}
-    for e in conn.execute(f"SELECT * FROM events WHERE job_id IN (SELECT id FROM jobs {scope}) ORDER BY id", params):
-        events.setdefault(e["job_id"], []).append(dict(e))
+    for e in conn.execute(f"SELECT * FROM events WHERE item_type = 'job'"
+                          f" AND item_id IN (SELECT CAST(id AS TEXT) FROM jobs {scope}) ORDER BY id", params):
+        events.setdefault(int(e["item_id"]), []).append(dict(e))
     for r in conn.execute(f"SELECT * FROM runs WHERE job_id IN (SELECT id FROM jobs {scope}) ORDER BY id", params):
         runs.setdefault(r["job_id"], []).append(dict(r))
         for b in counted(r["started_at"]):

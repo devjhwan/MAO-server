@@ -10,15 +10,15 @@ ZERO = {k: 0 for k in USAGE}
 
 @pytest.fixture
 def insert(app, lab):
-    """insert(created_at, events=[(type, at)], runs=[(kind, started_at, usage or None)], project) adds a job as stored."""
+    """insert(created_at, events=[(action, at)], runs=[(kind, started_at, usage or None)], project) adds a job as stored."""
     def run(created_at, events=(), runs=(), project="lab"):
         with app.state.db.transaction(write=True) as conn:
             job_id = conn.execute(
                 "INSERT INTO jobs (project_id, title, request, criteria, depends, state, created_at, updated_at)"
                 " VALUES (?, 't', 'r', '[]', '[]', 'queued', ?, ?)", (project, created_at, created_at)).lastrowid
-            for type_, at in events:
-                conn.execute("INSERT INTO events (project_id, job_id, type, at) VALUES (?, ?, ?, ?)",
-                             (project, job_id, type_, at))
+            for action, at in events:
+                conn.execute("INSERT INTO events (item_type, item_id, action, actor, at) VALUES ('job', ?, ?, 'system', ?)",
+                             (job_id, action, at))
             for kind, started_at, usage in runs:
                 usage = usage or dict.fromkeys(USAGE)
                 conn.execute(

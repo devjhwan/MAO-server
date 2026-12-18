@@ -191,7 +191,9 @@ QA 세션이 이렇게 불리기 전의 `break` 세션은 그대로 `test` 없�
 |---|---|---|
 | `create_issue` | `POST /issues` | `project_ids`, `title`, `body`, 선택 `parent_id`로 만들기 |
 | `list_issues` | `GET /issues` | 최신순. `project_id`, `state`, `q`, `parent_id`(바로 아래 자식만), `top_level`(`true`면 부모 없는 이슈만)로 거르고 `page`, `size`로 나눔 |
-| `get_issue` | `GET /issues/{id}` | 이슈와 이어진 작업(`id`, `title`, `state`), 바로 아래 자식 이슈(`children`: `id`, `title`, `state`) |
+| `get_issue` | `GET /issues/{id}` | 이슈와 이어진 작업(`id`, `title`, `state`), 바로 아래 자식 이슈(`children`: `id`, `title`, `state`), 기록(`events`, 아래 [기록](#기록)) |
+| | `GET /issues/{id}/revisions` | 제목·본문 이력. 오래된 순으로 `id`, `title`, `actor`, `at`(본문 없음) |
+| | `GET /issues/{id}/revisions/{rev}` | 이력 하나의 `title`, `body`. 이슈나 이력이 없거나 다른 이슈의 이력이면 404 |
 | `update_issue` | `PATCH /issues/{id}` | `title`, `body`, `project_ids`, `parent_id` 바꾸기. `parent_id`는 `null`이면 부모에서 떼어냄 |
 | `close_issue` | `POST /issues/{id}/close` | `{"reason": "done" \| "dropped"}`. 이어진 작업이 대기·진행 중이거나 열린 자식 이슈가 있으면 409 |
 | `reopen_issue` | `POST /issues/{id}/reopen` | 다시 열기. 부모가 닫혀 있으면 409 |
@@ -212,6 +214,23 @@ QA 세션이 이렇게 불리기 전의 `break` 세션은 그대로 `test` 없�
 `issue_id`(그 이슈에 이어진 작업만)로 거르며(모두 맞아야 함) `page`, `size`로 나눕니다. 없는 이슈나 작업이 없는 이슈는 빈 페이지(200)이고,
 정수가 아닌 `issue_id`는 400입니다. 모든 경로는 입력이 잘못된 요청에 400, 대상이 없으면 404, 상태가 허락하지 않으면 409로 답합니다.
 
+### 기록
+
+프로젝트, 작업, 이슈에 일어난 일은 모두 한 기록(`events`)에 남습니다. 항목마다 `id`, `item_type`(`project`, `job`,
+`issue`), `item_id`(그 항목의 id를 문자열로), `action`(일어난 일), `detail`, `actor`, `at`이 있습니다. `actor`는 바꾼 토큰의
+이름이고, 서버가 스스로 한 일은 `system`입니다. 그래서 `system`이라는 이름의 토큰은 만들 수 없습니다(400). 측정 기록(`grades`,
+`notes`)과 이슈 이력의 `actor`도 같습니다.
+
+- 작업(`GET /jobs/{id}`, `get_job`의 `events`): `queued`, `running`, `checking`, `staged`, `released`, `failed`,
+  `cancelled`, `amended`, `resumed`, `qa_retried`, `start_retried`, `issue_set`, `note`, `grade`, `usage`, `qa_*` 등.
+- 프로젝트(`GET /projects/{id}`의 `events`): `created`, `updated`(바뀐 값).
+- 이슈: `created`, `edited`(제목이나 본문이 실제로 바뀐 때만, `revision <n>`), `parent_changed`(`<전> → <후>`, 부모가
+  없으면 `none`), `projects_changed`(`<전 목록> → <후 목록>`, `, `로 이음), `closed`(`done`/`dropped`), `reopened`.
+
+이슈의 `events`(`GET /issues/{id}`, `get_issue`)는 오래된 순으로 그 이슈의 기록과, 이어진 작업들의 `queued`, `staged`,
+`released`, `failed`, `cancelled`, 사람이 병합해야 해서 멈춘 `checking`(`detail`이 `needs a person to merge`로 시작)을
+섞어 보여 줍니다. 이슈의 제목과 본문은 만들 때와 바뀔 때마다 통째로 이력(`issue_revisions`)에 남습니다.
+
 ### ETag와 동시 수정
 
 모든 `GET` 응답에는 응답 본문의 SHA-256으로 만든 강한 `ETag`(예: `"3f2a…"`, `W/` 없음)가 붙습니다. 요청의
@@ -220,7 +239,7 @@ QA 세션이 이렇게 불리기 전의 `break` 세션은 그대로 `test` 없�
 
 모든 `PATCH`(`/issues/{id}`, `/jobs/{id}`, `/projects/{id}`)는 선택으로 `If-Match`를 받습니다. 지금 그 항목의 상세 `GET`
 (`GET /issues/{id}`, `GET /jobs/{id}`)이 돌려줄 `ETag`와 비교해(`W/` 붙은 값도 됨, `*`는 항상 맞음) 다르면 아무것도 바꾸지 않고
-`412 PRECONDITION_FAILED`로 답합니다. 프로젝트는 상세 `GET`이 없어, `GET /projects` 목록에 나오는 그 프로젝트의 JSON 객체를
+`412 PRECONDITION_FAILED`로 답합니다. 프로젝트는 `events`가 없는, `GET /projects` 목록에 나오는 그 프로젝트의 JSON 객체를
 같은 방식(공백 없는 UTF-8 JSON)으로 해시한 값과 비교합니다. `If-Match`가 없으면 전과 똑같이 동작합니다.
 Cloudflare 같은 프록시는 받은 강한 `ETag`를 `W/"…"`로 바꿔 클라이언트에 넘기므로, 받은 값을 그대로 돌려보내도 맞도록
 `W/`는 무시합니다. `ETag`가 본문 전체의 해시라 값이 같으면 내용도 같아 안전합니다. 해시가 다르면 `W/`가 있든 없든 412입니다.
@@ -274,7 +293,8 @@ POST /projects
 
 `qa`(기본 `true`)를 `false`로 주면 그 프로젝트의 작업은 QA 없이 병합합니다. `description`(기본 `""`)은 프로젝트의
 짧은 설명입니다. 일반 텍스트로 줄바꿈을 그대로 두며 최대 500자이고, `null`이나 500자를 넘는 값은 `400`으로 거절합니다.
-`GET /projects`와 MCP `list_projects`가 돌려주고, 설명이 없던 프로젝트는 `""`입니다. `PATCH /projects/{id}`로 `name`,
+`GET /projects`와 MCP `list_projects`가 돌려주고, 설명이 없던 프로젝트는 `""`입니다. `GET /projects/{id}`는 프로젝트 하나와
+그 기록(`events`)을 돌려줍니다. `PATCH /projects/{id}`로 `name`,
 `routine_id`, `checks`, `qa`, `description`을 바꿀 수 있습니다(`""`로 지우기).
 
 일반 Claude에 줄 토큰을 만들고(`POST /auth/tokens`, `{"name": "claude", "scope": "write"}`) 연결합니다.

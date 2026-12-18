@@ -104,7 +104,7 @@ def test_a_failed_job_is_cancelled_and_can_be_retried(client, add, job, app, bod
     r = client.post(f"/jobs/{job_id}/cancel", json=body)
     assert r.status_code == 200, r.text
     assert (r.json()["state"], r.json()["detail"]) == ("cancelled", reason)
-    assert (job(job_id)["events"][-1]["type"], job(job_id)["events"][-1]["detail"]) == ("cancelled", reason)
+    assert (job(job_id)["events"][-1]["action"], job(job_id)["events"][-1]["detail"]) == ("cancelled", reason)
     assert client.post(f"/jobs/{job_id}/retry").json()["state"] == "queued"
 
 
