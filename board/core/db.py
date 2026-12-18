@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     state      TEXT NOT NULL CHECK (state IN
         ('queued', 'running', 'checking', 'staged', 'released', 'failed', 'cancelled')),
     detail     TEXT NOT NULL DEFAULT '',  -- why it is where it is
+    stage      TEXT NOT NULL DEFAULT 'implement' CHECK (stage IN
+        ('implement', 'ci', 'qa', 'merge', 'release', 'done')),  -- the step it is at, or where it stopped
     release_pr INTEGER,
     light      INTEGER NOT NULL DEFAULT 0,  -- 1: merged without a QA session first
     revises    INTEGER REFERENCES jobs(id),  -- the staged job this one changes
@@ -144,7 +146,30 @@ CREATE TABLE IF NOT EXISTS tokens (
 );
 """
 
-SCHEMA_VERSION = 13
+# The stage of a job stored before stages were, from its state and, for checking, failed and cancelled jobs: queued
+# again after it last started (its events), or no pull request in its latest implement run: implement; a person needed
+# to merge: merge; a QA session after that run (a qa.yml check that passed on the run's head: merge; else qa; never for
+# jobs without QA); otherwise ci.
+_LAST_EVENT = "(SELECT MAX(id) FROM events WHERE job_id = jobs.id AND type = '{}')"
+_LAST_RUN = "(SELECT MAX(id) FROM runs WHERE job_id = jobs.id AND kind = 'implement')"
+STAGE_OF_STORED_JOBS = f"""
+UPDATE jobs SET stage = CASE
+    WHEN state IN ('queued', 'running') THEN 'implement'
+    WHEN state = 'staged' THEN 'release'
+    WHEN state = 'released' THEN 'done'
+    WHEN {_LAST_EVENT.format('queued')} > COALESCE({_LAST_EVENT.format('running')}, 0)
+        OR (SELECT pr FROM runs WHERE id = {_LAST_RUN}) IS NULL THEN 'implement'
+    WHEN state = 'checking' AND detail LIKE 'needs a person to merge%' THEN 'merge'
+    WHEN light OR NOT (SELECT qa FROM projects WHERE id = jobs.project_id)
+        OR NOT EXISTS (SELECT 1 FROM runs WHERE job_id = jobs.id AND kind IN ('qa', 'break') AND id > {_LAST_RUN})
+        THEN 'ci'
+    WHEN EXISTS (SELECT 1 FROM qa_checks c JOIN runs q ON q.id = c.run_id JOIN runs r ON r.id = {_LAST_RUN}
+                 WHERE q.job_id = jobs.id AND q.id > r.id AND c.sha = r.head_sha AND c.passed = 1) THEN 'merge'
+    ELSE 'qa'
+END;
+"""
+
+SCHEMA_VERSION = 14
 MIGRATIONS = {  # from version -> statements to the next version
     3: """
 ALTER TABLE jobs ADD COLUMN light INTEGER NOT NULL DEFAULT 0;
@@ -197,6 +222,11 @@ ALTER TABLE jobs ADD COLUMN start_retry_at TEXT;
 """,
     12: """
 ALTER TABLE projects ADD COLUMN description TEXT NOT NULL DEFAULT '';
+""",
+    13: f"""
+ALTER TABLE jobs ADD COLUMN stage TEXT NOT NULL DEFAULT 'implement' CHECK (stage IN
+    ('implement', 'ci', 'qa', 'merge', 'release', 'done'));
+{STAGE_OF_STORED_JOBS}
 """,
 }
 

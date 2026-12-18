@@ -33,6 +33,28 @@
 `cancelled` 작업의 취소는 409 `WRONG_STATE`로 거부됩니다. 결과표의 `interventions.cancelled`는 사람이 멈춘 작업만 세므로
 `failed` 작업의 취소는 세지 않습니다(그 작업의 `failed`는 그대로 1번 셉니다).
 
+### 단계(`stage`)
+
+REST API와 MCP가 돌려주는 모든 작업(`GET /jobs`의 각 항목, `GET /jobs/{id}`, 등록·취소·재시도 등 작업 경로의 응답,
+`get_job`, `search_jobs` 등)에는 `state`와 함께 `stage`가 있습니다. 작업이 있는 단계이고, `failed`와 `cancelled` 작업은 멈춘 단계입니다.
+서버가 상태를 바꿀 때마다 스스로 정하므로 `detail`로 짐작할 필요가 없습니다.
+
+| `stage` | 뜻 |
+|---|---|
+| `implement` | `queued`나 `running`: 구현 세션이 아직 서버가 검사할 PR을 내지 않음 |
+| `ci` | PR의 필수 검사(`test`, `gitleaks` 등)를 기다리거나 검사가 실패함(초안 PR 포함) |
+| `qa` | 필수 검사를 통과했고 QA 세션이나 QA 검사(`qa.yml`)가 진행 중이거나 실패함. QA가 없는 프로젝트(`qa = false`)와 `light` 작업에는 없음 |
+| `merge` | 검사(와 QA)를 통과해 `staging`에 병합하는 중. GitHub가 병합을 거부했거나 사람이 병합해야 하는 경우(`detail`이 `needs a person to merge`로 시작) 포함 |
+| `release` | `staged`: `staging`에 있고 `main` PR을 기다림 |
+| `done` | `released` |
+
+`retry`로 다시 대기열에 든 작업과 수정 작업은 `implement`부터 시작하고, 검사 중에 새 커밋이 오면 `ci`로 돌아갑니다.
+`stage`가 생기기 전에 저장된 작업은 DB를 올릴 때 이렇게 정합니다. `queued`/`running`은 `implement`, `staged`는 `release`,
+`released`는 `done`입니다. `checking`, `failed`, `cancelled`는 기록(`events`)과 마지막 구현 세션(`runs`)을 봅니다. 마지막으로
+시작한(`running`) 뒤 다시 대기열에 들었거나(`queued`, 예: `retry` 뒤 시작 전에 취소) 그 세션에 PR이 없으면 `implement`,
+`checking`이면서 `detail`이 `needs a person to merge`로 시작하면 `merge`, 그 세션 뒤의 QA 세션이 있으면(QA를 받는 작업만)
+그 PR 머리 커밋에서 통과한 `qa.yml` 검사(`qa_checks`)가 있을 때 `merge`, 없을 때 `qa`, 그 밖에는 `ci`입니다.
+
 ### 거부된 시작 다시 시도
 
 루틴 API에 닿지 못했거나 429로 답하면 세션이 시작되지 않은 것이므로 서버가 스스로 다시 시도합니다. 그동안 작업은

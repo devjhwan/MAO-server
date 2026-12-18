@@ -61,11 +61,11 @@ class Engine:
         with self.db.transaction(write=True) as conn:
             jobs.set_state(conn, job["id"], state, detail)
 
-    def _set_active(self, job: dict, state: str, detail: str = "") -> None:
-        """Like _set, unless the job was cancelled meanwhile."""
+    def _set_active(self, job: dict, state: str, detail: str = "", stage: str | None = None) -> None:
+        """Like _set, unless the job was cancelled meanwhile. `stage`: see jobs.set_state."""
         with self.db.transaction(write=True) as conn:
             if jobs.get_job(conn, job["id"])["state"] in jobs.ACTIVE:
-                jobs.set_state(conn, job["id"], state, detail)
+                jobs.set_state(conn, job["id"], state, detail, stage)
 
     # --- queued -> running
 
@@ -146,12 +146,16 @@ class Engine:
 
     def _try_merge(self, project: dict, job: dict, run: sqlite3.Row, pr: dict) -> None:
         repo, number, sha = project["repo"], pr["number"], pr["head"]["sha"]
+        stage = "ci"
         try:
-            waiting = self._waiting_for(project, pr) or self._qa(project, job, run, pr)
+            waiting = self._waiting_for(project, pr)
+            if not waiting and gets_qa(job, project):
+                stage, waiting = "qa", self._qa(project, job, run, pr)
         except NeedsPerson as exc:  # no timeout: a person merges or closes it
-            self._set_active(job, "checking", f"{jobs.NEEDS_PERSON}: {exc}")
+            self._set_active(job, "checking", f"{jobs.NEEDS_PERSON}: {exc}", "merge")
             return
         if not waiting:
+            stage = "merge"
             with self.db.transaction() as conn:
                 if jobs.get_job(conn, job["id"])["state"] not in jobs.ACTIVE:
                     return  # cancelled meanwhile
@@ -163,9 +167,9 @@ class Engine:
                 self._set(job, "staged")  # even if cancelled this instant: it is on staging
                 return
         if _timed_out(run, config.JOB_TIMEOUT_HOURS):
-            self._set_active(job, "failed", f"not ready in time: {waiting}")
+            self._set_active(job, "failed", f"not ready in time: {waiting}", stage)
         else:
-            self._set_active(job, "checking", waiting)
+            self._set_active(job, "checking", waiting, stage)
 
     def _waiting_for(self, project: dict, pr: dict) -> str:
         if pr["draft"]:
@@ -180,8 +184,6 @@ class Engine:
 
     def _qa(self, project: dict, job: dict, run: sqlite3.Row, pr: dict) -> str:
         """QA of the PR, whose checks pass. Returns what is being waited for, "" when it may merge."""
-        if not gets_qa(job, project):
-            return ""
         if config.QA_REPO is None:
             raise NeedsPerson("MAO_QA_REPO is not set")
         repo, head = project["repo"], pr["head"]["sha"]
