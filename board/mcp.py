@@ -54,7 +54,8 @@ IfMatch = Annotated[str | None, Field(description=(
 
 
 class _Amend(JobAmend):
-    job_id: Annotated[int, Field(description="The job to change: queued, running, checking or failed")]
+    job_id: Annotated[int, Field(description=(
+        "The job to change: queued, running, checking or failed; for the summary alone also staged or released"))]
     if_match: IfMatch = None
 
 
@@ -128,8 +129,9 @@ TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
         _Revise, True,
         lambda c, a: jobs.revise_job(c, a.job_id, _without(a, "job_id", JobRevise))),
     "amend_job": (
-        ("Correct the request and/or criteria of a job that is not on staging yet (queued, running, checking or failed); "
-         "what is not given stays. Sessions started afterwards get the new text, but a session already running keeps "
+        ("Correct the request and/or criteria of a job that is not on staging yet (queued, running, checking or failed), "
+         "or its summary, which may also be changed alone on a staged or released job; what is not given stays and \"\" "
+         "clears the summary. Sessions started afterwards get the new text, but a session already running keeps "
          "the old text: tell it about the change yourself with send_message. Give if_match the etag of get_job to "
          "refuse the change if the job changed since you read it."),
         _Amend, True, _amend),
