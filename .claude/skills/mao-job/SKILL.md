@@ -29,9 +29,11 @@ Follow these steps in order. Talk to the user in Korean; keep it short and to th
 
 ## 4. Issues
 - Write issue bodies in Korean Markdown, as connected paragraphs; use lists only where a list is needed.
-- Sections: `## 배경`, `## 목표`, `## 결정 사항` (current decisions under `###` topics, each with its reason and rejected alternatives), `## 범위 밖`, `## 남은 질문`, `## 관련`, `## 변경 기록`.
+- Sections: `## 배경`, `## 목표`, `## 결정 사항` (current decisions under `###` topics, each with its reason and rejected alternatives), `## 범위 밖`, `## 남은 질문`, `## 관련`.
 - Every item under `## 범위 밖` states why it is out of scope.
 - When a decision changes, update `## 결정 사항` in place.
+- Do not write a change log: the server keeps every body revision and the issue's events.
+- `## 관련` lists only links the server does not show: other issues that are not parent or child, outside documents and pull requests. Leave out parent, child and the issue's own jobs.
 
 ## 5. Report
 - Say what was registered or changed, its job or issue number, and what the user must do (for example, merge a PR that touches a protected path).
