@@ -69,6 +69,15 @@ def test_the_session_is_told_how_to_work(qa, routines):
     assert f"MAO-QA {qa.key} DONE {A}" in text
 
 
+def test_the_session_is_told_to_keep_off_the_database_and_external_services(qa, routines):
+    text = " ".join(routines.fired[1][2].split())
+    tests = text.split("## Tests", 1)[1].split("##", 1)[0]
+    assert "Tests never read or write the project's database or data files directly" in tests
+    assert "only through the project's running interface (HTTP API, pages, command line)" in tests
+    assert "Do not build fake servers or other stand-ins for external services the project calls" in tests
+    assert "left to the project's own unit tests; do not test it in QA" in tests
+
+
 def test_the_implement_session_is_told_where_qa_tests_live(qa, routines):
     text = routines.fired[0][2]
     assert "`me/qa`" in text and "`qa/job-1`" in text and "Never change the QA repository" in text

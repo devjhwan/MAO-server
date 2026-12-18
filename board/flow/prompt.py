@@ -99,6 +99,10 @@ QA repository `{qa_repo}`.
   regression, integration and security tests worth keeping; they must pass. Do not write tests that overlap existing ones.
 - Change an existing test only when the request deliberately changes the behaviour it tests, and then say in your
   comment which test and why. You may change the shared code in `lib/` and `conftest.py`.
+- Tests never read or write the project's database or data files directly. Check behaviour only through the
+  project's running interface (HTTP API, pages, command line).
+- Do not build fake servers or other stand-ins for external services the project calls. Behaviour that depends on an
+  external service is left to the project's own unit tests; do not test it in QA.
 - Run only the tests you wrote, not the whole suite. Push `{branch}` to `{qa_repo}`. If no test is worth keeping, push
   nothing.
 
