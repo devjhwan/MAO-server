@@ -33,6 +33,7 @@ MAX_ATTACKS = 3  # QA sessions per implement session
 QA_WAITING = "a QA session is checking it"
 QA_RUNNING = "the QA tests are running"
 QA_FAILED = "the QA tests failed: waiting for a fix"
+QA_DISPUTED = "the implement session says a QA test is wrong"
 RUN_FOUND_MINUTES = 10  # after starting qa.yml, by when its run must show up
 RUN_CLOCK_SKEW = timedelta(minutes=1)  # a run created this much before qa.yml was started still counts as its run
 START_RETRY = timedelta(minutes=10)  # after a start refused for a passing reason, unless it said when
@@ -80,12 +81,13 @@ class Engine:
             if job is None:
                 return
             if job["start_refused_at"] is not None:
-                record(conn, "start_retried", project["id"], job["id"], job["detail"])
+                record(conn, "job", job["id"], "start_retried", job["detail"])
             branch = new_branch(job)
             run_id = conn.execute("INSERT INTO runs (job_id, branch, started_at) VALUES (?, ?, ?)",
                                   (job["id"], branch, clock.now())).lastrowid
             jobs.set_state(conn, job["id"], "running")
-            event_id = conn.execute("SELECT MAX(id) FROM events WHERE job_id = ?", (job["id"],)).fetchone()[0]
+            event_id = conn.execute("SELECT MAX(id) FROM events WHERE item_type = 'job' AND item_id = ?",
+                                    (str(job["id"]),)).fetchone()[0]
         # Recorded as running first: a crash here can never start the job twice.
         try:
             url = self.routines.fire(project["routine_id"], token, job_text(job, project, branch))
@@ -152,7 +154,7 @@ class Engine:
             if not waiting and gets_qa(job, project):
                 stage, waiting = "qa", self._qa(project, job, run, pr)
         except NeedsPerson as exc:  # no timeout: a person merges or closes it
-            self._set_active(job, "checking", f"{jobs.NEEDS_PERSON}: {exc}", "merge")
+            self._set_active(job, "checking", f"{jobs.NEEDS_PERSON}: {exc}", exc.stage)
             return
         if not waiting:
             stage = "merge"
@@ -231,7 +233,7 @@ class Engine:
         if check["error"]:
             raise NeedsPerson(check["error"])
         if check["passed"] is not None:
-            return "" if check["passed"] else QA_FAILED
+            return "" if check["passed"] else self._qa_failed(project, pr)
 
         dispatched = _parse(check["dispatched_at"])
         found = self.github.find_run(qa_repo, qa.WORKFLOW, qa.run_name(project, head))
@@ -254,7 +256,13 @@ class Engine:
         with self.db.transaction(write=True) as conn:
             conn.execute("UPDATE qa_checks SET url = ?, passed = ?, result = ? WHERE id = ?",
                          (found["html_url"], passed, json.dumps(result, ensure_ascii=False), check["id"]))
-        return "" if passed else QA_FAILED
+        return "" if passed else self._qa_failed(project, pr)
+
+    def _qa_failed(self, project: dict, pr: dict) -> str:
+        """The QA tests failed on the head: wait for a fix, unless the implement session says a test is wrong."""
+        if qa.find_dispute(self.github.comments(project["repo"], pr["number"]), pr["head"]["sha"]):
+            raise NeedsPerson(QA_DISPUTED, "qa")
+        return QA_FAILED
 
     def _qa_error(self, check_id: int, error: str) -> NoReturn:
         with self.db.transaction(write=True) as conn:
@@ -295,8 +303,8 @@ class Engine:
         with self.db.transaction() as conn:
             waiting = [j for j in jobs.in_states(conn, project["id"], *jobs.ON_STAGING)
                        if _runs(conn, j, "qa") and not conn.execute(
-                           f"SELECT 1 FROM events WHERE job_id = ? AND type IN ({', '.join('?' * len(QA_LANDED))})",
-                           (j["id"], *QA_LANDED)).fetchone()]
+                           f"SELECT 1 FROM events WHERE item_type = 'job' AND item_id = ?"
+                           f" AND action IN ({', '.join('?' * len(QA_LANDED))})", (str(j["id"]), *QA_LANDED)).fetchone()]
         for job in waiting:
             branch = qa.branch(job)
             pr = self.github.find_pr(qa_repo, branch, "main")
@@ -326,9 +334,9 @@ class Engine:
                     self.github.delete_branch(qa_repo, branch)
                     self._event(job, "qa_merged", pr["html_url"])
 
-    def _event(self, job: dict, type_: str, detail: str) -> None:
+    def _event(self, job: dict, action: str, detail: str) -> None:
         with self.db.transaction(write=True) as conn:
-            record(conn, type_, job["project_id"], job["id"], detail)
+            record(conn, "job", job["id"], action, detail)
 
     # --- staged -> released
 

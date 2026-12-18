@@ -6,12 +6,14 @@ import httpx
 import pytest
 
 from board.core import config
+from board.flow.qa import find_dispute
 from board.flow.routines import StartRefused, StartUnknown
 
 A, B, C = "a" * 40, "b" * 40, "c" * 40
 WAITING = ("checking", "a QA session is checking it")
 RUNNING = ("checking", "the QA tests are running")
 FAILED = ("checking", "the QA tests failed: waiting for a fix")
+DISPUTED = ("checking", "needs a person to merge: the implement session says a QA test is wrong")
 
 
 @pytest.fixture
@@ -71,6 +73,80 @@ def test_the_implement_session_is_told_where_qa_tests_live(qa, routines):
     text = routines.fired[0][2]
     assert "`me/qa`" in text and "`qa/job-1`" in text and "Never change the QA repository" in text
     assert "push failing tests to your branch" not in text
+
+
+def test_the_implement_session_is_told_how_to_dispute_a_qa_test(qa, routines):
+    text = " ".join(routines.fired[0][2].split())
+    assert "first line exactly `MAO-QA-DISPUTE <commit>`" in text and "40-character head commit" in text
+    assert "push nothing for that failure and keep watching" in text
+    assert "Never post this line to avoid fixing your own code" in text
+
+
+@pytest.mark.parametrize("comments, found", [
+    ([f"MAO-QA-DISPUTE {A}\n\n`test_x` wants 2, the request says 1"], True),
+    ([f"  MAO-QA-DISPUTE {A}  "], True),
+    (["Thanks", f"MAO-QA-DISPUTE {A}"], True),
+    ([f"MAO-QA-DISPUTE {B}"], False),
+    ([f"MAO-QA-DISPUTE {A} test_x is wrong"], False),
+    ([f"I disagree. MAO-QA-DISPUTE {A}"], False),
+    ([f"Why\nMAO-QA-DISPUTE {A}"], False),
+    ([f"MAO-QA-DISPUTE {A[:7]}"], False),
+    ([f"mao-qa-dispute {A}"], False),
+    ([], False),
+])
+def test_find_dispute(comments, found):
+    assert find_dispute(comments, A) is found
+
+
+def test_a_short_sha_is_never_disputed():
+    assert not find_dispute(["MAO-QA-DISPUTE abc"], "abc")
+
+
+def test_a_disputed_failure_needs_a_person_at_qa(qa, engine, github, job):
+    qa.done(A)
+    qa.finish(A, passed=False)
+    github.said.append(f"MAO-QA-DISPUTE {A}\n\n`test_divide` contradicts the request")
+    engine.tick()
+    assert qa.state == DISPUTED and job(qa.id)["stage"] == "qa"
+    assert not github.calls and len(github.dispatched) == 1
+
+
+def test_a_dispute_already_there_when_qa_fails_counts(qa, engine, github):
+    qa.done(A)
+    github.said.append(f"MAO-QA-DISPUTE {A}")
+    qa.finish(A, passed=False)
+    assert qa.state == DISPUTED
+
+
+def test_a_dispute_of_another_commit_is_ignored(qa, engine, github):
+    qa.done(A)
+    qa.finish(A, passed=False)
+    github.said.append(f"MAO-QA-DISPUTE {B}")
+    engine.tick()
+    assert qa.state == FAILED
+
+
+def test_a_dispute_of_a_passed_check_is_ignored(qa, github):
+    github.said.append(f"MAO-QA-DISPUTE {A}")
+    qa.done(A)
+    qa.finish(A)
+    assert qa.state[0] == "staged" and github.calls == [("merge", 1, A)]
+
+
+def test_a_new_commit_after_a_dispute_runs_qa_again(qa, engine, github, routines):
+    github.branches.add(("me/qa", "qa/job-1"))
+    qa.done(A)
+    qa.finish(A, passed=False)
+    github.said.append(f"MAO-QA-DISPUTE {A}")
+    engine.tick()
+    assert qa.state == DISPUTED
+    qa.push(B)
+    assert qa.state == RUNNING and github.dispatched[-1] == ("me/qa", "qa.yml", "qa/job-1", {"project": "lab", "sha": B})
+    qa.finish(B, passed=False)
+    assert qa.state == FAILED, "the old dispute is not about the new head"
+    qa.push(C)
+    qa.finish(C)
+    assert qa.state[0] == "staged" and len(routines.fired) == 2
 
 
 def test_done_starts_qa_yml_on_main_without_a_qa_branch(qa, github, job):
@@ -292,7 +368,7 @@ def staged(qa, github):
 
 
 def _events(job, job_id):
-    return [(e["type"], e["detail"]) for e in job(job_id)["events"] if e["type"].startswith("qa_")]
+    return [(e["action"], e["detail"]) for e in job(job_id)["events"] if e["action"].startswith("qa_")]
 
 
 def test_qa_tests_are_merged_once_their_check_passes(staged, engine, github, job):
@@ -361,7 +437,7 @@ def test_a_check_that_could_not_start_is_run_again(qa, engine, github, routines,
     assert "could not start qa.yml" in errored["error"], "kept as history"
     assert (new["run_id"], new["sha"], new["ref"]) == (errored["run_id"], A, "qa/job-1")
     assert (new["dispatched_at"], new["error"], new["passed"]) == (None, None, None)
-    assert [(e["type"], e["detail"]) for e in job(qa.id)["events"] if e["type"] == "qa_retried"] == [
+    assert [(e["action"], e["detail"]) for e in job(qa.id)["events"] if e["action"] == "qa_retried"] == [
         ("qa_retried", "gave the token Actions write")]
 
     engine.tick()
@@ -391,7 +467,7 @@ def test_a_re_run_waits_for_its_own_run(qa, engine, github, client, clock):
     github.find_run = find_run
     qa.finish(A, passed=False)
     assert qa.state == FAILED and "https://github.com/run/2" in github.commented[-1][2]
-    assert [e["detail"] for e in client.get(f"/jobs/{qa.id}").json()["events"] if e["type"] == "qa_retried"] == [""]
+    assert [e["detail"] for e in client.get(f"/jobs/{qa.id}").json()["events"] if e["action"] == "qa_retried"] == [""]
 
 
 def test_a_re_run_that_errs_again_can_be_retried_again(qa, engine, github, client):

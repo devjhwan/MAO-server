@@ -1,14 +1,21 @@
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel
+from pydantic import AfterValidator, BaseModel
 
+from board.core.events import SYSTEM
 from board.core.models import Line, Strict
 
 Scope = Literal["read", "write", "admin"]
 
 
+def _not_system(name: str) -> str:
+    if name == SYSTEM:
+        raise ValueError(f"{SYSTEM!r} names the server's own changes")
+    return name
+
+
 class TokenCreate(Strict):
-    name: Line
+    name: Annotated[Line, AfterValidator(_not_system)]
     scope: Scope
 
 

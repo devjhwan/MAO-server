@@ -63,3 +63,10 @@ def test_server_refuses_to_start_without_an_admin(tmp_path, monkeypatch, token):
     monkeypatch.setattr(config, "ADMIN_TOKEN", token)
     with pytest.raises(RuntimeError, match="MAO_ADMIN_TOKEN"):
         create_app(tmp_path / "x.db")
+
+
+def test_no_token_is_named_system(client):
+    r = client.post("/auth/tokens", json={"name": " system ", "scope": "read"})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "INVALID_REQUEST"
+    assert client.get("/auth/tokens").json() == []
+    assert client.post("/auth/tokens", json={"name": "system-2", "scope": "read"}).status_code == 201

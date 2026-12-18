@@ -5,7 +5,7 @@ import sqlite3
 
 from board.core.clock import now
 from board.core.errors import ApiError
-from board.core.events import record
+from board.core.events import of_item, record
 from board.projects.models import ProjectCreate, ProjectPatch
 
 
@@ -18,6 +18,10 @@ def get_project(conn: sqlite3.Connection, project_id: str) -> dict:
     if row is None:
         raise ApiError(404, "PROJECT_NOT_FOUND", f"project {project_id} not found")
     return _project(row)
+
+
+def get_details(conn: sqlite3.Connection, project_id: str) -> dict:
+    return {**get_project(conn, project_id), "events": of_item(conn, "project", project_id)}
 
 
 def list_projects(conn: sqlite3.Connection) -> list[dict]:
@@ -36,7 +40,7 @@ def create_project(conn: sqlite3.Connection, body: ProjectCreate) -> dict:
         )
     except sqlite3.IntegrityError:
         raise ApiError(409, "PROJECT_EXISTS", "a project with this id or repo already exists") from None
-    record(conn, "project_created", body.id)
+    record(conn, "project", body.id, "created")
     return get_project(conn, body.id)
 
 
@@ -47,5 +51,5 @@ def update_project(conn: sqlite3.Connection, project_id: str, patch: ProjectPatc
         conn.execute(f"UPDATE projects SET {column} = ? WHERE id = ?",
                      (json.dumps(value) if column == "checks" else value, project_id))
     if new:
-        record(conn, "project_updated", project_id, detail=json.dumps(new, ensure_ascii=False))
+        record(conn, "project", project_id, "updated", json.dumps(new, ensure_ascii=False))
     return get_project(conn, project_id)

@@ -21,7 +21,7 @@ def test_a_running_or_checking_job_is_resumed(client, add, engine, github, job, 
     assert r.status_code == 200, r.text
     assert (r.json()["state"], r.json()["detail"]) == (before["state"], before["detail"])
     assert before["state"] == ("checking" if pr else "running")
-    assert job(job_id)["events"][-1]["type"] == "resumed" and job(job_id)["events"][-1]["detail"] == "usage limit reset"
+    assert job(job_id)["events"][-1]["action"] == "resumed" and job(job_id)["events"][-1]["detail"] == "usage limit reset"
     assert resume(client, job_id).status_code == 200 and job(job_id)["events"][-1]["detail"] == ""
 
 
@@ -66,4 +66,4 @@ def test_record_resume_tool(client, add, engine, job):
     engine.tick()
     error, text = tool(job_id=job_id, reason="usage limit")
     assert not error and json.loads(text)["state"] == "running"
-    assert [(e["type"], e["detail"]) for e in job(job_id)["events"]][-1] == ("resumed", "usage limit")
+    assert [(e["action"], e["detail"]) for e in job(job_id)["events"]][-1] == ("resumed", "usage limit")

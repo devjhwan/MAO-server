@@ -22,9 +22,15 @@ def list_projects(request: Request):
         return service.list_projects(conn)
 
 
+@router.get("/projects/{project_id}")
+def get_project(project_id: str, request: Request):
+    with read(request) as conn:
+        return service.get_details(conn, project_id)
+
+
 @router.patch("/projects/{project_id}", response_model=Project)
 def update_project(project_id: str, body: ProjectPatch, request: Request, if_match: Annotated[str | None, Header()] = None):
-    """There is no single-project GET: If-Match is compared with the ETag of the project as GET /projects lists it."""
+    """If-Match is compared with the ETag of the project as GET /projects lists it, without its events."""
     with write(request) as conn:
         etag.check_match(if_match, Project.model_validate(service.get_project(conn, project_id)).model_dump(mode="json"))
         return service.update_project(conn, project_id, body)

@@ -92,7 +92,7 @@ def test_hand_over_work(tool, lab):
     assert tool("cancel_job", job_id=job_id)["state"] == "cancelled"
     assert tool("retry_job", job_id=job_id)["state"] == "queued"
     assert "not stopped by a qa.yml check that ended in an error" in tool("retry_qa_check", job_id=job_id)
-    assert [e["type"] for e in tool("get_job", job_id=job_id)["events"]] == ["queued", "cancelled", "queued"]
+    assert [e["action"] for e in tool("get_job", job_id=job_id)["events"]] == ["queued", "cancelled", "queued"]
 
 
 def test_request_a_revision(tool, client, lab):
