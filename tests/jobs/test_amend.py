@@ -20,7 +20,7 @@ def test_a_job_not_on_staging_is_amended(client, add, job, state):
     assert r.status_code == 200, r.text
     assert (r.json()["request"], r.json()["criteria"], r.json()["state"]) == (NEW["request"], NEW["criteria"], state)
     event = job(job_id)["events"][-1]
-    assert event["type"] == "amended"
+    assert event["action"] == "amended"
     assert json.loads(event["detail"]) == {"request": "Please add it", "criteria": ["it works"]}
 
 
@@ -37,7 +37,7 @@ def test_previous_values_are_kept_in_full(client, add, job):
     job_id = add(request="x" * 8000)
     client.patch(f"/jobs/{job_id}", json={"request": "short"})
     client.patch(f"/jobs/{job_id}", json={"request": "shorter"})
-    details = [json.loads(e["detail"]) for e in job(job_id)["events"] if e["type"] == "amended"]
+    details = [json.loads(e["detail"]) for e in job(job_id)["events"] if e["action"] == "amended"]
     assert details == [{"request": "x" * 8000}, {"request": "short"}]
 
 
@@ -47,7 +47,7 @@ def test_other_states_are_refused(client, add, job, state):
     set_state(client, job_id, state)
     r = client.patch(f"/jobs/{job_id}", json=NEW)
     assert r.status_code == 409 and state in r.text
-    assert job(job_id)["request"] == "Please add it" and job(job_id)["events"][-1]["type"] != "amended"
+    assert job(job_id)["request"] == "Please add it" and job(job_id)["events"][-1]["action"] != "amended"
 
 
 @pytest.mark.parametrize("body", [{}, {"request": " "}, {"request": None}, {"criteria": []}, {"criteria": ["a\nb"]},

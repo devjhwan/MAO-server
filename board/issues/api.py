@@ -30,6 +30,18 @@ def get_issue(issue_id: int, request: Request):
         return service.get_details(conn, issue_id)
 
 
+@router.get("/issues/{issue_id}/revisions")
+def list_revisions(issue_id: int, request: Request):
+    with read(request) as conn:
+        return service.list_revisions(conn, issue_id)
+
+
+@router.get("/issues/{issue_id}/revisions/{revision_id}")
+def get_revision(issue_id: int, revision_id: int, request: Request):
+    with read(request) as conn:
+        return service.get_revision(conn, issue_id, revision_id)
+
+
 @router.patch("/issues/{issue_id}")
 def update_issue(issue_id: int, body: IssuePatch, request: Request, if_match: Annotated[str | None, Header()] = None):
     with write(request) as conn:

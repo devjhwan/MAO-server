@@ -53,7 +53,7 @@ def test_from_request_to_release(started, engine, job, github, routines):
     release["merged_at"] = "now"
     engine.tick()
     assert job(job_id)["state"] == "released"
-    assert [e["type"] for e in job(job_id)["events"]] == ["queued", "running", "checking", "staged", "released"]
+    assert [e["action"] for e in job(job_id)["events"]] == ["queued", "running", "checking", "staged", "released"]
     assert len(routines.fired) == 1
 
 
@@ -201,7 +201,7 @@ def test_refused_start_fails_the_job(add, engine, job, routines):
 
 
 def types(job, job_id):
-    return [e["type"] for e in job(job_id)["events"]]
+    return [e["action"] for e in job(job_id)["events"]]
 
 
 @pytest.fixture
@@ -234,7 +234,7 @@ def test_a_passing_refusal_is_tried_again_every_10_minutes(refused, engine, job,
     assert j["runs"][0]["session_url"] == "https://claude.ai/code/session"
     assert (j["start_refused_at"], j["start_retry_at"]) == (None, None)
     assert types(job, refused) == ["queued", "start_retried", "start_retried", "running"]
-    assert [e["detail"] for e in j["events"] if e["type"] == "start_retried"] == [
+    assert [e["detail"] for e in j["events"] if e["action"] == "start_retried"] == [
         "routine API answered 429: busy", "could not reach the routine API: down"]
 
 

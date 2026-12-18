@@ -12,11 +12,15 @@ import sqlite3
 from board.core.clock import now
 from board.core.db import row_by_id, storable
 from board.core.errors import ApiError
+from board.core.events import actor, record
 from board.core.pages import page
 from board.issues.models import IssueClose, IssueCreate, IssuePatch, IssueQuery
+from board.jobs.models import NEEDS_PERSON
 from board.projects.service import get_project
 
 MAX_DEPTH = 8
+# The actions of a linked job shown in its issue's events, besides checking when it stops for a person to merge.
+JOB_ACTIONS = ("queued", "staged", "released", "failed", "cancelled")
 
 
 def _issue(row: sqlite3.Row) -> dict:
@@ -36,7 +40,32 @@ def get_details(conn: sqlite3.Connection, issue_id: int) -> dict:
                                                    (issue_id,))]
     issue["children"] = [dict(r) for r in conn.execute(
         "SELECT id, title, state FROM issues WHERE parent_id = ? ORDER BY id", (issue_id,))]
+    issue["events"] = [dict(r) for r in conn.execute(
+        "SELECT * FROM events WHERE (item_type = 'issue' AND item_id = ?) OR (item_type = 'job' AND item_id IN"
+        " (SELECT CAST(id AS TEXT) FROM jobs WHERE issue_id = ?) AND (action IN (?, ?, ?, ?, ?)"
+        " OR (action = 'checking' AND substr(detail, 1, ?) = ?))) ORDER BY id",
+        (str(issue_id), issue_id, *JOB_ACTIONS, len(NEEDS_PERSON), NEEDS_PERSON))]
     return issue
+
+
+def list_revisions(conn: sqlite3.Connection, issue_id: int) -> list[dict]:
+    get_issue(conn, issue_id)
+    return [dict(r) for r in conn.execute(
+        "SELECT id, title, actor, at FROM issue_revisions WHERE issue_id = ? ORDER BY id", (issue_id,))]
+
+
+def get_revision(conn: sqlite3.Connection, issue_id: int, revision_id: int) -> dict:
+    get_issue(conn, issue_id)
+    row = row_by_id(conn, "issue_revisions", revision_id)
+    if row is None or row["issue_id"] != issue_id:
+        raise ApiError(404, "REVISION_NOT_FOUND", f"revision {revision_id} of issue {issue_id} not found")
+    return dict(row)
+
+
+def _revise(conn: sqlite3.Connection, issue_id: int, title: str, body: str) -> int:
+    """Store the whole title and body after a change; the id of the revision."""
+    return conn.execute("INSERT INTO issue_revisions (issue_id, title, body, actor, at) VALUES (?, ?, ?, ?, ?)",
+                        (issue_id, title, body, actor(), now())).lastrowid
 
 
 def _lineage(conn: sqlite3.Connection, issue_id: int) -> list[int]:
@@ -104,6 +133,8 @@ def create_issue(conn: sqlite3.Connection, body: IssueCreate) -> dict:
         " VALUES (?, ?, ?, 'open', ?, ?, ?)",
         (json.dumps(body.project_ids), body.title, body.body, ts, ts, body.parent_id),
     ).lastrowid
+    _revise(conn, issue_id, body.title, body.body)
+    record(conn, "issue", issue_id, "created")
     return get_issue(conn, issue_id)
 
 
@@ -126,7 +157,20 @@ def update_issue(conn: sqlite3.Connection, issue_id: int, patch: IssuePatch) -> 
     if new:
         sets = ", ".join(f"{column} = ?" for column in new)  # column names are model field names
         conn.execute(f"UPDATE issues SET {sets}, updated_at = ? WHERE id = ?", (*new.values(), now(), issue_id))
-    return get_issue(conn, issue_id)
+    after = get_issue(conn, issue_id)
+    if (after["title"], after["body"]) != (issue["title"], issue["body"]):
+        record(conn, "issue", issue_id, "edited", f"revision {_revise(conn, issue_id, after['title'], after['body'])}")
+    if after["parent_id"] != issue["parent_id"]:
+        record(conn, "issue", issue_id, "parent_changed",
+               f"{_or_none(issue['parent_id'])} → {_or_none(after['parent_id'])}")
+    if after["project_ids"] != issue["project_ids"]:
+        record(conn, "issue", issue_id, "projects_changed",
+               f"{', '.join(issue['project_ids'])} → {', '.join(after['project_ids'])}")
+    return after
+
+
+def _or_none(parent_id: int | None) -> str:
+    return "none" if parent_id is None else str(parent_id)
 
 
 def close_issue(conn: sqlite3.Connection, issue_id: int, body: IssueClose) -> dict:
@@ -143,6 +187,7 @@ def close_issue(conn: sqlite3.Connection, issue_id: int, body: IssueClose) -> di
     ts = now()
     conn.execute("UPDATE issues SET state = 'closed', close_reason = ?, closed_at = ?, updated_at = ? WHERE id = ?",
                  (body.reason, ts, ts, issue_id))
+    record(conn, "issue", issue_id, "closed", body.reason)
     return get_issue(conn, issue_id)
 
 
@@ -154,5 +199,6 @@ def reopen_issue(conn: sqlite3.Connection, issue_id: int) -> dict:
         raise ApiError(409, "ISSUE_PARENT_CLOSED", f"issue {issue_id} is under issue {issue['parent_id']}, which is closed")
     conn.execute("UPDATE issues SET state = 'open', close_reason = NULL, closed_at = NULL, updated_at = ? WHERE id = ?",
                  (now(), issue_id))
+    record(conn, "issue", issue_id, "reopened")
     return get_issue(conn, issue_id)
 

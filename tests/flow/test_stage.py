@@ -75,7 +75,7 @@ def test_without_qa_never_qa(client, checking, engine, github, job, project_qa, 
     client.patch("/projects/lab", json={"qa": project_qa})
     job_id = checking(light=light, check="success")
     assert stage(job, job_id) == ("staged", "release")
-    assert [e["type"] for e in job(job_id)["events"]] == ["queued", "running", "staged"]
+    assert [e["action"] for e in job(job_id)["events"]] == ["queued", "running", "staged"]
 
 
 def test_qa_false_stops_in_ci_or_merge(client, checking, engine, github, job, clock):

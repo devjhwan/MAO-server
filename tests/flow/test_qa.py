@@ -292,7 +292,7 @@ def staged(qa, github):
 
 
 def _events(job, job_id):
-    return [(e["type"], e["detail"]) for e in job(job_id)["events"] if e["type"].startswith("qa_")]
+    return [(e["action"], e["detail"]) for e in job(job_id)["events"] if e["action"].startswith("qa_")]
 
 
 def test_qa_tests_are_merged_once_their_check_passes(staged, engine, github, job):
@@ -361,7 +361,7 @@ def test_a_check_that_could_not_start_is_run_again(qa, engine, github, routines,
     assert "could not start qa.yml" in errored["error"], "kept as history"
     assert (new["run_id"], new["sha"], new["ref"]) == (errored["run_id"], A, "qa/job-1")
     assert (new["dispatched_at"], new["error"], new["passed"]) == (None, None, None)
-    assert [(e["type"], e["detail"]) for e in job(qa.id)["events"] if e["type"] == "qa_retried"] == [
+    assert [(e["action"], e["detail"]) for e in job(qa.id)["events"] if e["action"] == "qa_retried"] == [
         ("qa_retried", "gave the token Actions write")]
 
     engine.tick()
@@ -391,7 +391,7 @@ def test_a_re_run_waits_for_its_own_run(qa, engine, github, client, clock):
     github.find_run = find_run
     qa.finish(A, passed=False)
     assert qa.state == FAILED and "https://github.com/run/2" in github.commented[-1][2]
-    assert [e["detail"] for e in client.get(f"/jobs/{qa.id}").json()["events"] if e["type"] == "qa_retried"] == [""]
+    assert [e["detail"] for e in client.get(f"/jobs/{qa.id}").json()["events"] if e["action"] == "qa_retried"] == [""]
 
 
 def test_a_re_run_that_errs_again_can_be_retried_again(qa, engine, github, client):
