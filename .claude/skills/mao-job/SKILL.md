@@ -41,7 +41,14 @@ Follow these steps in order. Talk to the user in Korean; keep it short and to th
 - Do not write a change log: the server keeps every body revision and the issue's events.
 - `## 관련` lists only links the server does not show: other issues that are not parent or child, outside documents and pull requests. Leave out parent, child and the issue's own jobs.
 
-## 5. Report
+## 5. Record usage
+- When a job is released (its release pull request is merged), record usage for each of its runs that has none yet (`GET /projects/{id}/results` shows `unmeasured`).
+- For each run: session id = the run's `session_url` id with `cse_` replaced by `session_`. Call `get_session` with it and take `external_metadata.usage` (`input_tokens`, `output_tokens`, `cache_write_tokens`, `cache_read_tokens`, `cost_usd`).
+- Send them with `PUT /runs/{run_id}/usage` (or the `record_usage` MCP tool).
+- Skip a run whose session is still running or has no usage; it stays unmeasured. Do not use `list_events` for this (it costs far more tokens).
+- `cost_usd` is the API list price, for comparison only, not what the subscription is charged.
+
+## 6. Report
 - Say what was registered or changed, its job or issue number, and what the user must do (for example, merge a PR that touches a protected path).
 
 ## Never
