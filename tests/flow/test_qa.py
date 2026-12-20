@@ -78,6 +78,16 @@ def test_the_session_is_told_to_keep_off_the_database_and_external_services(qa, 
     assert "left to the project's own unit tests; do not test it in QA" in tests
 
 
+def test_the_session_is_told_to_write_playwright_specs(qa, routines):
+    tests = " ".join(routines.fired[1][2].split()).split("## Tests", 1)[1].split("##", 1)[0]
+    assert "New tests are TypeScript Playwright Test specs, written the way the README says" in tests
+    assert "Add no new pytest tests; existing pytest tests may still be changed" in tests
+    assert "create it in your branch the way the README describes adding a project" in tests
+    assert "schema sweep" not in tests
+    assert "For a change to a screen, test the affected screens in phone and desktop using the project's fixtures" in tests
+    assert "add fixture states when the change needs them" in tests
+
+
 def test_the_implement_session_is_told_where_qa_tests_live(qa, routines):
     text = routines.fired[0][2]
     assert "`me/qa`" in text and "`qa/job-1`" in text and "Never change the QA repository" in text
