@@ -11,9 +11,8 @@ description: Extra checks for MAO jobs that change a screen, style or component 
 - Look for states that mean something different but share one look today (for example waiting vs. in progress).
 
 ## 2. See the screen
-- Before proposing: open the real staging site with Playwright at 360px wide (phone) and 1280px wide (desktop). The proxy adds the Access credentials; never handle the token. Look only at the screens the change affects; open panels and change filters where it matters.
-- Check wrapping, overflow, alignment and spacing at both widths yourself.
-- After the job's QA run: read the screenshots in its QA report for the affected screens before reporting to the user.
+- Do not open the staging site yourself unless the user asks. QA tests the screens.
+- After the job's QA run: read the result and the screenshots of the affected screens in its qa-report artifact, and report them to the user.
 - A job that changes a screen is never registered as `light`, so QA always runs.
 
 ## 3. Rules every request repeats

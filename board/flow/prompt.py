@@ -94,7 +94,11 @@ QA repository `{qa_repo}`.
 ## Tests
 - Write the tests you checked it with in `{qa_repo}`, on a branch `{branch}` made from its `main`, the way its README
   says. This project's tests are in `projects/{project['id']}/`. If that folder does not exist yet, create it in
-  your branch the same way as the existing projects: `project.toml`, `conftest.py` and the schema sweep test.
+  your branch the way the README describes adding a project.
+- New tests are TypeScript Playwright Test specs, written the way the README says. Add no new pytest tests; existing
+  pytest tests may still be changed as below.
+- For a change to a screen, test the affected screens in phone and desktop using the project's fixtures, and add
+  fixture states when the change needs them.
 - For what is broken, write tests that fail because of it, each for the reason you mean. For the rest, write the
   regression, integration and security tests worth keeping; they must pass. Do not write tests that overlap existing ones.
 - Change an existing test only when the request deliberately changes the behaviour it tests, and then say in your
