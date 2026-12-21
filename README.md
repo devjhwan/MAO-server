@@ -277,7 +277,7 @@ MCP에서는 `get_issue`, `get_job`의 결과에 `etag`(같은 항목의 `GET` �
 | `MAO_ROUTINE_TOKEN` | 모든 프로젝트가 함께 쓰는 루틴의 토큰. 루틴이 따로 있는 프로젝트는 `MAO_ROUTINE_TOKEN_<프로젝트>` (예: `MAO_ROUTINE_TOKEN_MAO_LAB`) |
 | `MAO_GITHUB_WEBHOOK_SECRET` | webhook 비밀값. 없으면 webhook을 끄고 주기적으로만 확인 |
 | `MAO_POLL_SECONDS` | 확인 주기(기본 120초) |
-| `MAO_JOB_TIMEOUT_HOURS` | 작업 제한 시간(기본 6시간). 거부된 시작을 다시 시도하는 기간도 같습니다 |
+| `MAO_JOB_TIMEOUT_HOURS` | 작업 제한 시간(기본 6시간). 작업의 마지막 진행(그 작업의 가장 최근 세션(구현·QA) 시작, 가장 최근 `resumed` 기록, PR head 커밋의 committer 시각 중 가장 늦은 때. 커밋 시각을 읽지 못하면 빼고 봄)부터 셉니다. 그 뒤로 진행이 없으면 PR이 없을 때 `no pull request in time`, 있을 때 `not ready in time: ...`으로 `failed`가 됩니다. 거부된 시작을 다시 시도하는 기간도 같습니다 |
 | `MAO_QA_REPO` | QA 저장소(`owner/name`). 기본값 없음. 없으면 QA가 필요한 작업은 병합하지 않습니다. `MAO_GITHUB_TOKEN`에 이 저장소의 Contents·Pull requests 쓰기와 Actions 쓰기를 줍니다 |
 | `MAO_QA_TIMEOUT_HOURS` | QA 세션이 DONE 댓글을 남길 제한 시간(기본 1시간) |
 | `MAO_JOBS_DB_PATH`, `MAO_HOST`, `MAO_PORT` | 기본 `data/jobs.db`, `127.0.0.1`, `8000` |

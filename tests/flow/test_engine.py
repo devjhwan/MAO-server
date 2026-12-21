@@ -139,18 +139,67 @@ def test_closed_pr_fails_the_job_and_retry_uses_a_new_branch(started, engine, jo
     assert len(routines.fired) == 2
 
 
-@pytest.mark.parametrize("with_pr", [False, True])
-def test_timeout(add, engine, job, github, clock, with_pr):
+@pytest.mark.parametrize("with_pr, detail", [(False, "no pull request in time"),
+                                               (True, "not ready in time: the pull request is a draft")])
+def test_timeout(add, engine, job, github, clock, with_pr, detail):
     job_id = add()
     engine.tick()
     if with_pr:
-        github.open("claude/job-1-1")
+        pr = github.open("claude/job-1-1", draft=True)
+        github.committed[pr["head"]["sha"]] = clock.now.isoformat()
     clock.advance(hours=5)
     engine.tick()
     assert job(job_id)["state"] in ("running", "checking")
-    clock.advance(hours=2)
+    clock.advance(hours=1, seconds=1)
     engine.tick()
-    assert job(job_id)["state"] == "failed"
+    assert state(job, job_id) == ("failed", detail)
+
+
+def test_a_job_timeout_counts_from_the_latest_run(add, engine, job, github, clock, monkeypatch):
+    monkeypatch.setattr(config, "QA_TIMEOUT_HOURS", 24)
+    job_id = add(light=False)
+    engine.tick()
+    clock.advance(hours=5)
+    pr = github.open("claude/job-1-1")
+    github.checks[pr["head"]["sha"]] = "success"
+    engine.tick()  # starts the QA session
+    clock.advance(hours=6)
+    engine.tick()
+    assert state(job, job_id) == ("checking", "a QA session is checking it")
+    clock.advance(seconds=1)
+    engine.tick()
+    assert state(job, job_id) == ("failed", "not ready in time: a QA session is checking it")
+
+
+@pytest.mark.parametrize("with_pr, detail", [(False, "no pull request in time"),
+                                               (True, "not ready in time: the pull request is a draft")])
+def test_a_resume_resets_the_job_timeout(add, engine, job, github, clock, client, with_pr, detail):
+    job_id = add()
+    engine.tick()
+    if with_pr:
+        github.open("claude/job-1-1", draft=True)
+    clock.advance(hours=5)
+    assert client.post(f"/jobs/{job_id}/resumed").status_code == 200
+    clock.advance(hours=6)
+    engine.tick()
+    assert job(job_id)["state"] in ("running", "checking")
+    clock.advance(seconds=1)
+    engine.tick()
+    assert state(job, job_id) == ("failed", detail)
+
+
+def test_a_new_head_commit_resets_the_job_timeout(add, engine, job, github, clock):
+    job_id = add()
+    engine.tick()
+    pr = github.open("claude/job-1-1", draft=True)
+    clock.advance(hours=5)
+    github.committed[pr["head"]["sha"]] = clock.now.isoformat().replace("+00:00", "Z")
+    clock.advance(hours=6)
+    engine.tick()
+    assert state(job, job_id) == ("checking", "the pull request is a draft")
+    clock.advance(seconds=1)
+    engine.tick()
+    assert state(job, job_id) == ("failed", "not ready in time: the pull request is a draft")
 
 
 def test_one_job_at_a_time_and_the_next_starts_after_staging(started, add, engine, job, github, routines):
