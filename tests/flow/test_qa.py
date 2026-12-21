@@ -546,3 +546,144 @@ def test_an_error_on_an_older_commit_is_not_re_run(qa, engine, github, client):
     with client.app.state.db.transaction(write=True) as conn:  # the head moved on since the error
         conn.execute("UPDATE runs SET head_sha = ? WHERE kind = 'implement'", (B,))
     assert _wrong_state(client, qa.id)
+
+
+# --- a person judges the QA tests that failed
+
+
+def _judge(client, job_id, wrong, reason="the request says 2"):
+    return client.post(f"/jobs/{job_id}/qa-test/judge", json={"wrong": wrong, "reason": reason})
+
+
+def _judged(job, job_id):
+    return [e["detail"] for e in job(job_id)["events"] if e["action"] == "qa_judged"]
+
+
+def _failed(qa, github, engine, dispute=False):
+    github.branches.add(("me/qa", "qa/job-1"))
+    qa.done(A)
+    qa.finish(A, passed=False, failures=[{"test": "test_divide", "message": "1/0"},
+                                         {"test": "test_schema", "message": "wants 16"}])
+    if dispute:
+        github.said.append(f"MAO-QA-DISPUTE {A}\n\n`test_schema` hard-codes the version")
+        engine.tick()
+
+
+@pytest.mark.parametrize("dispute", [False, True], ids=["waiting for a fix", "disputed"])
+def test_tests_judged_wrong_are_fixed_by_a_qa_session(qa, engine, github, routines, client, job, dispute):
+    _failed(qa, github, engine, dispute)
+    assert qa.state == (DISPUTED if dispute else FAILED)
+    r = _judge(client, qa.id, True, "the schema version changes\nwith every migration")
+    assert r.status_code == 200, r.text
+    assert _judged(job, qa.id) == ["wrong: the schema version changes\nwith every migration"]
+
+    engine.tick()
+    assert len(routines.fired) == 3 and qa.state == WAITING
+    text = " ".join(routines.fired[-1][2].split())
+    assert text.startswith(f"QA fix of job 1 of me/lab: pull request #1, branch `claude/job-1-1`, commit {A}")
+    assert "- `test_divide`: 1/0 - `test_schema`: wants 16" in text
+    assert "> the schema version changes > with every migration" in text
+    assert "Fix only these tests on the existing branch `qa/job-1` so that they test the request correctly" in text
+    assert "Keep every other test and every rule of the QA prompt below" in text and "## Tests" in text
+    assert f"post the done line below for the same commit {A}" in text and f"MAO-QA {qa.key} DONE {A}" in text
+    engine.tick()
+    assert len(routines.fired) == 3, "one fix session"
+
+    qa.done(A)
+    assert github.dispatched[-1] == ("me/qa", "qa.yml", "qa/job-1", {"project": "lab", "sha": A})
+    assert len(github.dispatched) == 2 and qa.state == RUNNING
+    qa.finish(A, passed=False)
+    assert qa.state == FAILED, "a dispute of a judged head no longer stops the job"
+    qa.push(B)
+    assert github.dispatched[-1][2:] == ("qa/job-1", {"project": "lab", "sha": B})
+    qa.finish(B)
+    assert qa.state[0] == "staged" and github.calls == [("merge", 1, B)]
+
+
+def test_fixed_tests_that_pass_merge_the_same_commit(qa, engine, github, client):
+    _failed(qa, github, engine)
+    _judge(client, qa.id, True)
+    engine.tick()
+    qa.done(A)
+    qa.finish(A)
+    assert qa.state[0] == "staged" and github.calls == [("merge", 1, A)]
+
+
+def test_a_refused_fix_session_is_started_again(qa, engine, github, routines, client):
+    _failed(qa, github, engine)
+    _judge(client, qa.id, True)
+    routines.error = StartRefused("busy")
+    engine.tick()
+    assert qa.state == ("checking", "could not start the QA session: busy")
+    routines.error = None
+    engine.tick()
+    assert qa.state == WAITING and routines.fired[-1][2].startswith("QA fix")
+
+
+def test_tests_judged_right_send_the_job_back_to_its_fix(qa, engine, github, routines, client, job):
+    _failed(qa, github, engine, dispute=True)
+    assert _judge(client, qa.id, False, "1/0 must be refused").status_code == 200
+    assert _judged(job, qa.id) == ["right: 1/0 must be refused"]
+    engine.tick()
+    assert qa.state == FAILED and job(qa.id)["stage"] == "qa"
+    body = github.commented[-1][2]
+    assert body == (f"MAO-QA-JUDGED {A} right\n\nA person checked the failing QA tests: they are right. Fix the code."
+                    "\n\n1/0 must be refused")
+    github.said.append(body)
+    engine.tick()
+    assert qa.state == FAILED and len(github.commented) == 2, "said once"
+    assert len(routines.fired) == 2 and len(github.dispatched) == 1
+
+    qa.push(B)
+    qa.finish(B, passed=False)
+    assert qa.state == FAILED
+    github.said.append(f"MAO-QA-DISPUTE {B}")
+    engine.tick()
+    assert qa.state == DISPUTED, "the judgement applies to its head only"
+
+
+def test_judgements_are_counted_apart(qa, engine, github, client):
+    _failed(qa, github, engine)
+    _judge(client, qa.id, True)
+    engine.tick()
+    qa.done(A)
+    qa.finish(A, passed=False)
+    _judge(client, qa.id, False)
+    row, = client.get("/projects/lab/results").json()
+    assert row["interventions"]["qa_judged"] == 2 and row["interventions"]["qa_retried"] == 0
+
+
+def _judge_refused(client, job_id):
+    r = _judge(client, job_id, True)
+    return r.status_code == 409 and r.json()["error"]["code"] == "WRONG_STATE"
+
+
+@pytest.mark.parametrize("situation", [
+    lambda qa, github, client, engine: None,  # no check yet
+    lambda qa, github, client, engine: qa.done(A),  # running
+    lambda qa, github, client, engine: (qa.done(A), qa.finish(A)),
+    _failing_dispatch,
+    lambda qa, github, client, engine: (_failed(qa, github, engine), _judge(client, qa.id, False)),  # judged already
+    lambda qa, github, client, engine: (_failed(qa, github, engine), _judge(client, qa.id, True)),
+    lambda qa, github, client, engine: (_failed(qa, github, engine), _judge(client, qa.id, True), engine.tick()),
+    lambda qa, github, client, engine: (_failed(qa, github, engine), qa.push(B)),  # a new head, being checked
+    lambda qa, github, client, engine: (_failed(qa, github, engine), client.post(f"/jobs/{qa.id}/cancel")),
+], ids=["no check", "running", "passed", "errored", "judged right", "judged wrong", "fixing", "new head", "cancelled"])
+def test_only_failed_tests_not_yet_judged_are_judged(qa, engine, github, client, situation):
+    situation(qa, github, client, engine)
+    before = _checks(client, qa.id), len(client.get(f"/jobs/{qa.id}").json()["events"])
+    assert _judge_refused(client, qa.id)
+    assert (_checks(client, qa.id), len(client.get(f"/jobs/{qa.id}").json()["events"])) == before
+
+
+@pytest.mark.parametrize("body", [{"wrong": True}, {"wrong": True, "reason": " "}, {"reason": "x"}])
+def test_a_judgement_needs_a_reason(qa, engine, github, client, body):
+    _failed(qa, github, engine)
+    assert client.post(f"/jobs/{qa.id}/qa-test/judge", json=body).status_code == 400
+    assert all(c["judgement"] is None for c in _checks(client, qa.id))
+
+
+def test_qa_tests_check_behaviour_not_changing_values(qa, routines):
+    tests = " ".join(routines.fired[1][2].split()).split("## Tests", 1)[1].split("##", 1)[0]
+    assert ("Do not hard-code values that change as the project evolves, such as a schema version or a count of "
+            "tables; check behaviour instead.") in tests
