@@ -2,7 +2,7 @@
 
 from board.core import config
 from board.flow.qa import branch as qa_branch
-from board.flow.qa import done_line
+from board.flow.qa import done_line, failure_lines
 
 STUCK = "[stuck]"
 
@@ -62,15 +62,45 @@ def job_text(job: dict, project: dict, branch: str) -> str:
 """
 
 
+def _qa_title(what: str, job: dict, project: dict, pr: dict) -> str:
+    return (f"{what} of job {job['id']} of {project['repo']}: pull request #{pr['number']}, "
+            f"branch `{pr['head']['ref']}`, commit {pr['head']['sha']}")
+
+
 def qa_text(job: dict, project: dict, pr: dict, key: str) -> str:
-    sha, qa_repo, branch = pr["head"]["sha"], config.QA_REPO, qa_branch(job)
-    return f"""QA of job {job['id']} of {project['repo']}: pull request #{pr['number']}, branch `{pr['head']['ref']}`, commit {sha}
+    return f"""{_qa_title("QA", job, project, pr)}
 
 Another session implemented the request below with unit tests of what it changed, and they pass. As the QA session,
 find out whether it is wrong anyway and whether it harmed anything else, and keep the tests you checked it with in the
-QA repository `{qa_repo}`.
+QA repository `{config.QA_REPO}`.
 
-## Request
+{_qa_rules(job, project, pr, key)}"""
+
+
+def qa_fix_text(job: dict, project: dict, pr: dict, key: str, result: dict, reason: str) -> str:
+    """For a QA session that fixes the tests of a qa.yml check that a person judged wrong."""
+    sha, branch, failures = pr["head"]["sha"], qa_branch(job), "\n".join(failure_lines(result))
+    quoted = "\n".join(f"> {line}" for line in reason.splitlines())
+    return f"""{_qa_title("QA fix", job, project, pr)}
+
+A QA session already checked this commit and pushed its tests to the branch `{branch}` of the QA repository
+`{config.QA_REPO}`. These of its tests failed on commit {sha}:
+
+{failures}
+
+A person checked them and judged that these tests are wrong:
+
+{quoted}
+
+Fix only these tests on the existing branch `{branch}` so that they test the request correctly. Keep every other test
+and every rule of the QA prompt below. Push `{branch}`, then post the done line below for the same commit {sha}.
+
+{_qa_rules(job, project, pr, key)}"""
+
+
+def _qa_rules(job: dict, project: dict, pr: dict, key: str) -> str:
+    sha, qa_repo, branch = pr["head"]["sha"], config.QA_REPO, qa_branch(job)
+    return f"""## Request
 {job['request']}
 
 ## It claims that
@@ -105,6 +135,8 @@ QA repository `{qa_repo}`.
   comment which test and why. You may change the shared code in `lib/` and `conftest.py`.
 - Tests never read or write the project's database or data files directly. Check behaviour only through the
   project's running interface (HTTP API, pages, command line).
+- Do not hard-code values that change as the project evolves, such as a schema version or a count of tables; check
+  behaviour instead.
 - Do not build fake servers or other stand-ins for external services the project calls. Behaviour that depends on an
   external service is left to the project's own unit tests; do not test it in QA.
 - Run only the tests you wrote, not the whole suite. Push `{branch}` to `{qa_repo}`. If no test is worth keeping, push
