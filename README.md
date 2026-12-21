@@ -108,6 +108,20 @@ REST API와 MCP가 돌려주는 모든 작업(`GET /jobs`의 각 항목, `GET /j
    `needs a person to merge: the implement session says a QA test is wrong`, `stage` `qa`). 키가 없는 대신 이의는
    작업을 사람에게 넘길 뿐입니다. 다른 커밋의 이의나 통과한 검사에 대한 이의는 무시하고, 새 커밋이 오면 그 head에서
    같은 ref로 `qa.yml`을 다시 돌리며 이전 커밋의 이의는 적용하지 않습니다.
+   실패한 QA 테스트가 틀렸는지는 사람이 `judge_qa_test`(`POST /jobs/{id}/qa-test/judge`,
+   `{"wrong": true|false, "reason": "..."}`, `reason`은 필수이고 비면 400, `write` 범위)로 판정합니다. `checking`이고 PR의
+   현재 head에 대한 현재 QA 세션의 마지막 `qa.yml` 검사가 테스트 실패로 끝나, 고치기를 기다리거나(`the QA tests failed:
+   waiting for a fix`) 이의로 멈춘 작업만 받고, 그 밖에는 409 `WRONG_STATE`, 없는 작업은 404입니다. 판정은 그 head 커밋에
+   적용되어, 판정이 있는 head의 이의 댓글은 더 이상 작업을 멈추지 않습니다. `qa_judged` 기록에 `wrong: <이유>`나
+   `right: <이유>`가 남고, 결과표의 `interventions.qa_judged`로 셉니다(`qa_retried`와 따로).
+   - `wrong: true`: 서버가 루틴으로 새 QA 세션을 시작합니다. 지시문에는 그 검사에서 실패한 테스트와 메시지, 사람의 이유가
+     있고, 기존 QA 브랜치에서 그 테스트만 요청을 바르게 확인하도록 고치고 다른 테스트와 QA 지시는 그대로 지키며, 올린 뒤
+     같은 head 커밋으로 DONE 댓글을 남기라고 합니다. 끝나면 새 커밋 없이 같은 head에서 QA 브랜치로 `qa.yml`을 다시
+     돌립니다. 다시 실패하면 평소처럼 고치기를 기다립니다.
+   - `wrong: false`: 서버가 PR에 첫 줄 `MAO-QA-JUDGED <sha> right`, 다음에 "A person checked the failing QA tests: they
+     are right. Fix the code."와 이유를 댓글로 남기고, 작업은 다시 고치기를 기다립니다. 구현 세션의 다음 커밋은 평소처럼
+     검사합니다.
+   QA 세션은 프로젝트가 자라며 바뀌는 값(스키마 버전, 테이블 수 등)을 테스트에 박아 넣지 않고 동작을 확인합니다.
 4. 실패 전에 PR에 새 커밋이 오면 QA 세션을 다시 시작합니다(QA 세션은 모두 3번까지).
 5. `qa.yml`을 시작하지 못하거나, 실행을 찾지 못하거나, 결과를 읽지 못하거나, QA 세션이 `MAO_QA_TIMEOUT_HOURS` 안에
    DONE 댓글을 남기지 않으면 서버가 결정하지 않고 사람에게 남깁니다.
@@ -228,7 +242,7 @@ QA 세션이 이렇게 불리기 전의 `break` 세션은 그대로 `test` 없�
 `notes`)과 이슈 이력의 `actor`도 같습니다.
 
 - 작업(`GET /jobs/{id}`, `get_job`의 `events`): `queued`, `running`, `checking`, `staged`, `released`, `failed`,
-  `cancelled`, `amended`, `resumed`, `qa_retried`, `start_retried`, `issue_set`, `note`, `grade`, `usage`, `qa_*` 등.
+  `cancelled`, `amended`, `resumed`, `qa_retried`, `qa_judged`, `start_retried`, `issue_set`, `note`, `grade`, `usage`, `qa_*` 등.
 - 프로젝트(`GET /projects/{id}`의 `events`): `created`, `updated`(바뀐 값).
 - 이슈: `created`, `edited`(제목이나 본문이 실제로 바뀐 때만, `revision <n>`), `parent_changed`(`<전> → <후>`, 부모가
   없으면 `none`), `projects_changed`(`<전 목록> → <후 목록>`, `, `로 이음), `closed`(`done`/`dropped`), `reopened`.

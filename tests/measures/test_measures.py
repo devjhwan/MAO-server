@@ -192,7 +192,7 @@ def test_interventions_are_counted(client, add, engine, github, job):
 
     row, = results(client)
     assert row["state"] == "staged" and row["alone"] is False
-    assert row["interventions"] == {"retried": 1, "qa_retried": 0, "cancelled": 1, "merged_by_person": 1, "noted": 1}
+    assert row["interventions"] == {"retried": 1, "qa_retried": 0, "qa_judged": 0, "cancelled": 1, "merged_by_person": 1, "noted": 1}
     assert [e["detail"] for e in job(job_id)["events"] if e["action"] == "cancelled"] == ["wrong project"]
     assert row["usage"]["implement"] == {k: 0 for k in USAGE} | {"sessions": 1, "unmeasured": 1}
 
@@ -230,7 +230,7 @@ def test_automatic_retries_and_resumes_are_counted_apart(client, add, engine, gi
     row, = results(client)
     assert row["state"] == "staged" and row["alone"] is True
     assert row["automatic"] == {"start_retried": 3, "resumed": 1}
-    assert row["interventions"] == {"retried": 0, "qa_retried": 0, "cancelled": 0, "merged_by_person": 0, "noted": 0}
+    assert row["interventions"] == {"retried": 0, "qa_retried": 0, "qa_judged": 0, "cancelled": 0, "merged_by_person": 0, "noted": 0}
     assert row["minutes"]["waiting"] == 30.0
 
 

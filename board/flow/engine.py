@@ -19,8 +19,8 @@ from board.core.db import Database
 from board.core.events import record
 from board.flow import qa
 from board.flow.github import GitHub
-from board.flow.prompt import STUCK, gets_qa, job_text, qa_text
-from board.flow.qa import NeedsPerson
+from board.flow.prompt import STUCK, gets_qa, job_text, qa_fix_text, qa_text
+from board.flow.qa import QA_DISPUTED, QA_FAILED, NeedsPerson
 from board.flow.routines import Routines, StartRefused, StartUnknown
 from board.jobs import service as jobs
 from board.projects.service import list_projects
@@ -32,8 +32,6 @@ PROTECTED_FILES = frozenset({".gitleaksignore", ".gitleaks.toml"})
 MAX_ATTACKS = 3  # QA sessions per implement session
 QA_WAITING = "a QA session is checking it"
 QA_RUNNING = "the QA tests are running"
-QA_FAILED = "the QA tests failed: waiting for a fix"
-QA_DISPUTED = "the implement session says a QA test is wrong"
 RUN_FOUND_MINUTES = 10  # after starting qa.yml, by when its run must show up
 RUN_CLOCK_SKEW = timedelta(minutes=1)  # a run created this much before qa.yml was started still counts as its run
 START_RETRY = timedelta(minutes=10)  # after a start refused for a passing reason, unless it said when
@@ -233,7 +231,7 @@ class Engine:
         if check["error"]:
             raise NeedsPerson(check["error"])
         if check["passed"] is not None:
-            return "" if check["passed"] else self._qa_failed(project, pr)
+            return "" if check["passed"] else self._judged(project, job, pr, check) or self._qa_failed(project, job, pr)
 
         dispatched = _parse(check["dispatched_at"])
         found = self.github.find_run(qa_repo, qa.WORKFLOW, qa.run_name(project, head))
@@ -256,11 +254,29 @@ class Engine:
         with self.db.transaction(write=True) as conn:
             conn.execute("UPDATE qa_checks SET url = ?, passed = ?, result = ? WHERE id = ?",
                          (found["html_url"], passed, json.dumps(result, ensure_ascii=False), check["id"]))
-        return "" if passed else self._qa_failed(project, pr)
+        return "" if passed else self._qa_failed(project, job, pr)
 
-    def _qa_failed(self, project: dict, pr: dict) -> str:
-        """The QA tests failed on the head: wait for a fix, unless the implement session says a test is wrong."""
-        if qa.find_dispute(self.github.comments(project["repo"], pr["number"]), pr["head"]["sha"]):
+    def _judged(self, project: dict, job: dict, pr: dict, check: sqlite3.Row) -> str:
+        """Act once on a person's judgement of the tests that failed in `check`. Returns what is being waited for
+        when a QA session fixes the tests, "" when the job waits for a fix of the code as usual."""
+        if check["judgement"] is None or check["judgement_acted_at"] is not None:
+            return ""
+        if check["judgement"] == "wrong":
+            return self._start_qa(project, job, pr, fixing=check)
+        with self.db.transaction(write=True) as conn:  # recorded first: never commented twice
+            conn.execute("UPDATE qa_checks SET judgement_acted_at = ? WHERE id = ?", (clock.now(), check["id"]))
+        self.github.comment(project["repo"], pr["number"], qa.judged_comment(check["sha"], check["judgement_reason"]))
+        return ""
+
+    def _qa_failed(self, project: dict, job: dict, pr: dict) -> str:
+        """The QA tests failed on the head: wait for a fix, unless the implement session says a test is wrong and no
+        person has judged the tests on this head yet."""
+        head = pr["head"]["sha"]
+        with self.db.transaction() as conn:
+            judged = conn.execute("SELECT 1 FROM qa_checks c JOIN runs r ON r.id = c.run_id"
+                                  " WHERE r.job_id = ? AND c.sha = ? AND c.judgement IS NOT NULL",
+                                  (job["id"], head)).fetchone()
+        if not judged and qa.find_dispute(self.github.comments(project["repo"], pr["number"]), head):
             raise NeedsPerson(QA_DISPUTED, "qa")
         return QA_FAILED
 
@@ -269,7 +285,8 @@ class Engine:
             conn.execute("UPDATE qa_checks SET error = ? WHERE id = ?", (error, check_id))
         raise NeedsPerson(error)
 
-    def _start_qa(self, project: dict, job: dict, pr: dict) -> str:
+    def _start_qa(self, project: dict, job: dict, pr: dict, fixing: sqlite3.Row | None = None) -> str:
+        """Start a QA session; with `fixing`, one that fixes the tests a person judged wrong in that check."""
         token = config.routine_token(project["id"])
         if token is None:
             return "no routine token to start the QA session with"
@@ -280,11 +297,16 @@ class Engine:
                 "INSERT INTO runs (job_id, kind, key, branch, pr, head_sha, started_at) VALUES (?, 'qa', ?, ?, ?, ?, ?)",
                 (job["id"], key, pr["head"]["ref"], pr["number"], pr["head"]["sha"], clock.now()),
             ).lastrowid
+            if fixing is not None:
+                conn.execute("UPDATE qa_checks SET judgement_acted_at = ? WHERE id = ?", (clock.now(), fixing["id"]))
+        text = qa_text(job, project, pr, key) if fixing is None else qa_fix_text(job, project, pr, key, fixing)
         try:
-            url = self.routines.fire(project["routine_id"], token, qa_text(job, project, pr, key))
+            url = self.routines.fire(project["routine_id"], token, text)
         except StartRefused as exc:  # surely not running: the next tick tries again
             with self.db.transaction(write=True) as conn:
                 conn.execute("DELETE FROM runs WHERE id = ?", (run_id,))
+                if fixing is not None:
+                    conn.execute("UPDATE qa_checks SET judgement_acted_at = NULL WHERE id = ?", (fixing["id"],))
             return f"could not start the QA session: {exc}"
         except StartUnknown:
             pass  # wait for it to say it is done

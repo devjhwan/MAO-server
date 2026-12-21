@@ -546,3 +546,184 @@ def test_an_error_on_an_older_commit_is_not_re_run(qa, engine, github, client):
     with client.app.state.db.transaction(write=True) as conn:  # the head moved on since the error
         conn.execute("UPDATE runs SET head_sha = ? WHERE kind = 'implement'", (B,))
     assert _wrong_state(client, qa.id)
+
+
+# --- a person judges the QA tests that failed
+
+
+def _judge(client, job_id, wrong, reason="test_divide expects 1/0 to be 0, the request says error"):
+    return client.post(f"/jobs/{job_id}/qa-test/judge", json={"wrong": wrong, "reason": reason})
+
+
+def _judged(job, job_id):
+    return [e["detail"] for e in job(job_id)["events"] if e["action"] == "qa_judged"]
+
+
+@pytest.fixture
+def failed(qa, github):
+    """The QA tests of qa/job-1 failed on the head A."""
+    github.branches.add(("me/qa", "qa/job-1"))
+    qa.done(A)
+    qa.finish(A, passed=False)
+    assert qa.state == FAILED
+    return qa
+
+
+def _dispute(qa, github, engine):
+    github.said.append(f"MAO-QA-DISPUTE {A}\n\n`test_divide` contradicts the request")
+    engine.tick()
+    assert qa.state == DISPUTED
+
+
+def test_right_tests_go_back_to_the_implement_session(failed, engine, github, client, job, routines):
+    _dispute(failed, github, engine)
+    r = _judge(client, failed.id, False, "Dividing by zero must fail")
+    assert r.status_code == 200, r.text
+    assert _judged(job, failed.id) == ["right: Dividing by zero must fail"]
+    engine.tick()
+    assert failed.state == FAILED and job(failed.id)["stage"] == "qa"
+    body = github.commented[-1][2]
+    assert body.split("\n") == [f"MAO-QA-JUDGED {A} right", "",
+                                "A person checked the failing QA tests: they are right. Fix the code.", "",
+                                "Dividing by zero must fail"]
+    comments = len(github.commented)
+    engine.tick()
+    assert failed.state == FAILED and len(github.commented) == comments, "commented once"
+    failed.push(B)  # the implement session fixes the code
+    failed.finish(B)
+    assert failed.state[0] == "staged" and len(routines.fired) == 2
+
+
+def test_a_judged_head_is_not_stopped_by_its_dispute(failed, engine, github, client):
+    assert _judge(client, failed.id, False).status_code == 200
+    engine.tick()
+    github.said.append(f"MAO-QA-DISPUTE {A}")
+    engine.tick()
+    assert failed.state == FAILED
+
+
+def test_wrong_tests_are_fixed_by_a_new_qa_session(failed, engine, github, client, job, routines):
+    _dispute(failed, github, engine)
+    first_key = failed.key
+    r = _judge(client, failed.id, True, "Dividing by zero is allowed\nsee the request")
+    assert r.status_code == 200, r.text
+    assert _judged(job, failed.id) == ["wrong: Dividing by zero is allowed\nsee the request"]
+    engine.tick()
+    assert failed.state == WAITING and len(routines.fired) == 3 and failed.key != first_key
+    assert job(failed.id)["runs"][-1]["kind"] == "qa"
+    engine.tick()
+    assert len(routines.fired) == 3, "one fix session"
+
+    failed.done(A)  # the same head: no new commit
+    assert github.dispatched[-1] == ("me/qa", "qa.yml", "qa/job-1", {"project": "lab", "sha": A})
+    assert failed.state == RUNNING and len(github.dispatched) == 2
+    failed.finish(A)
+    assert failed.state[0] == "staged" and github.calls == [("merge", 1, A)]
+
+
+def test_the_fix_session_is_told_which_tests_to_fix_and_why(failed, engine, client, routines):
+    _judge(client, failed.id, True, "Dividing by zero is allowed\nsee the request")
+    engine.tick()
+    text = routines.fired[-1][2]
+    flat = " ".join(text.split())
+    assert "- `test_divide`: 1/0" in text
+    assert "> Dividing by zero is allowed\n> see the request" in text
+    assert "Fix only these tests on `qa/job-1` so they test the request correctly" in flat
+    assert "Keep every other test, and every rule of the QA session below" in flat
+    assert "Please add it" in text and "it works" in text and "`me/qa`" in text and "access `push`" in text
+    assert "push nothing to `me/lab`" in flat and "## Tests" in text
+    assert f"MAO-QA {failed.key} DONE {A}" in text
+
+
+def test_fixed_tests_that_fail_again_wait_for_a_fix(failed, engine, github, client, routines):
+    _judge(client, failed.id, True)
+    engine.tick()
+    failed.done(A)
+    failed.finish(A, passed=False)
+    assert failed.state == FAILED and len(routines.fired) == 3
+    github.said.append(f"MAO-QA-DISPUTE {A}")
+    engine.tick()
+    assert failed.state == FAILED and len(routines.fired) == 3, "the head is judged; no new session by itself"
+    assert _judge(client, failed.id, False).status_code == 200, "the new check can be judged too"
+
+
+def test_a_fix_session_that_could_not_start_is_started_again(failed, engine, client, routines):
+    _judge(client, failed.id, True)
+    routines.error = StartRefused("busy")
+    engine.tick()
+    assert failed.state == ("checking", "could not start the QA session: busy")
+    routines.error = None
+    engine.tick()
+    assert failed.state == WAITING and len(routines.fired) == 4
+    assert f"MAO-QA {failed.key} DONE {A}" in routines.fired[-1][2] and "`test_divide`" in routines.fired[-1][2]
+
+
+def test_a_later_judgement_replaces_one_not_acted_on(failed, engine, github, client, job, routines):
+    _judge(client, failed.id, True)
+    _judge(client, failed.id, False, "On second thought, right")
+    engine.tick()
+    assert len(routines.fired) == 2 and github.commented[-1][2].endswith("On second thought, right")
+    assert _judged(job, failed.id) == [
+        "wrong: test_divide expects 1/0 to be 0, the request says error", "right: On second thought, right"]
+
+
+def _judge_refused(client, job_id):
+    r = _judge(client, job_id, True)
+    return r.status_code == 409 and r.json()["error"]["code"] == "WRONG_STATE"
+
+
+@pytest.mark.parametrize("situation", [
+    lambda qa, github, client, engine: None,  # no check yet
+    lambda qa, github, client, engine: qa.done(A),  # running
+    lambda qa, github, client, engine: (qa.done(A), qa.finish(A)),  # passed
+    lambda qa, github, client, engine: _failing_dispatch(qa, github, client, engine),  # error
+    lambda qa, github, client, engine: (qa.done(A), qa.finish(A, passed=False),
+                                        _judge(client, qa.id, True), engine.tick()),  # the fix session works
+    lambda qa, github, client, engine: (qa.done(A), qa.finish(A, passed=False), client.post(f"/jobs/{qa.id}/cancel")),
+    lambda qa, github, client, engine: (qa.done(A), qa.finish(A, passed=False),
+                                        github.files.update({1: [".github/x"]}), engine.tick()),  # stopped otherwise
+    lambda qa, github, client, engine: (qa.done(A), qa.finish(A, passed=False),
+                                        github.checks.update({B: "pending"}), qa.push(B)),  # the head moved on
+], ids=["no check", "running", "passed", "error", "fixing", "cancelled", "protected", "new head"])
+def test_only_failed_qa_tests_can_be_judged(qa, engine, github, client, situation):
+    situation(qa, github, client, engine)
+    before = _checks(client, qa.id), len(client.get(f"/jobs/{qa.id}").json()["events"])
+    assert _judge_refused(client, qa.id)
+    assert (_checks(client, qa.id), len(client.get(f"/jobs/{qa.id}").json()["events"])) == before
+
+
+@pytest.mark.parametrize("body", [{"wrong": True}, {"wrong": True, "reason": ""}, {"wrong": True, "reason": "  "},
+                                  {"reason": "why"}, None])
+def test_a_judgement_needs_a_reason(failed, client, job, body):
+    assert client.post(f"/jobs/{failed.id}/qa-test/judge", json=body).status_code == 400
+    assert _judged(job, failed.id) == []
+
+
+def test_judging_an_unknown_job_is_404(client, lab):
+    assert _judge(client, 99, True).status_code == 404
+
+
+def test_judgements_are_counted_as_interventions(failed, engine, client):
+    _judge(client, failed.id, False)
+    _judge(client, failed.id, False)
+    row, = client.get("/projects/lab/results").json()
+    assert row["interventions"]["qa_judged"] == 2 and row["interventions"]["qa_retried"] == 0
+
+
+def test_judge_qa_test_tool(failed, engine, client, job):
+    def tool(**arguments):
+        r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                      "params": {"name": "judge_qa_test", "arguments": arguments}})
+        return r.json()["result"]
+    assert "isError" not in tool(job_id=failed.id, wrong=False, reason="right")
+    assert _judged(job, failed.id) == ["right: right"]
+    assert tool(job_id=failed.id, wrong=False)["isError"] is True
+    engine.tick()
+    failed.push(B)
+    assert tool(job_id=failed.id, wrong=True, reason="r")["isError"] is True
+
+
+def test_qa_sessions_are_told_not_to_hard_code_changing_values(qa, routines):
+    tests = " ".join(routines.fired[1][2].split()).split("## Tests", 1)[1].split("##", 1)[0]
+    assert ("Do not hard-code values that change as the project evolves, such as a schema version or a count of tables;"
+            " check behaviour instead.") in tests

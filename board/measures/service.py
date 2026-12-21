@@ -102,6 +102,7 @@ def _result(conn: sqlite3.Connection, job_id: int) -> dict:
     interventions = {
         "retried": sum(e["action"] == "queued" for e in events[1:]),
         "qa_retried": sum(e["action"] == "qa_retried" for e in events),
+        "qa_judged": sum(e["action"] == "qa_judged" for e in events),
         "cancelled": _stops(events),
         "merged_by_person": sum(e["action"] == "staged" and e["detail"] == jobs.PERSON_MERGED for e in events),
         "noted": sum(n["kind"] == "intervention" for n in notes),

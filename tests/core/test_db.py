@@ -5,8 +5,9 @@ import pytest
 
 from board.core.db import SCHEMA, Database
 
-# The schema at version 15, before events was one log for projects, jobs and issues.
-SCHEMA_15 = SCHEMA[:SCHEMA.index("-- What happened to")] + """
+# The schema at version 15, before events was one log for projects, jobs and issues and qa.yml checks were judged.
+_JUDGEMENT = SCHEMA[SCHEMA.index("\n    -- A person's judgement"):SCHEMA.index("\n);\nCREATE INDEX IF NOT EXISTS idx_qa_checks_run")]
+SCHEMA_15 = SCHEMA[:SCHEMA.index("-- What happened to")].replace(_JUDGEMENT, "").replace("error      TEXT,", "error      TEXT") + """
 CREATE TABLE events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL, job_id INTEGER, type TEXT NOT NULL,
     detail TEXT NOT NULL DEFAULT '', actor TEXT, at TEXT NOT NULL
@@ -76,7 +77,21 @@ def test_an_older_db_is_upgraded(tmp_path, version):
         assert [r[0] for r in conn.execute("SELECT title FROM issue_revisions")] == (["t"] if version >= 7 else [])
         assert [r[0] for r in conn.execute("SELECT dispatched_at FROM qa_checks")] == (
             ["2026-01-01T00:00:00Z"] if version >= 9 else []), "a check started before is not started again"
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+        assert [tuple(r) for r in conn.execute("SELECT judgement, judgement_reason, judgement_acted_at FROM qa_checks")] == (
+            [(None, None, None)] if version >= 9 else [])
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
+
+
+def test_version_16_checks_can_be_judged(tmp_path):
+    path = tmp_path / "v16.db"
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executescript(f"""{SCHEMA.replace(_JUDGEMENT, "").replace("error      TEXT,", "error      TEXT")}
+            PRAGMA user_version = 16;
+            INSERT INTO qa_checks (run_id, sha, ref, started_at, passed) VALUES (1, 'a', 'main', 'now', 0);""")
+    with Database(path).transaction() as conn:
+        assert tuple(conn.execute("SELECT passed, judgement, judgement_reason, judgement_acted_at FROM qa_checks")
+                     .fetchone()) == (0, None, None, None)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
 
 
 @pytest.mark.parametrize("version", [0, 2])

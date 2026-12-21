@@ -6,6 +6,7 @@
     queued / running / checking / failed -> cancelled with cancel
     failed / cancelled -> queued again with retry
     checking, stopped by a qa.yml check that ended in an error -> qa.yml again with retry_qa_check
+    checking, with QA tests failed on the head of its PR -> a person judges them with judge_qa_test
 
 Its stage is the step it is at: implement, then ci, qa (only with a QA session), merge, release (staged), done
 (released). The engine sets it while checking or when failing; failed and cancelled jobs keep the step where they stopped.
@@ -24,8 +25,9 @@ from board.core.db import row_by_id, storable
 from board.core.errors import ApiError
 from board.core.pages import page
 from board.core.events import of_item, record
+from board.flow.qa import QA_DISPUTED, QA_FAILED
 from board.issues.service import check_link
-from board.jobs.models import NEEDS_PERSON, JobAmend, JobCreate, JobQuery, JobRevise
+from board.jobs.models import NEEDS_PERSON, JobAmend, JobCreate, JobQuery, JobRevise, QAJudgement
 from board.projects.service import get_project
 
 ACTIVE = ("running", "checking")
@@ -206,6 +208,23 @@ def retry_qa_check(conn: sqlite3.Connection, job_id: int, reason: str | None = N
     conn.execute("INSERT INTO qa_checks (run_id, sha, ref, started_at) VALUES (?, ?, ?, ?)",
                  (check["run_id"], check["sha"], check["ref"], now()))
     record(conn, "job", job_id, "qa_retried", reason or "")
+    return get_job(conn, job_id)
+
+
+def judge_qa_test(conn: sqlite3.Connection, job_id: int, body: QAJudgement) -> dict:
+    """Record a person's judgement of the QA tests that failed on the head of the PR, waiting for a fix or disputed.
+    The engine acts on it: wrong starts a QA session that fixes the tests, right tells the implement session to fix
+    the code. A judged head is no longer stopped by a dispute."""
+    job = get_job(conn, job_id)
+    check = _latest_check(conn, job)
+    if check is None or check["passed"] != 0:
+        raise ApiError(409, "WRONG_STATE", f"job {job_id} has no failed QA tests on the head of its pull request")
+    if (job["state"], job["detail"]) not in (("checking", QA_FAILED), ("checking", f"{NEEDS_PERSON}: {QA_DISPUTED}")):
+        raise ApiError(409, "WRONG_STATE", f"job {job_id} is {job['state']}: {job['detail']}")
+    judgement = "wrong" if body.wrong else "right"
+    conn.execute("UPDATE qa_checks SET judgement = ?, judgement_reason = ?, judgement_acted_at = NULL WHERE id = ?",
+                 (judgement, body.reason, check["id"]))
+    record(conn, "job", job_id, "qa_judged", f"{judgement}: {body.reason}")
     return get_job(conn, job_id)
 
 

@@ -91,7 +91,11 @@ CREATE TABLE IF NOT EXISTS qa_checks (
     url        TEXT,                      -- of the workflow run, once found
     passed     INTEGER,                   -- NULL until the result is read
     result     TEXT,                      -- qa-result.json
-    error      TEXT                       -- why a person is needed
+    error      TEXT,                      -- why a person is needed
+    -- A person's judgement of the tests that failed: 'wrong' (a QA session fixes them) or 'right' (the code is fixed)
+    judgement          TEXT CHECK (judgement IN ('wrong', 'right')),
+    judgement_reason   TEXT,
+    judgement_acted_at TEXT               -- when the server acted on it; NULL until then
 );
 CREATE INDEX IF NOT EXISTS idx_qa_checks_run ON qa_checks(run_id);
 
@@ -183,7 +187,7 @@ UPDATE jobs SET stage = CASE
 END;
 """
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 MIGRATIONS = {  # from version -> statements to the next version
     3: """
 ALTER TABLE jobs ADD COLUMN light INTEGER NOT NULL DEFAULT 0;
@@ -297,6 +301,11 @@ CREATE TABLE issue_revisions (
 );
 INSERT INTO issue_revisions (issue_id, title, body, actor, at)
     SELECT id, title, body, 'system', updated_at FROM issues ORDER BY id;
+""",
+    16: """
+ALTER TABLE qa_checks ADD COLUMN judgement TEXT CHECK (judgement IN ('wrong', 'right'));
+ALTER TABLE qa_checks ADD COLUMN judgement_reason TEXT;
+ALTER TABLE qa_checks ADD COLUMN judgement_acted_at TEXT;
 """,
 }
 

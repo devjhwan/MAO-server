@@ -5,7 +5,7 @@ from fastapi import APIRouter, Header, Query, Request
 from board.core import etag
 from board.core.deps import read, write
 from board.jobs import service
-from board.jobs.models import JobAmend, JobCreate, JobQuery, JobRevise
+from board.jobs.models import JobAmend, JobCreate, JobQuery, JobRevise, QAJudgement
 from board.measures.models import Reason
 
 router = APIRouter()
@@ -66,6 +66,14 @@ def retry_job(job_id: int, request: Request, body: Reason | None = None):
 def retry_qa_check(job_id: int, request: Request, body: Reason | None = None):
     with write(request) as conn:
         job = service.retry_qa_check(conn, job_id, body and body.reason)
+    request.app.state.worker.wake()
+    return job
+
+
+@router.post("/jobs/{job_id}/qa-test/judge")
+def judge_qa_test(job_id: int, body: QAJudgement, request: Request):
+    with write(request) as conn:
+        job = service.judge_qa_test(conn, job_id, body)
     request.app.state.worker.wake()
     return job
 

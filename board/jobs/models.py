@@ -56,6 +56,13 @@ class JobAmend(Strict):
         return self
 
 
+class QAJudgement(Strict):
+    wrong: Annotated[bool, Field(description=(
+        "True: the failing QA tests are wrong, and a new QA session fixes them. "
+        "False: they are right, and the implement session fixes the code"))]
+    reason: Annotated[Text, Field(description="Why, in the user's words; sent to the session that fixes the tests or the code")]
+
+
 class JobQuery(PageQuery):
     project_id: str | None = None
     state: State | None = None
