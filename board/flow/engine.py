@@ -129,7 +129,7 @@ class Engine:
             run = _runs(conn, job, "implement")[-1]
         pr = self.github.find_pr(repo, run["branch"], project["staging_branch"])
         if pr is None:
-            if _timed_out(run, config.JOB_TIMEOUT_HOURS):
+            if self._stalled(project, job, None):
                 self._set_active(job, "failed", "no pull request in time")
             return
         sha, body = pr["head"]["sha"], pr["body"] or ""
@@ -168,10 +168,28 @@ class Engine:
             else:
                 self._set(job, "staged")  # even if cancelled this instant: it is on staging
                 return
-        if _timed_out(run, config.JOB_TIMEOUT_HOURS):
+        if self._stalled(project, job, pr):
             self._set_active(job, "failed", f"not ready in time: {waiting}", stage)
         else:
             self._set_active(job, "checking", waiting, stage)
+
+    def _stalled(self, project: dict, job: dict, pr: dict | None) -> bool:
+        """No progress for JOB_TIMEOUT_HOURS. Progress: the start of the job's latest run of any kind, its latest
+        `resumed` event and the commit time of the PR head (ignored when GitHub cannot tell it)."""
+        since = clock.utcnow() - timedelta(hours=config.JOB_TIMEOUT_HOURS)
+        with self.db.transaction() as conn:
+            started = conn.execute("SELECT started_at FROM runs WHERE job_id = ?", (job["id"],)).fetchall()
+            resumed = conn.execute("SELECT at FROM events WHERE item_type = 'job' AND item_id = ? AND action = 'resumed'",
+                                   (str(job["id"]),)).fetchall()
+        if any(_parse(r[0]) >= since for r in started + resumed):
+            return False
+        if pr is None:
+            return True
+        try:
+            committed = _parse(self.github.commit_time(project["repo"], pr["head"]["sha"]))
+        except (httpx.HTTPError, KeyError, TypeError, AttributeError, ValueError):
+            return True
+        return committed < since
 
     def _waiting_for(self, project: dict, pr: dict) -> str:
         if pr["draft"]:

@@ -13,6 +13,7 @@ class FakeGitHub:
         self.refuse_merge, self.down, self.ahead = False, False, 1
         self.said, self.diffs = [], {}
         self.branches, self.dispatched, self.runs, self.results, self.commented = set(), [], {}, {}, []
+        self.committed = {}  # sha -> committer date; unknown commits cannot be read
 
     def open(self, head, base="staging", sha=None, **fields):
         n = len(self.prs) + 1
@@ -44,6 +45,11 @@ class FakeGitHub:
 
     def check(self, repo, sha, name):
         return self.checks.get(sha, "pending")
+
+    def commit_time(self, repo, sha):
+        if sha not in self.committed:
+            raise httpx.HTTPStatusError("no", request=httpx.Request("GET", "http://x"), response=httpx.Response(404))
+        return self.committed[sha]
 
     def changed_files(self, repo, number):
         return self.files.get(number, ["calc.py"])
