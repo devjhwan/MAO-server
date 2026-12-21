@@ -15,7 +15,7 @@ from board.core.models import Strict
 from board.issues import service as issues
 from board.issues.models import IssueClose, IssueCreate, IssuePatch, IssueQuery, JobIssue
 from board.jobs import service as jobs
-from board.jobs.models import JobAmend, JobCreate, JobQuery, JobRevise
+from board.jobs.models import JobAmend, JobCreate, JobQuery, JobRevise, QaJudgement
 from board.measures import service as measures
 from board.measures.models import GradeRecord, NoteCreate, Reason, StatsQuery, UsageRecord
 from board.projects.service import list_projects
@@ -60,6 +60,10 @@ class _Amend(JobAmend):
 
 
 class _JobReason(Reason):
+    job_id: int
+
+
+class _Judgement(QaJudgement):
     job_id: int
 
 
@@ -149,6 +153,13 @@ TOOLS: dict[str, tuple[str, type[BaseModel], bool, Callable]] = {
                         "(qa.yml could not be started, its run was not found or its result could not be read), after "
                         "the cause was fixed. Not for QA tests that failed. No new QA session is started."),
                        _JobReason, True, lambda c, a: jobs.retry_qa_check(c, a.job_id, a.reason)),
+    "judge_qa_test": (("Record a person's judgement of the QA tests that failed on the head of a checking job's pull "
+                       "request, while it waits for a fix or is stopped by the implement session's dispute. wrong: a "
+                       "new QA session fixes only those tests on the QA branch, then qa.yml runs again on the same "
+                       "commit. right: the pull request is told to fix the code and the job waits for a fix. Either "
+                       "way a dispute of that commit no longer stops the job; job_results counts it in "
+                       "interventions.qa_judged."),
+                      _Judgement, True, lambda c, a: jobs.judge_qa_test(c, a.job_id, _without(a, "job_id", QaJudgement))),
     "record_resume": (("Record that a session of a running or checking job, stopped by the Claude usage limit, was "
                        "told to continue. The job's state does not change; job_results counts it in automatic.resumed."),
                       _JobReason, True, lambda c, a: jobs.record_resume(c, a.job_id, a.reason)),

@@ -48,6 +48,13 @@ def test_find_pr_asks_only_for_branches_of_the_repository():
     assert seen[0].headers["authorization"] == "Bearer secret"
 
 
+def test_commit_time_is_the_committer_date():
+    gh, seen = github(lambda r: {"commit": {"author": {"date": "2026-01-01T00:00:00Z"},
+                                            "committer": {"date": "2026-01-02T00:00:00Z"}}})
+    assert gh.commit_time("me/lab", "abc") == "2026-01-02T00:00:00Z"
+    assert seen[0].url.path == "/repos/me/lab/commits/abc"
+
+
 def test_merge_is_bound_to_the_checked_commit():
     gh, seen = github(lambda r: {"merged": True})
     gh.merge_pr("me/lab", 3, "abc")

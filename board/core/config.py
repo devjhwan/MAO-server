@@ -17,7 +17,8 @@ QA_REPO = os.environ.get("MAO_QA_REPO") or None
 
 # The flow also runs without any webhook, every this many seconds.
 POLL_SECONDS = float(os.environ.get("MAO_POLL_SECONDS", "120"))
-# A job with no mergeable PR after this long has failed.
+# A job with no mergeable PR this long after its last progress has failed. Last progress: the latest of the start
+# of its latest run (implement or qa), its latest `resumed` event and the commit time of its PR head (if readable).
 JOB_TIMEOUT_HOURS = float(os.environ.get("MAO_JOB_TIMEOUT_HOURS", "6"))
 # How long a QA session may take to say it is done.
 QA_TIMEOUT_HOURS = float(os.environ.get("MAO_QA_TIMEOUT_HOURS", "1"))

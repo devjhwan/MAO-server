@@ -10,6 +10,8 @@ Summary = Annotated[str, Field(max_length=1000, description=(
     "A short summary in Korean for people: what the job changes and why; not sent to sessions"))]
 
 NEEDS_PERSON = "needs a person to merge"  # the detail of a checking job the server leaves to a person
+QA_FAILED = "the QA tests failed: waiting for a fix"
+QA_DISPUTED = "the implement session says a QA test is wrong"  # after NEEDS_PERSON
 
 State = Literal["queued", "running", "checking", "staged", "released", "failed", "cancelled"]
 
@@ -54,6 +56,13 @@ class JobAmend(Strict):
         if not self.model_fields_set:
             raise ValueError("give request, criteria, summary or several of them")
         return self
+
+
+class QaJudgement(Strict):
+    wrong: Annotated[bool, Field(description=(
+        "True: the failing QA tests are wrong, and a new QA session fixes them. False: they are right, and the "
+        "implement session must fix the code"))]
+    reason: Annotated[Text, Field(description="Why, in the user's words; the session is told it")]
 
 
 class JobQuery(PageQuery):

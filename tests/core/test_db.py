@@ -5,8 +5,9 @@ import pytest
 
 from board.core.db import SCHEMA, Database
 
-# The schema at version 15, before events was one log for projects, jobs and issues.
-SCHEMA_15 = SCHEMA[:SCHEMA.index("-- What happened to")] + """
+# The schema at version 15, before events was one log for projects, jobs and issues, and before QA judgements.
+JUDGEMENT = SCHEMA[SCHEMA.index("    judgement "):SCHEMA.index("    error ")]
+SCHEMA_15 = SCHEMA[:SCHEMA.index("-- What happened to")].replace(JUDGEMENT, "") + """
 CREATE TABLE events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL, job_id INTEGER, type TEXT NOT NULL,
     detail TEXT NOT NULL DEFAULT '', actor TEXT, at TEXT NOT NULL
@@ -74,9 +75,9 @@ def test_an_older_db_is_upgraded(tmp_path, version):
         assert [tuple(r) for r in conn.execute("SELECT test, actor FROM notes")] == (
             [(None, "system")] if version >= 8 else [])
         assert [r[0] for r in conn.execute("SELECT title FROM issue_revisions")] == (["t"] if version >= 7 else [])
-        assert [r[0] for r in conn.execute("SELECT dispatched_at FROM qa_checks")] == (
-            ["2026-01-01T00:00:00Z"] if version >= 9 else []), "a check started before is not started again"
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+        assert [tuple(r) for r in conn.execute("SELECT dispatched_at, judgement, judge_reason FROM qa_checks")] == (
+            [("2026-01-01T00:00:00Z", None, None)] if version >= 9 else []), "a check started before is not started again"
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
 
 
 @pytest.mark.parametrize("version", [0, 2])

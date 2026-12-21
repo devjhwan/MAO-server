@@ -51,6 +51,10 @@ class GitHub:
             return "pending"
         return "success" if all(r["conclusion"] == "success" for r in runs) else "failure"
 
+    def commit_time(self, repo: str, sha: str) -> str:
+        """The committer date of a commit."""
+        return self._call("GET", f"/repos/{repo}/commits/{sha}")["commit"]["committer"]["date"]
+
     def changed_files(self, repo: str, number: int) -> list[str]:
         """Every path a PR touches, including the old path of a renamed file."""
         out: list[str] = []
